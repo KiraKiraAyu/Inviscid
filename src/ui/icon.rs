@@ -26,6 +26,11 @@ pub enum IconName {
     Download,
     RotateCw,
     Changelog,
+    Bell,
+    Info,
+    AlertTriangle,
+    AlertCircle,
+    Trash,
 }
 
 impl IconName {
@@ -55,6 +60,11 @@ impl IconName {
             Self::Download => "icons/download.svg",
             Self::RotateCw => "icons/rotate_cw.svg",
             Self::Changelog => "icons/changelog.svg",
+            Self::Bell => "icons/bell.svg",
+            Self::Info => "icons/info.svg",
+            Self::AlertTriangle => "icons/alert_triangle.svg",
+            Self::AlertCircle => "icons/alert_circle.svg",
+            Self::Trash => "icons/trash.svg",
         }
     }
 
@@ -84,6 +94,11 @@ impl IconName {
             Self::Download,
             Self::RotateCw,
             Self::Changelog,
+            Self::Bell,
+            Self::Info,
+            Self::AlertTriangle,
+            Self::AlertCircle,
+            Self::Trash,
         ]
     }
 

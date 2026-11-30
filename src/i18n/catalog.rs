@@ -425,6 +425,26 @@ define_messages! {
     EditorLoadError => "editor_load_error",
     EditorSaveImageError => "editor_save_image_error",
     EditorImageLoadFailed => "editor_image_load_failed",
+
+    // Notifications & Message History
+    SettingsToastLevel => "settings_toast_level",
+    SettingsToastLevelDesc => "settings_toast_level_desc",
+    SettingsToastLevelDisabled => "settings_toast_level_disabled",
+    SettingsToastLevelInfo => "settings_toast_level_info",
+    SettingsToastLevelWarn => "settings_toast_level_warn",
+    SettingsToastLevelError => "settings_toast_level_error",
+    MessageHistoryTitle => "message_history_title",
+    MessageHistoryTooltip => "message_history_tooltip",
+    MessageHistoryFilterAll => "message_history_filter_all",
+    MessageHistoryClear => "message_history_clear",
+    MessageHistoryEmpty => "message_history_empty",
+    MessageHistoryEmptyFiltered => "message_history_empty_filtered",
+    ToastFileSaved => "toast_file_saved",
+    ToastExportSucceeded => "toast_export_succeeded",
+    ToastCopiedPath => "toast_copied_path",
+    ToastUpdateUpToDate => "toast_update_up_to_date",
+    ToastUpdateFailed => "toast_update_failed",
+    ToastFileReloaded => "toast_file_reloaded",
 }
 
 /// Flat, O(1)-indexed catalog of localized UI strings for a single locale.
@@ -455,15 +475,24 @@ impl MessageCatalog {
         }
         let asset_path = locale.asset_path();
         let Some(file) = crate::assets::Assets::get(asset_path) else {
-            eprintln!("[i18n] Missing builtin locale '{asset_path}', falling back to English");
+            crate::notifications::warn(
+                "i18n",
+                format!("Missing builtin locale '{asset_path}', falling back to English"),
+            );
             return fallback.clone();
         };
         let Ok(content) = std::str::from_utf8(&file.data) else {
-            eprintln!("[i18n] Invalid UTF-8 in '{asset_path}', falling back to English");
+            crate::notifications::warn(
+                "i18n",
+                format!("Invalid UTF-8 in '{asset_path}', falling back to English"),
+            );
             return fallback.clone();
         };
         Self::from_toml_with_fallback(content, fallback).unwrap_or_else(|e| {
-            eprintln!("[i18n] Failed to parse '{asset_path}': {e}, falling back to English");
+            crate::notifications::warn(
+                "i18n",
+                format!("Failed to parse '{asset_path}': {e}, falling back to English"),
+            );
             fallback.clone()
         })
     }
