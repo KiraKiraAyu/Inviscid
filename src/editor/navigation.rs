@@ -255,6 +255,7 @@ impl Editor {
                 let new_pos = Position::new(target_line, col);
                 self.buffer.update_cursor(is_shift, new_pos);
             } else if !is_shift
+                && self.can_edit()
                 && (self.buffer.is_in_code_fence(pos.line)
                     || self.buffer.is_closing_code_fence(pos.line))
             {

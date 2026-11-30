@@ -22,11 +22,20 @@ use crate::buffer::{
 /// pure Rope source primitives in `buffer`.
 pub struct LiveBuffer<'a> {
     buffer: &'a mut TextBuffer,
+    allow_trailing_fence_newline: bool,
 }
 
 impl<'a> LiveBuffer<'a> {
     pub fn new(buffer: &'a mut TextBuffer) -> Self {
-        Self { buffer }
+        Self {
+            buffer,
+            allow_trailing_fence_newline: true,
+        }
+    }
+
+    pub fn allow_trailing_fence_newline(mut self, allow: bool) -> Self {
+        self.allow_trailing_fence_newline = allow;
+        self
     }
 
     fn block_at(&self, line: SourceLine) -> Option<ProjectedBlock> {
@@ -262,6 +271,7 @@ impl<'a> LiveBuffer<'a> {
                     get_block_prefix_len(&self.buffer.line_text(next_line).unwrap_or_default());
                 Position::new(next_line, next_prefix.min(self.buffer.line_len(next_line)))
             } else if !select
+                && self.allow_trailing_fence_newline
                 && (self.buffer.is_in_code_fence(pos.line)
                     || self.buffer.is_closing_code_fence(pos.line))
                 && self.ensure_trailing_code_fence_newline().is_some()
@@ -298,6 +308,7 @@ impl<'a> LiveBuffer<'a> {
             Position::new(target, col)
         } else if is_down
             && !select
+            && self.allow_trailing_fence_newline
             && (self.buffer.is_in_code_fence(pos.line)
                 || self.buffer.is_closing_code_fence(pos.line))
             && self.ensure_trailing_code_fence_newline().is_some()

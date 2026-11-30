@@ -7480,3 +7480,95 @@ fn test_editor_context_menu_preserves_selection_and_executes_actions(cx: &mut gp
     cx.run_until_parked();
     assert!(editor.read_with(cx, |ed, _| ed.context_menu.is_none()));
 }
+
+#[gpui::test]
+fn test_read_only_editor_allows_cursor_navigation_and_selection_without_mutating_buffer(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::actions::*;
+    use gpui::Focusable;
+
+    cx.update(|cx| {
+        let cfg = crate::config::AppConfig::default();
+        cx.set_global(crate::theme::ThemeManager::from_config(&cfg));
+        cx.set_global(cfg);
+        crate::app::actions::bind_default_bindings(cx);
+    });
+
+    let initial = "alpha beta\ngamma\n```rust\nlet x = 1;\n```";
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        let mut ed =
+            super::Editor::new_with_buffer(crate::buffer::TextBuffer::from_str(initial, None), cx);
+        ed.is_read_only = true;
+        ed
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        window.focus(&editor.focus_handle(cx));
+    });
+    cx.run_until_parked();
+
+    // Start at line 0, col 0.
+    cx.dispatch_action(MoveToBeginningOfDocument);
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.cursor_pos()),
+        crate::buffer::Position::new(SourceLine::new(0), 0)
+    );
+
+    // MoveRight and SelectRight work in read-only mode.
+    cx.dispatch_action(MoveRight);
+    cx.dispatch_action(SelectRight);
+    cx.dispatch_action(SelectRight);
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.cursor_pos()),
+        crate::buffer::Position::new(SourceLine::new(0), 3)
+    );
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().selected_text()),
+        Some("lp".to_string())
+    );
+
+    // Word and line navigation/selection work in read-only mode.
+    cx.dispatch_action(MoveLeft);
+    cx.dispatch_action(SelectToEndOfLine);
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().selected_text()),
+        Some("lpha beta".to_string())
+    );
+
+    cx.dispatch_action(MoveToBeginningOfLine);
+    cx.dispatch_action(MoveToNextWord);
+    cx.dispatch_action(SelectToPreviousWord);
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().selected_text()),
+        Some("alpha ".to_string())
+    );
+
+    // Moving right or down on a trailing code fence in read-only LivePreview must NOT insert lines.
+    cx.dispatch_action(MoveToEndOfDocument);
+    cx.dispatch_action(MoveRight);
+    cx.dispatch_action(MoveDown);
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().to_string_normalized()),
+        initial
+    );
+    assert!(!editor.read_with(cx, |ed, _| ed.is_dirty()));
+
+    // Editing actions remain blocked in read-only mode.
+    cx.dispatch_action(SelectToBeginningOfDocument);
+    cx.dispatch_action(Backspace);
+    cx.dispatch_action(Newline);
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().to_string_normalized()),
+        initial
+    );
+    assert!(!editor.read_with(cx, |ed, _| ed.is_dirty()));
+}

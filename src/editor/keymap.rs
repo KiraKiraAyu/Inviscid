@@ -8,19 +8,24 @@ use super::{Editor, RenderMode};
 const PAGE_SCROLL_LINES: usize = 15;
 
 impl Editor {
-    pub fn perform_edit<F>(&mut self, cx: &mut Context<Self>, f: F)
+    fn run_cursor_action<F>(&mut self, cx: &mut Context<Self>, track_edits: bool, f: F)
     where
         F: FnOnce(&mut Editor),
     {
-        if !self.can_edit() {
-            return;
-        }
         self.pixel_column_goal = None;
         let is_source = self.render_mode == RenderMode::Source;
         if !is_source {
             crate::markdown::normalize_buffer_math_cursor(&mut self.buffer);
         }
-        self.track_buffer_change(cx, f);
+        if track_edits {
+            self.track_buffer_change(cx, f);
+        } else {
+            let prev_head = self.buffer.cursor_pos();
+            f(self);
+            if self.buffer.cursor_pos() != prev_head {
+                cx.emit(super::EditorEvent::CursorMoved);
+            }
+        }
         if !is_source {
             crate::markdown::normalize_buffer_math_cursor(&mut self.buffer);
         }
@@ -28,6 +33,60 @@ impl Editor {
         self.start_scroll_animation_if_needed(cx);
         self.reset_cursor_blink(cx);
         cx.notify();
+    }
+
+    pub fn perform_edit<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut Editor),
+    {
+        if !self.can_edit() {
+            return;
+        }
+        self.run_cursor_action(cx, true, f);
+    }
+
+    pub(crate) fn perform_navigation<F>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&mut Editor),
+    {
+        if !self.is_editable() || (self.is_loading && self.buffer.is_empty()) {
+            return;
+        }
+        let can_edit = self.can_edit();
+        self.run_cursor_action(cx, can_edit, f);
+    }
+
+    fn navigate_left(&mut self, select: bool, cx: &mut Context<Self>) {
+        self.perform_navigation(cx, |this| {
+            if this.render_mode == RenderMode::Source {
+                this.buffer.move_left(select);
+            } else {
+                crate::markdown::LiveBuffer::new(&mut this.buffer).move_left(select);
+            }
+        });
+    }
+
+    fn navigate_right(&mut self, select: bool, cx: &mut Context<Self>) {
+        self.perform_navigation(cx, |this| {
+            let can_edit = this.can_edit();
+            if this.render_mode == RenderMode::Source {
+                this.buffer.move_right(select);
+            } else {
+                crate::markdown::LiveBuffer::new(&mut this.buffer)
+                    .allow_trailing_fence_newline(can_edit)
+                    .move_right(select);
+            }
+        });
+    }
+
+    fn navigate_line_start(&mut self, select: bool, cx: &mut Context<Self>) {
+        self.perform_navigation(cx, |this| {
+            if this.render_mode == RenderMode::Source {
+                this.buffer.move_to_line_start(select);
+            } else {
+                crate::markdown::LiveBuffer::new(&mut this.buffer).move_to_line_start(select);
+            }
+        });
     }
 
     fn move_by_page(&mut self, select: bool, down: bool) {
@@ -51,6 +110,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_editable() || (self.is_loading && self.buffer.is_empty()) {
+            return;
+        }
         let prev_head = self.buffer.cursor_pos();
         if is_up {
             self.move_up(is_shift, window);
@@ -78,40 +140,16 @@ impl Editor {
             .on_action(cx.listener(|this, _: &PasteAction, _, cx| this.paste(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &MoveLeft, _, cx| {
-                this.perform_edit(cx, |this| {
-                    if this.render_mode == RenderMode::Source {
-                        this.buffer.move_left(false);
-                    } else {
-                        crate::markdown::LiveBuffer::new(&mut this.buffer).move_left(false);
-                    }
-                });
+                this.navigate_left(false, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
-                this.perform_edit(cx, |this| {
-                    if this.render_mode == RenderMode::Source {
-                        this.buffer.move_left(true);
-                    } else {
-                        crate::markdown::LiveBuffer::new(&mut this.buffer).move_left(true);
-                    }
-                });
+                this.navigate_left(true, cx);
             }))
             .on_action(cx.listener(|this, _: &MoveRight, _, cx| {
-                this.perform_edit(cx, |this| {
-                    if this.render_mode == RenderMode::Source {
-                        this.buffer.move_right(false);
-                    } else {
-                        crate::markdown::LiveBuffer::new(&mut this.buffer).move_right(false);
-                    }
-                });
+                this.navigate_right(false, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
-                this.perform_edit(cx, |this| {
-                    if this.render_mode == RenderMode::Source {
-                        this.buffer.move_right(true);
-                    } else {
-                        crate::markdown::LiveBuffer::new(&mut this.buffer).move_right(true);
-                    }
-                });
+                this.navigate_right(true, cx);
             }))
             .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 this.navigate_vertical(true, false, window, cx);
@@ -126,65 +164,52 @@ impl Editor {
                 this.navigate_vertical(false, true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &MoveToPreviousWord, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_previous_word(false));
+                this.perform_navigation(cx, |this| this.buffer.move_to_previous_word(false));
             }))
             .on_action(cx.listener(|this, _: &SelectToPreviousWord, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_previous_word(true));
+                this.perform_navigation(cx, |this| this.buffer.move_to_previous_word(true));
             }))
             .on_action(cx.listener(|this, _: &MoveToNextWord, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_next_word(false));
+                this.perform_navigation(cx, |this| this.buffer.move_to_next_word(false));
             }))
             .on_action(cx.listener(|this, _: &SelectToNextWord, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_next_word(true));
+                this.perform_navigation(cx, |this| this.buffer.move_to_next_word(true));
             }))
             .on_action(cx.listener(|this, _: &MoveToBeginningOfLine, _, cx| {
-                this.perform_edit(cx, |this| {
-                    if this.render_mode == RenderMode::Source {
-                        this.buffer.move_to_line_start(false);
-                    } else {
-                        crate::markdown::LiveBuffer::new(&mut this.buffer)
-                            .move_to_line_start(false);
-                    }
-                });
+                this.navigate_line_start(false, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectToBeginningOfLine, _, cx| {
-                this.perform_edit(cx, |this| {
-                    if this.render_mode == RenderMode::Source {
-                        this.buffer.move_to_line_start(true);
-                    } else {
-                        crate::markdown::LiveBuffer::new(&mut this.buffer).move_to_line_start(true);
-                    }
-                });
+                this.navigate_line_start(true, cx);
             }))
             .on_action(cx.listener(|this, _: &MoveToEndOfLine, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_line_end(false));
+                this.perform_navigation(cx, |this| this.buffer.move_to_line_end(false));
             }))
             .on_action(cx.listener(|this, _: &SelectToEndOfLine, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_line_end(true));
+                this.perform_navigation(cx, |this| this.buffer.move_to_line_end(true));
             }))
             .on_action(cx.listener(|this, _: &MoveToBeginningOfDocument, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_doc_start(false));
+                this.perform_navigation(cx, |this| this.buffer.move_to_doc_start(false));
             }))
             .on_action(cx.listener(|this, _: &SelectToBeginningOfDocument, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_doc_start(true));
+                this.perform_navigation(cx, |this| this.buffer.move_to_doc_start(true));
             }))
             .on_action(cx.listener(|this, _: &MoveToEndOfDocument, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_doc_end(false));
+                this.perform_navigation(cx, |this| this.buffer.move_to_doc_end(false));
             }))
             .on_action(cx.listener(|this, _: &SelectToEndOfDocument, _, cx| {
-                this.perform_edit(cx, |this| this.buffer.move_to_doc_end(true));
+                this.perform_navigation(cx, |this| this.buffer.move_to_doc_end(true));
             }))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| {
-                this.perform_edit(cx, |this| this.move_by_page(false, false));
+                this.perform_navigation(cx, |this| this.move_by_page(false, false));
             }))
             .on_action(cx.listener(|this, _: &SelectPageUp, _, cx| {
-                this.perform_edit(cx, |this| this.move_by_page(true, false));
+                this.perform_navigation(cx, |this| this.move_by_page(true, false));
             }))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| {
-                this.perform_edit(cx, |this| this.move_by_page(false, true));
+                this.perform_navigation(cx, |this| this.move_by_page(false, true));
             }))
             .on_action(cx.listener(|this, _: &SelectPageDown, _, cx| {
-                this.perform_edit(cx, |this| this.move_by_page(true, true));
+                this.perform_navigation(cx, |this| this.move_by_page(true, true));
             }))
             .on_action(cx.listener(|this, _: &MoveLineUp, _, cx| {
                 this.perform_edit(cx, |this| this.buffer.move_lines_up());
