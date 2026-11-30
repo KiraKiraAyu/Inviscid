@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "inviscid"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
