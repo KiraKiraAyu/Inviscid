@@ -34,10 +34,12 @@ class GenerateManifestTests(unittest.TestCase):
             dist.mkdir()
 
             win_bytes = b"PK\x03\x04windows-binary"
+            win_setup_bytes = b"MZwindows-setup-installer"
             mac_bytes = b"\x1f\x8b\x08macos-bundle"
             mac_dmg_bytes = b"koly-macos-dmg-installer"
             lin_bytes = b"\x1f\x8b\x08linux-binary"
-            (dist / "inviscid-v0.2.0-windows-x86_64.zip").write_bytes(win_bytes)
+            (dist / "inviscid-v0.2.0-windows-x86_64-portable.zip").write_bytes(win_bytes)
+            (dist / "inviscid-v0.2.0-windows-x86_64-setup.exe").write_bytes(win_setup_bytes)
             (dist / "inviscid-v0.2.0-macos-aarch64.tar.gz").write_bytes(mac_bytes)
             (dist / "inviscid-v0.2.0-macos-aarch64.dmg").write_bytes(mac_dmg_bytes)
             (dist / "inviscid-v0.2.0-linux-x86_64.tar.gz").write_bytes(lin_bytes)
@@ -77,7 +79,7 @@ class GenerateManifestTests(unittest.TestCase):
             self.assertEqual(
                 manifest["targets"]["x86_64-pc-windows-msvc"],
                 {
-                    "asset_name": "inviscid-v0.2.0-windows-x86_64.zip",
+                    "asset_name": "inviscid-v0.2.0-windows-x86_64-portable.zip",
                     "size": len(win_bytes),
                     "sha256": hashlib.sha256(win_bytes).hexdigest(),
                     "format": "zip",
@@ -100,7 +102,8 @@ class GenerateManifestTests(unittest.TestCase):
                     f"{hashlib.sha256(lin_bytes).hexdigest()}  inviscid-v0.2.0-linux-x86_64.tar.gz",
                     f"{hashlib.sha256(mac_dmg_bytes).hexdigest()}  inviscid-v0.2.0-macos-aarch64.dmg",
                     f"{hashlib.sha256(mac_bytes).hexdigest()}  inviscid-v0.2.0-macos-aarch64.tar.gz",
-                    f"{hashlib.sha256(win_bytes).hexdigest()}  inviscid-v0.2.0-windows-x86_64.zip",
+                    f"{hashlib.sha256(win_bytes).hexdigest()}  inviscid-v0.2.0-windows-x86_64-portable.zip",
+                    f"{hashlib.sha256(win_setup_bytes).hexdigest()}  inviscid-v0.2.0-windows-x86_64-setup.exe",
                 ],
             )
 
@@ -110,7 +113,7 @@ class GenerateManifestTests(unittest.TestCase):
             cargo_toml = write_cargo_toml(root, "0.1.0")
             dist = root / "dist"
             dist.mkdir()
-            (dist / "inviscid-v0.2.0-windows-x86_64.zip").write_bytes(b"zip")
+            (dist / "inviscid-v0.2.0-windows-x86_64-portable.zip").write_bytes(b"zip")
 
             exit_code = generate_manifest.main(
                 [
@@ -173,7 +176,7 @@ class GenerateManifestTests(unittest.TestCase):
             )
             self.assertNotEqual(empty_code, 0)
 
-            (dist / "inviscid-v0.2.0-windows-x86_64.zip").write_bytes(b"")
+            (dist / "inviscid-v0.2.0-windows-x86_64-portable.zip").write_bytes(b"")
             zero_code = generate_manifest.main(
                 [
                     "--version",

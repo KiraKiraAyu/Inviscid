@@ -138,13 +138,48 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Package Windows archive
+      - name: Package Windows portable archive and installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $outZip = "dist/inviscid-${{ needs.validate.outputs.tag }}-${{ matrix.asset_suffix }}.zip"
-          Compress-Archive -Path "target/${{ matrix.target }}/release/inviscid.exe" -DestinationPath $outZip -Force
+          $binPath = (Resolve-Path "target/${{ matrix.target }}/release/inviscid.exe").Path
+          $distDir = (Resolve-Path "dist").Path
+          $outZip = Join-Path $distDir "inviscid-${{ needs.validate.outputs.tag }}-${{ matrix.asset_suffix }}-portable.zip"
+          Compress-Archive -Path $binPath -DestinationPath $outZip -Force
+
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $iscc) {
+            foreach ($candidate in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $candidate) { $iscc = $candidate; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+
+          $ico = Get-ChildItem -Path "target/${{ matrix.target }}/release/build" -Filter "inviscid.ico" -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+
+          $isccArgs = @(
+            "/DAppVersion=${{ needs.validate.outputs.version }}",
+            "/DBinaryPath=$binPath",
+            "/DOutputDir=$distDir",
+            "/DOutputBaseFilename=inviscid-${{ needs.validate.outputs.tag }}-${{ matrix.asset_suffix }}-setup"
+          )
+          if ($ico) {
+            $isccArgs += "/DSetupIconFile=$($ico.FullName)"
+          }
+          $isccArgs += (Resolve-Path "scripts/inviscid.iss").Path
+
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package macOS bundle archive and disk image
         if: runner.os == 'macOS'

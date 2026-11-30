@@ -24,8 +24,8 @@ SEMVER_RE = re.compile(
 )
 
 TARGET_SPECS: tuple[tuple[str, str, str, str], ...] = (
-    ("windows-x86_64.zip", "x86_64-pc-windows-msvc", "zip", "inviscid.exe"),
-    ("windows-aarch64.zip", "aarch64-pc-windows-msvc", "zip", "inviscid.exe"),
+    ("windows-x86_64-portable.zip", "x86_64-pc-windows-msvc", "zip", "inviscid.exe"),
+    ("windows-aarch64-portable.zip", "aarch64-pc-windows-msvc", "zip", "inviscid.exe"),
     ("macos-aarch64.tar.gz", "aarch64-apple-darwin", "tar.gz", "Inviscid.app"),
     ("macos-x86_64.tar.gz", "x86_64-apple-darwin", "tar.gz", "Inviscid.app"),
     ("linux-x86_64.tar.gz", "x86_64-unknown-linux-gnu", "tar.gz", "inviscid"),
@@ -34,6 +34,8 @@ TARGET_SPECS: tuple[tuple[str, str, str, str], ...] = (
 
 # Manual installer artifacts included in SHA256SUMS.txt (not used by in-app self-updater).
 EXTRA_CHECKSUM_SUFFIXES: tuple[str, ...] = (
+    "windows-x86_64-setup.exe",
+    "windows-aarch64-setup.exe",
     "macos-aarch64.dmg",
     "macos-x86_64.dmg",
 )
