@@ -15,6 +15,7 @@ pub mod markdown;
 pub(crate) mod math;
 pub mod media;
 pub(crate) mod mermaid;
+pub mod notifications;
 pub(crate) mod platform;
 pub mod search;
 pub(crate) mod sync;

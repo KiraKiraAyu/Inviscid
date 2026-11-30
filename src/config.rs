@@ -371,6 +371,7 @@ pub struct UserPreferences {
     pub custom_keybindings: std::collections::HashMap<String, String>,
     pub auto_check_updates: bool,
     pub update_source: crate::updater::UpdateSource,
+    pub toast_level: crate::notifications::ToastLevelSetting,
 }
 
 impl UserPreferences {
@@ -414,6 +415,7 @@ impl Default for UserPreferences {
             custom_keybindings: std::collections::HashMap::new(),
             auto_check_updates: true,
             update_source: crate::updater::UpdateSource::default(),
+            toast_level: crate::notifications::ToastLevelSetting::default(),
         }
     }
 }
@@ -639,16 +641,19 @@ impl AppConfig {
                         }
                     }
                     Err(e) => {
-                        eprintln!(
-                            "Warning: Failed to parse config file {:?}: {}. Using default preferences.",
-                            config_path, e
+                        crate::notifications::warn(
+                            "config",
+                            format!(
+                                "Failed to parse config file {:?}: {}. Using default preferences.",
+                                config_path, e
+                            ),
                         );
                     }
                 },
                 Err(e) => {
-                    eprintln!(
-                        "Warning: Failed to read config file {:?}: {}",
-                        config_path, e
+                    crate::notifications::warn(
+                        "config",
+                        format!("Failed to read config file {:?}: {}", config_path, e),
                     );
                 }
             }
@@ -661,14 +666,20 @@ impl AppConfig {
                         config.session = parsed;
                     }
                     Err(e) => {
-                        eprintln!(
-                            "Warning: Failed to parse state file {:?}: {}. Using empty session state.",
-                            state_path, e
+                        crate::notifications::warn(
+                            "config",
+                            format!(
+                                "Failed to parse state file {:?}: {}. Using empty session state.",
+                                state_path, e
+                            ),
                         );
                     }
                 },
                 Err(e) => {
-                    eprintln!("Warning: Failed to read state file {:?}: {}", state_path, e);
+                    crate::notifications::warn(
+                        "config",
+                        format!("Failed to read state file {:?}: {}", state_path, e),
+                    );
                 }
             }
         }
