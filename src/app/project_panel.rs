@@ -466,7 +466,10 @@ impl ProjectPanel {
                 cx.notify();
             }
             Err(e) => {
-                eprintln!("Failed to delete {}: {}", target.display(), e);
+                crate::notifications::error(
+                    "project",
+                    format!("Failed to delete {}: {}", target.display(), e),
+                );
             }
         }
     }
@@ -813,11 +816,14 @@ impl ProjectPanel {
                         cx.emit(ProjectPanelEvent::OpenFile(open_path));
                     }
                     Err(e) => {
-                        eprintln!(
-                            "Failed to create file \"{}\" in {}: {}",
-                            trimmed,
-                            parent.display(),
-                            e
+                        crate::notifications::error(
+                            "project",
+                            format!(
+                                "Failed to create file \"{}\" in {}: {}",
+                                trimmed,
+                                parent.display(),
+                                e
+                            ),
                         );
                     }
                 }
@@ -831,11 +837,14 @@ impl ProjectPanel {
                         self.selected_path = Some(new_path);
                     }
                     Err(e) => {
-                        eprintln!(
-                            "Failed to create folder \"{}\" in {}: {}",
-                            trimmed,
-                            parent.display(),
-                            e
+                        crate::notifications::error(
+                            "project",
+                            format!(
+                                "Failed to create folder \"{}\" in {}: {}",
+                                trimmed,
+                                parent.display(),
+                                e
+                            ),
                         );
                     }
                 }
@@ -866,11 +875,14 @@ impl ProjectPanel {
                         self.selected_path = Some(new_path);
                     }
                     Err(e) => {
-                        eprintln!(
-                            "Failed to rename {} to \"{}\": {}",
-                            target.display(),
-                            trimmed,
-                            e
+                        crate::notifications::error(
+                            "project",
+                            format!(
+                                "Failed to rename {} to \"{}\": {}",
+                                target.display(),
+                                trimmed,
+                                e
+                            ),
                         );
                     }
                 }

@@ -57,10 +57,20 @@ fn load_builtin_theme(file_name: &str) -> Option<ThemeConfig> {
     let asset_path = format!("themes/{file_name}");
     let file = crate::assets::Assets::get(&asset_path)?;
     let content = std::str::from_utf8(&file.data)
-        .map_err(|e| eprintln!("[theme] Invalid UTF-8 in builtin theme '{asset_path}': {e}"))
+        .map_err(|e| {
+            crate::notifications::warn(
+                "theme",
+                format!("Invalid UTF-8 in builtin theme '{asset_path}': {e}"),
+            );
+        })
         .ok()?;
     toml::from_str::<ThemeConfig>(content)
-        .map_err(|e| eprintln!("[theme] Failed to parse builtin theme '{asset_path}': {e}"))
+        .map_err(|e| {
+            crate::notifications::warn(
+                "theme",
+                format!("Failed to parse builtin theme '{asset_path}': {e}"),
+            );
+        })
         .ok()
 }
 
@@ -209,9 +219,9 @@ impl ThemeRegistry {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
-                eprintln!(
-                    "[theme] Failed to read theme directory '{}': {e}",
-                    dir.display()
+                crate::notifications::warn(
+                    "theme",
+                    format!("Failed to read theme directory '{}': {e}", dir.display()),
                 );
                 return;
             }
@@ -226,16 +236,16 @@ impl ThemeRegistry {
                             self.register_theme(config.into_theme(&DEFAULT_THEME));
                         }
                         Err(e) => {
-                            eprintln!(
-                                "[theme] Failed to parse custom theme file '{}': {e}",
-                                path.display()
+                            crate::notifications::warn(
+                                "theme",
+                                format!("Failed to parse custom theme file '{}': {e}", path.display()),
                             );
                         }
                     },
                     Err(e) => {
-                        eprintln!(
-                            "[theme] Failed to read custom theme file '{}': {e}",
-                            path.display()
+                        crate::notifications::warn(
+                            "theme",
+                            format!("Failed to read custom theme file '{}': {e}", path.display()),
                         );
                     }
                 }
@@ -248,9 +258,9 @@ impl ThemeRegistry {
         match self.themes.get(name) {
             Some(theme) => theme.clone(),
             None => {
-                eprintln!(
-                    "[theme] Unknown theme '{name}', falling back to '{}'",
-                    DEFAULT_THEME.name
+                crate::notifications::warn(
+                    "theme",
+                    format!("Unknown theme '{name}', falling back to '{}'", DEFAULT_THEME.name),
                 );
                 Theme::default()
             }

@@ -160,7 +160,10 @@ pub fn calculate_visual_lines_with_runs(
                     .max(1);
             }
             Err(err) => {
-                eprintln!("shape_text failed while measuring wrapped lines: {err:#}");
+                crate::notifications::warn(
+                    "editor",
+                    format!("shape_text failed while measuring wrapped lines: {err:#}"),
+                );
             }
         }
     }

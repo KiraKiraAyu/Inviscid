@@ -377,9 +377,12 @@ pub fn highlight_lines_with_grammar(
     let host = match WasmHost::global() {
         Ok(host) => host,
         Err(e) => {
-            eprintln!(
-                "Warning: Failed to initialize WASM host for syntax highlighting: {}",
-                e
+            crate::notifications::warn(
+                "syntax",
+                format!(
+                    "Failed to initialize WASM host for syntax highlighting: {}",
+                    e
+                ),
             );
             return plain_spans_for_lines(lines);
         }
@@ -388,16 +391,22 @@ pub fn highlight_lines_with_grammar(
     let captures = host
         .with_parser(&grammar.canonical_id, |parser, cursor| {
             if let Err(e) = parser.set_language(&grammar.language) {
-                eprintln!(
-                    "Warning: Failed to set Tree-sitter language '{}': {}",
-                    grammar.canonical_id, e,
+                crate::notifications::warn(
+                    "syntax",
+                    format!(
+                        "Failed to set Tree-sitter language '{}': {}",
+                        grammar.canonical_id, e
+                    ),
                 );
                 return None;
             }
             let Some(tree) = parser.parse(&source, None) else {
-                eprintln!(
-                    "Warning: Tree-sitter parser returned no syntax tree for '{}'",
-                    grammar.canonical_id
+                crate::notifications::warn(
+                    "syntax",
+                    format!(
+                        "Tree-sitter parser returned no syntax tree for '{}'",
+                        grammar.canonical_id
+                    ),
                 );
                 return None;
             };
@@ -421,9 +430,12 @@ pub fn highlight_lines_with_grammar(
             Some(raw_captures)
         })
         .unwrap_or_else(|e| {
-            eprintln!(
-                "Warning: Failed to borrow Tree-sitter WASM parser for '{}': {:#}",
-                grammar.canonical_id, e
+            crate::notifications::warn(
+                "syntax",
+                format!(
+                    "Failed to borrow Tree-sitter WASM parser for '{}': {:#}",
+                    grammar.canonical_id, e
+                ),
             );
             None
         });

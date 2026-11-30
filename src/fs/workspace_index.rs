@@ -396,10 +396,12 @@ fn walk_workspace(
                         let _ = entry_tx.send((path, name, depth, kind_info));
                     }
                 }
-                Err(e) => eprintln!(
-                    "[workspace-index] Skipped entry under {}: {e}",
-                    root_for_thread.display()
-                ),
+                Err(e) => {
+                    crate::notifications::warn(
+                        "workspace",
+                        format!("Skipped entry under {}: {e}", root_for_thread.display()),
+                    );
+                }
             }
             WalkState::Continue
         })

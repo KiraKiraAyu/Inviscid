@@ -344,7 +344,10 @@ impl SearchPanel {
                         this.rescan_after_replacement(cx);
                     }
                     Err(error) => {
-                        eprintln!("[search] Replacement failed: {error}");
+                        crate::notifications::error(
+                            "search",
+                            format!("Replacement failed: {error}"),
+                        );
                         this.refresh_files(cx);
                         this.replace_error = Some(error.to_string());
                         cx.notify();

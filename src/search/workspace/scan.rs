@@ -140,7 +140,12 @@ impl<'a> WorkspaceScan<'a> {
 /// Oversized, binary, and non-UTF-8 files are not searchable documents and are skipped quietly;
 /// I/O failures are reported.
 fn read_text_file<'b>(path: &Path, max_size: u64, buffer: &'b mut Vec<u8>) -> Option<&'b str> {
-    let report = |e: std::io::Error| eprintln!("[search] Failed to read {}: {e}", path.display());
+    let report = |e: std::io::Error| {
+        crate::notifications::warn(
+            "search",
+            format!("Failed to read {}: {e}", path.display()),
+        );
+    };
     let mut file = std::fs::File::open(path).map_err(report).ok()?;
     let size = file.metadata().map_err(report).ok()?.len();
     if size > max_size {

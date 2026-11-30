@@ -473,7 +473,10 @@ impl Editor {
                     if let Ok(task) = editor.save_file_async(cx) {
                         cx.spawn(async move |_this, _cx| {
                             if let Err(e) = task.await {
-                                eprintln!("Auto save failed: {}", e);
+                                crate::notifications::error(
+                                    "editor",
+                                    format!("Auto save failed: {}", e),
+                                );
                             }
                         })
                         .detach();
@@ -718,7 +721,10 @@ impl Editor {
                     disk_hash,
                 ),
                 Err(e) => {
-                    eprintln!("Failed to read file {:?}: {}", path, e);
+                    crate::notifications::error(
+                        "editor",
+                        format!("Failed to read file {:?}: {}", path, e),
+                    );
                     load_error = Some(format!("Could not open file: {e}"));
                     (TextBuffer::from_str("", Some(path)), None)
                 }
@@ -1334,9 +1340,12 @@ impl Editor {
                         }
                     }
                     Err(error) => {
-                        eprintln!(
-                            "Failed to update external file baseline for {:?}: {}",
-                            path, error
+                        crate::notifications::error(
+                            "editor",
+                            format!(
+                                "Failed to update external file baseline for {:?}: {}",
+                                path, error
+                            ),
                         );
                     }
                 }
@@ -1384,9 +1393,12 @@ impl Editor {
                         return;
                     }
                     Err(error) => {
-                        eprintln!(
-                            "Failed to inspect file {:?} after a watcher event: {}",
-                            path, error
+                        crate::notifications::error(
+                            "editor",
+                            format!(
+                                "Failed to inspect file {:?} after a watcher event: {}",
+                                path, error
+                            ),
                         );
                         return;
                     }
@@ -1399,9 +1411,12 @@ impl Editor {
                 if editor.is_dirty() {
                     editor.set_external_change_state(ExternalChangeState::Pending, cx);
                 } else if let Err(error) = editor.reload_file(cx) {
-                    eprintln!(
-                        "Failed to reload externally modified file {:?}: {}",
-                        path, error
+                    crate::notifications::error(
+                        "editor",
+                        format!(
+                            "Failed to reload externally modified file {:?}: {}",
+                            path, error
+                        ),
                     );
                 }
             });
@@ -1449,7 +1464,10 @@ impl Editor {
                     let event = match result {
                         Ok(event) => event,
                         Err(error) => {
-                            eprintln!("File watcher error for {:?}: {}", watch_path, error);
+                            crate::notifications::warn(
+                                "editor",
+                                format!("File watcher error for {:?}: {}", watch_path, error),
+                            );
                             return;
                         }
                     };
@@ -1470,7 +1488,10 @@ impl Editor {
                 }) {
                     Ok(watcher) => watcher,
                     Err(error) => {
-                        eprintln!("Failed to watch file {:?}: {}", path, error);
+                        crate::notifications::warn(
+                            "editor",
+                            format!("Failed to watch file {:?}: {}", path, error),
+                        );
                         return None;
                     }
                 };
@@ -1478,7 +1499,10 @@ impl Editor {
             if let Err(error) =
                 notify::Watcher::watch(&mut watcher, &parent, notify::RecursiveMode::NonRecursive)
             {
-                eprintln!("Failed to watch file {:?}: {}", path, error);
+                crate::notifications::warn(
+                    "editor",
+                    format!("Failed to watch file {:?}: {}", path, error),
+                );
                 return None;
             }
             Some(watcher)

@@ -41,10 +41,13 @@ pub fn compile_resilient_query(language: &Language, scm_source: &str) -> Result<
         if !blank_enclosing_stanza(&mut lines, err.row) {
             break;
         }
-        eprintln!(
-            "Warning: Skipping incompatible Tree-sitter query pattern at line {}: {}",
-            err.row + 1,
-            err.message
+        crate::notifications::warn(
+            "syntax",
+            format!(
+                "Skipping incompatible Tree-sitter query pattern at line {}: {}",
+                err.row + 1,
+                err.message
+            ),
         );
         let candidate = lines.join("\n");
         match Query::new(language, &candidate) {

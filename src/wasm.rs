@@ -157,9 +157,9 @@ impl WasmHost {
 
 fn init_disk_cache(dir: &Path) -> Option<wasmtime::Cache> {
     if let Err(err) = std::fs::create_dir_all(dir) {
-        eprintln!(
-            "Warning: Failed to create wasmtime cache directory {:?}: {}",
-            dir, err
+        crate::notifications::warn(
+            "wasm",
+            format!("Failed to create wasmtime cache directory {:?}: {}", dir, err),
         );
         return None;
     }
@@ -169,9 +169,12 @@ fn init_disk_cache(dir: &Path) -> Option<wasmtime::Cache> {
     match wasmtime::Cache::new(cache_cfg) {
         Ok(cache) => Some(cache),
         Err(err) => {
-            eprintln!(
-                "Warning: Failed to initialize wasmtime disk cache at {:?}: {}",
-                dir, err
+            crate::notifications::warn(
+                "wasm",
+                format!(
+                    "Failed to initialize wasmtime disk cache at {:?}: {}",
+                    dir, err
+                ),
             );
             None
         }

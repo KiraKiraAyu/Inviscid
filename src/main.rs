@@ -24,7 +24,7 @@ fn main() {
 
             // Load embedded fonts into text system
             if let Err(e) = Assets.load_fonts(cx) {
-                eprintln!("Failed to load embedded fonts: {e}");
+                inviscid::notifications::warn("app", format!("Failed to load embedded fonts: {e}"));
             }
 
             // Initialize process-level Globals

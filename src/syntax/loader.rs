@@ -145,9 +145,9 @@ pub(crate) fn spawn_local_grammar_loader(canonical_id: String) {
                 notify_syntax_mutation();
             }
             Err(err) => {
-                eprintln!(
-                    "Warning: Failed to load local grammar '{}': {:#}",
-                    canonical_id, err
+                crate::notifications::warn(
+                    "syntax",
+                    format!("Failed to load local grammar '{}': {:#}", canonical_id, err),
                 );
                 mark_global_failed_if_loading(&canonical_id);
             }
@@ -340,17 +340,23 @@ fn dispatch_remote_loader(canonical_id: String, cancel_token: Arc<AtomicBool>) {
                     let wasm_path =
                         lang_cache_dir.join(format!("tree-sitter-{}.wasm", canonical_id));
                     if let Err(e) = crate::fs::atomic_write(&wasm_path, &wasm_bytes) {
-                        eprintln!(
-                            "Warning: Failed to cache grammar '{}' to {:?}: {}",
-                            canonical_id, wasm_path, e
+                        crate::notifications::warn(
+                            "syntax",
+                            format!(
+                                "Failed to cache grammar '{}' to {:?}: {}",
+                                canonical_id, wasm_path, e
+                            ),
                         );
                     }
                     if let Some(ref scm_text) = remote_scm {
                         let scm_path = lang_cache_dir.join("highlights.scm");
                         if let Err(e) = crate::fs::atomic_write(&scm_path, scm_text.as_bytes()) {
-                            eprintln!(
-                                "Warning: Failed to cache highlights.scm for '{}' to {:?}: {}",
-                                canonical_id, scm_path, e
+                            crate::notifications::warn(
+                                "syntax",
+                                format!(
+                                    "Failed to cache highlights.scm for '{}' to {:?}: {}",
+                                    canonical_id, scm_path, e
+                                ),
                             );
                         }
                     }
@@ -364,12 +370,16 @@ fn dispatch_remote_loader(canonical_id: String, cancel_token: Arc<AtomicBool>) {
                 }
                 let err_msg = format!("{err:#}");
                 if err_msg.contains("failed to parse dylink") {
-                    eprintln!(
-                        "Warning: Remote Tree-sitter grammar for '{canonical_id}' is incompatible: package uses legacy Emscripten dylink format (Tree-sitter 0.27 requires dylink.0)"
+                    crate::notifications::warn(
+                        "syntax",
+                        format!(
+                            "Remote Tree-sitter grammar for '{canonical_id}' is incompatible: package uses legacy Emscripten dylink format (Tree-sitter 0.27 requires dylink.0)"
+                        ),
                     );
                 } else if !err_msg.contains("HTTP 404") && !err_msg.contains("cancelled") {
-                    eprintln!(
-                        "Warning: Failed to load Tree-sitter grammar '{canonical_id}': {err_msg}"
+                    crate::notifications::warn(
+                        "syntax",
+                        format!("Failed to load Tree-sitter grammar '{canonical_id}': {err_msg}"),
                     );
                 }
                 mark_global_failed_if_loading(&canonical_id);

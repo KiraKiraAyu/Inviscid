@@ -24,11 +24,17 @@ pub fn reveal_in_file_manager(path: &Path) {
         if parent.exists() {
             parent
         } else {
-            eprintln!("Cannot reveal non-existent path: {}", path.display());
+            crate::notifications::warn(
+                "platform",
+                format!("Cannot reveal non-existent path: {}", path.display()),
+            );
             return;
         }
     } else {
-        eprintln!("Cannot reveal non-existent path: {}", path.display());
+        crate::notifications::warn(
+            "platform",
+            format!("Cannot reveal non-existent path: {}", path.display()),
+        );
         return;
     };
 
@@ -123,7 +129,7 @@ pub fn is_safe_browser_url(url: &str) -> bool {
 pub fn open_url_in_browser(url: &str) {
     let clean = url.trim();
     if !is_safe_browser_url(clean) {
-        eprintln!("Rejected unsafe URL scheme: {}", clean);
+        crate::notifications::warn("platform", format!("Rejected unsafe URL scheme: {}", clean));
         return;
     }
 
@@ -144,7 +150,7 @@ pub fn open_url_in_browser(url: &str) {
                 );
             });
         if let Err(e) = spawned {
-            eprintln!("Failed to open URL in browser: {}", e);
+            crate::notifications::error("platform", format!("Failed to open URL in browser: {}", e));
         }
     }
     #[cfg(target_os = "macos")]

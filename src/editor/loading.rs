@@ -184,7 +184,10 @@ impl Editor {
             }
             Err(error) => {
                 emit_document_events = true;
-                eprintln!("Failed to load file {:?}: {error}", self.buffer.file_path());
+                crate::notifications::error(
+                    "editor",
+                    format!("Failed to load file {:?}: {error}", self.buffer.file_path()),
+                );
                 self.is_loading = false;
                 let err_str = error.to_string();
                 self.load_error = Some({

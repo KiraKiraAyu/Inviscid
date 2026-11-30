@@ -169,12 +169,12 @@ pub fn move_entry(src: &Path, dest_dir: &Path) -> std::io::Result<PathBuf> {
     Ok(target)
 }
 
-/// Reports a failed filesystem operation.
-///
-/// The panel has no error surface yet, so this is the single place that decides how a failure
-/// leaves the module.
+/// Reports a failed filesystem operation to the global notification bus.
 pub fn report_error(operation: &str, path: &Path, error: &std::io::Error) {
-    eprintln!("{} failed for {}: {}", operation, path.display(), error);
+    crate::notifications::error(
+        "project",
+        format!("{} failed for {}: {}", operation, path.display(), error),
+    );
 }
 
 /// Splits a path's file name into `(stem, extension)`.
@@ -236,18 +236,22 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
 
 /// Copies the full absolute path of the target to the system clipboard.
 pub fn copy_path_to_clipboard(path: &Path, cx: &mut App) {
+    use crate::i18n::{ActiveLocale, TextKey};
     cx.write_to_clipboard(ClipboardItem::new_string(
         path.to_string_lossy().to_string(),
     ));
+    crate::notifications::info("workspace", cx.t(TextKey::ToastCopiedPath).to_string());
 }
 
 /// Copies the relative path of the target from the workspace root to the system clipboard.
 pub fn copy_relative_path_to_clipboard(path: &Path, root: Option<&Path>, cx: &mut App) {
+    use crate::i18n::{ActiveLocale, TextKey};
     let rel = match root {
         Some(r) => path.strip_prefix(r).unwrap_or(path),
         None => path,
     };
     cx.write_to_clipboard(ClipboardItem::new_string(rel.to_string_lossy().to_string()));
+    crate::notifications::info("workspace", cx.t(TextKey::ToastCopiedPath).to_string());
 }
 
 /// Recursively copies a directory tree from `src` to `dst`.
