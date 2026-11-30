@@ -1760,6 +1760,8 @@ impl Render for Editor {
                                 .child(
                                     div()
                                         .id("editor_notice_banner")
+                                        .occlude()
+                                        .cursor_default()
                                         .flex()
                                         .flex_row()
                                         .items_center()

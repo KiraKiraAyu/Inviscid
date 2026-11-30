@@ -377,7 +377,10 @@ impl Render for FindBar {
 
         div()
             .id("find_bar")
+            .debug_selector(|| "find_bar".to_string())
             .key_context(crate::ui::key_context::FIND_BAR)
+            .occlude()
+            .cursor_default()
             .w_full()
             .flex_none()
             .bg(bg)

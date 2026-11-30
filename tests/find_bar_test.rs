@@ -329,3 +329,57 @@ fn test_replace_all_replaces_all_and_atomic_undo() {
         );
     });
 }
+
+#[test]
+fn test_clicking_find_bar_does_not_pass_through_to_editor() {
+    use gpui::{Modifiers, MouseButton, point};
+
+    let mut tcx = TestAppContext::single();
+    let long_first_line = "word ".repeat(40);
+    let (editor, cx) = mount_editor(&mut tcx, &format!("{long_first_line}\nsecond line"));
+
+    // Place cursor at (0, 0) and open the FindBar.
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.buffer_mut().set_cursor(Position::new(
+                inviscid::buffer::SourceLine::new(0),
+                0,
+            ));
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes(FIND);
+    cx.run_until_parked();
+
+    let bar_bounds = cx.debug_bounds("find_bar").expect("find_bar bounds");
+    // Click on the right side of the find bar (status / controls area, outside the TextInput).
+    let bar_click_pos = point(
+        bar_bounds.origin.x + bar_bounds.size.width * 0.65,
+        bar_bounds.center().y,
+    );
+
+    cx.simulate_click(bar_click_pos, Modifiers::default());
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        let ed = editor.read(cx);
+        assert!(
+            !ed.focus_handle(cx).is_focused(window),
+            "clicking on find_bar must not pass through and focus editor"
+        );
+        assert_eq!(
+            ed.cursor_pos(),
+            Position::new(inviscid::buffer::SourceLine::new(0), 0),
+            "clicking on find_bar must not move editor cursor"
+        );
+    });
+
+    // Right-clicking on find_bar must not open the editor's context menu underneath.
+    cx.simulate_mouse_down(bar_click_pos, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(bar_click_pos, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("editor_context_menu").is_none(),
+        "right-clicking on find_bar must not trigger editor context menu"
+    );
+}
