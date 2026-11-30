@@ -32,6 +32,12 @@ TARGET_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("linux-aarch64.tar.gz", "aarch64-unknown-linux-gnu", "tar.gz", "inviscid"),
 )
 
+# Manual installer artifacts included in SHA256SUMS.txt (not used by in-app self-updater).
+EXTRA_CHECKSUM_SUFFIXES: tuple[str, ...] = (
+    "macos-aarch64.dmg",
+    "macos-x86_64.dmg",
+)
+
 
 class ManifestError(ValueError):
     """Raised when release inputs, artifacts, or version metadata are invalid."""
@@ -125,6 +131,16 @@ def build_manifest(
         raise ManifestError(
             f"No matching release archives found in {artifacts_dir} for tag {tag!r}"
         )
+
+    for suffix in EXTRA_CHECKSUM_SUFFIXES:
+        asset_name = f"inviscid-{tag}-{suffix}"
+        candidate = artifacts_dir / asset_name
+        if not candidate.exists():
+            continue
+        if not candidate.is_file() or candidate.is_symlink():
+            raise ManifestError(f"Artifact must be a regular non-symlink file: {candidate}")
+        _, digest = sha256_file(candidate)
+        checksums.append((digest, asset_name))
 
     effective_pub_date = pub_date or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     manifest: dict[str, object] = {

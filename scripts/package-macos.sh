@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 3 || $# -gt 4 ]]; then
-    echo "Usage: $0 <binary-path> <version> <output-tar-gz> [svg-icon-path]" >&2
+if [[ $# -lt 3 || $# -gt 5 ]]; then
+    echo "Usage: $0 <binary-path> <version> <output-tar-gz> [svg-icon-path] [output-dmg]" >&2
     exit 1
 fi
 
@@ -10,6 +10,7 @@ binary_path="$1"
 version="$2"
 output_tar_gz="$3"
 svg_icon_path="${4:-assets/images/Inviscid.svg}"
+output_dmg="${5:-}"
 
 if [[ ! -f "$binary_path" ]]; then
     echo "error: binary not found: $binary_path" >&2
@@ -122,3 +123,23 @@ output_abs="$(cd "$output_dir" && pwd)/$(basename "$output_tar_gz")"
 
 COPYFILE_DISABLE=1 tar -C "$tmp_dir" -czf "$output_abs" Inviscid.app
 echo "Packaged macOS bundle: $output_abs"
+
+if [[ -n "$output_dmg" ]]; then
+    dmg_dir="$(dirname "$output_dmg")"
+    mkdir -p "$dmg_dir"
+    dmg_abs="$(cd "$dmg_dir" && pwd)/$(basename "$output_dmg")"
+    rm -f "$dmg_abs"
+
+    dmg_root="$tmp_dir/dmg"
+    mkdir -p "$dmg_root"
+    cp -R "$app_dir" "$dmg_root/Inviscid.app"
+    ln -s /Applications "$dmg_root/Applications"
+
+    hdiutil create \
+        -volname "Inviscid ${version}" \
+        -srcfolder "$dmg_root" \
+        -ov \
+        -format UDZO \
+        "$dmg_abs"
+    echo "Packaged macOS disk image: $dmg_abs"
+fi

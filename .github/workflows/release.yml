@@ -146,7 +146,7 @@ jobs:
           $outZip = "dist/inviscid-${{ needs.validate.outputs.tag }}-${{ matrix.asset_suffix }}.zip"
           Compress-Archive -Path "target/${{ matrix.target }}/release/inviscid.exe" -DestinationPath $outZip -Force
 
-      - name: Package macOS bundle archive
+      - name: Package macOS bundle archive and disk image
         if: runner.os == 'macOS'
         run: |
           chmod +x scripts/package-macos.sh
@@ -154,7 +154,8 @@ jobs:
             "target/${{ matrix.target }}/release/inviscid" \
             "${{ needs.validate.outputs.version }}" \
             "dist/inviscid-${{ needs.validate.outputs.tag }}-${{ matrix.asset_suffix }}.tar.gz" \
-            "assets/images/Inviscid.svg"
+            "assets/images/Inviscid.svg" \
+            "dist/inviscid-${{ needs.validate.outputs.tag }}-${{ matrix.asset_suffix }}.dmg"
 
       - name: Package Linux archive
         if: runner.os == 'Linux'

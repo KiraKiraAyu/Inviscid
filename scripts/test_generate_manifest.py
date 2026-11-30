@@ -35,9 +35,11 @@ class GenerateManifestTests(unittest.TestCase):
 
             win_bytes = b"PK\x03\x04windows-binary"
             mac_bytes = b"\x1f\x8b\x08macos-bundle"
+            mac_dmg_bytes = b"koly-macos-dmg-installer"
             lin_bytes = b"\x1f\x8b\x08linux-binary"
             (dist / "inviscid-v0.2.0-windows-x86_64.zip").write_bytes(win_bytes)
             (dist / "inviscid-v0.2.0-macos-aarch64.tar.gz").write_bytes(mac_bytes)
+            (dist / "inviscid-v0.2.0-macos-aarch64.dmg").write_bytes(mac_dmg_bytes)
             (dist / "inviscid-v0.2.0-linux-x86_64.tar.gz").write_bytes(lin_bytes)
 
             out_json = dist / "update.json"
@@ -96,6 +98,7 @@ class GenerateManifestTests(unittest.TestCase):
                 sums_lines,
                 [
                     f"{hashlib.sha256(lin_bytes).hexdigest()}  inviscid-v0.2.0-linux-x86_64.tar.gz",
+                    f"{hashlib.sha256(mac_dmg_bytes).hexdigest()}  inviscid-v0.2.0-macos-aarch64.dmg",
                     f"{hashlib.sha256(mac_bytes).hexdigest()}  inviscid-v0.2.0-macos-aarch64.tar.gz",
                     f"{hashlib.sha256(win_bytes).hexdigest()}  inviscid-v0.2.0-windows-x86_64.zip",
                 ],
