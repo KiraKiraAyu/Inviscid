@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn test_toast_level_setting_filtering_and_default() {
-        assert_eq!(ToastLevelSetting::default(), ToastLevelSetting::Warn);
+        assert_eq!(ToastLevelSetting::default(), ToastLevelSetting::Info);
 
         assert!(!ToastLevelSetting::Disabled.allows(MessageLevel::Info));
         assert!(!ToastLevelSetting::Disabled.allows(MessageLevel::Warn));

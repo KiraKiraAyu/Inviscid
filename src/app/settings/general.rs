@@ -947,7 +947,7 @@ mod tests {
                 state_file_path: Some(state_path.clone()),
                 ..AppConfig::default()
             };
-            assert_eq!(cfg.toast_level, ToastLevelSetting::Warn);
+            assert_eq!(cfg.toast_level, ToastLevelSetting::Info);
             cx.set_global(ThemeManager::from_config(&cfg));
             cx.set_global(cfg);
         });

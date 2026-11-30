@@ -758,7 +758,9 @@ mod tests {
         let store: &'static NotificationStore =
             Box::leak(Box::new(NotificationStore::with_capacity(20)));
         cx.update(|cx| {
-            let cfg = AppConfig::default();
+            let mut cfg = AppConfig::default();
+            assert_eq!(cfg.toast_level, ToastLevelSetting::Info);
+            cfg.toast_level = ToastLevelSetting::Warn;
             cx.set_global(ThemeManager::from_config(&cfg));
             cx.set_global(cfg);
         });
@@ -771,7 +773,7 @@ mod tests {
         // Initially idle: center slot stays completely clean (history opens from View menu).
         assert!(cx.debug_bounds("status_bar_toast_container").is_none());
 
-        // Info message under default Warn threshold is recorded in history but does not pop a toast.
+        // Info message under configured Warn threshold is recorded in history but does not pop a toast.
         store.push(MessageLevel::Info, "editor", "Saved draft.md");
         cx.run_until_parked();
         assert!(cx.debug_bounds("status_bar_toast_container").is_none());
