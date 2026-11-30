@@ -18,7 +18,8 @@ use crate::notifications::{
 use crate::theme::{DEFAULT_THEME, Theme, ThemeManager};
 use crate::ui::{
     ControlHeight, FontSize, Icon, IconName, IconSize, LineHeight, OptionPill, Radius, Spacing,
-    WindowTitleBar,
+    TextContextMenuAction, TextContextMenuConfig, TextContextMenuState, WindowTitleBar,
+    render_text_context_menu,
 };
 
 const TERMINAL_LINE_HEIGHT_PX: f32 = 20.0;
@@ -96,6 +97,7 @@ pub struct MessageHistoryWindow {
     last_lines: Vec<TerminalLine>,
     shaped_lines: Rc<RefCell<Vec<ShapedLine>>>,
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    context_menu: Option<TextContextMenuState>,
     _store_task: Task<()>,
 }
 
@@ -119,6 +121,7 @@ impl MessageHistoryWindow {
                     .update(cx, |this, cx| {
                         this.selection = None;
                         this.is_dragging = false;
+                        this.context_menu = None;
                         cx.notify();
                     })
                     .is_ok();
@@ -139,6 +142,7 @@ impl MessageHistoryWindow {
             last_lines: Vec::new(),
             shaped_lines: Rc::new(RefCell::new(Vec::new())),
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            context_menu: None,
             _store_task: store_task,
         }
     }
@@ -158,6 +162,7 @@ impl MessageHistoryWindow {
             self.filter = filter;
             self.selection = None;
             self.is_dragging = false;
+            self.context_menu = None;
             self.scroll_handle.set_offset(Point::default());
             self.content_scroll.reset();
             cx.notify();
@@ -226,6 +231,40 @@ impl MessageHistoryWindow {
         }
     }
 
+    fn open_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        self.context_menu = Some(TextContextMenuState { position });
+        cx.notify();
+    }
+
+    fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn execute_context_menu_action(
+        &mut self,
+        action: TextContextMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        window.focus(&self.focus_handle);
+        match action {
+            TextContextMenuAction::Copy => self.copy_selection(cx),
+            TextContextMenuAction::SelectAll => self.select_all(cx),
+            TextContextMenuAction::Clear => self.store.clear(),
+            TextContextMenuAction::Cut | TextContextMenuAction::Paste => {}
+        }
+        cx.notify();
+    }
+
     fn hit_test(&self, pos: Point<Pixels>) -> Option<LogPos> {
         if self.last_lines.is_empty() {
             return None;
@@ -255,6 +294,7 @@ impl MessageHistoryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.context_menu = None;
         window.focus(&self.focus_handle);
         let Some(pos) = self.hit_test(event.position) else {
             self.selection = None;
@@ -686,10 +726,28 @@ impl Render for MessageHistoryWindow {
                 .w_full()
                 .track_scroll(&self.scroll_handle)
                 .overflow_scroll()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_context_menu(event.position, window, cx);
+                    }),
+                )
                 .child(terminal_body),
             cx,
             Self::scroll_access,
         );
+
+        let context_menu = self.context_menu;
+        let context_menu_config = context_menu.map(|_| {
+            TextContextMenuConfig::read_only(
+                self.ordered_selection().is_some(),
+                !self.last_lines.is_empty(),
+                true,
+                has_any_entries,
+            )
+        });
+        let win_entity = cx.entity().clone();
 
         div()
             .id("message_history_window")
@@ -706,7 +764,12 @@ impl Render for MessageHistoryWindow {
                 };
 
                 if key.eq_ignore_ascii_case("escape") {
-                    window.remove_window();
+                    if this.context_menu.is_some() {
+                        cx.stop_propagation();
+                        this.close_context_menu(cx);
+                    } else {
+                        window.remove_window();
+                    }
                 } else if primary_mod && !mods.alt && key.eq_ignore_ascii_case("c") {
                     this.copy_selection(cx);
                 } else if primary_mod && !mods.alt && key.eq_ignore_ascii_case("a") {
@@ -733,6 +796,35 @@ impl Render for MessageHistoryWindow {
                     .flex_col()
                     .child(self.render_toolbar(has_any_entries, &theme, cx))
                     .child(scroll_panel),
+            )
+            .when_some(
+                context_menu.zip(context_menu_config),
+                |this, (menu_state, config)| {
+                    let vp = window.viewport_size();
+                    let safe_bounds = Bounds {
+                        origin: point(px(0.0), WindowTitleBar::HEIGHT),
+                        size: size(vp.width, (vp.height - WindowTitleBar::HEIGHT).max(px(0.0))),
+                    };
+                    let action_entity = win_entity.clone();
+                    let close_entity = win_entity.clone();
+                    this.child(render_text_context_menu(
+                        "message_history_context_menu",
+                        menu_state,
+                        config,
+                        safe_bounds,
+                        move |action, window, cx| {
+                            action_entity.update(cx, |win, cx| {
+                                win.execute_context_menu_action(action, window, cx);
+                            });
+                        },
+                        move |_, cx| {
+                            close_entity.update(cx, |win, cx| {
+                                win.close_context_menu(cx);
+                            });
+                        },
+                        cx,
+                    ))
+                },
             )
     }
 }
@@ -798,6 +890,95 @@ mod tests {
         let clear_pos = cx
             .debug_bounds("message_history_clear_btn")
             .expect("clear button bounds")
+            .center();
+        cx.simulate_click(clear_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert!(store.snapshot().is_empty());
+    }
+
+    #[gpui::test]
+    fn test_message_history_context_menu_select_copy_escape_and_clear(cx: &mut TestAppContext) {
+        let store: &'static NotificationStore =
+            Box::leak(Box::new(NotificationStore::with_capacity(10)));
+        store.push(MessageLevel::Info, "editor", "Saved notes.md");
+        store.push(MessageLevel::Error, "export", "PDF write failed");
+
+        cx.update(|cx| {
+            let cfg = AppConfig::default();
+            cx.set_global(ThemeManager::from_config(&cfg));
+            cx.set_global(cfg);
+        });
+
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            MessageHistoryWindow::with_store(store, cx)
+        });
+        cx.run_until_parked();
+
+        let surface_pos = cx
+            .debug_bounds("message_history_terminal_surface")
+            .expect("terminal surface bounds")
+            .center();
+
+        // Right-click opens read-only context menu (no Cut/Paste).
+        cx.simulate_mouse_down(surface_pos, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(surface_pos, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("message_history_context_menu").is_some());
+        assert!(cx.debug_bounds("message_history_context_menu_copy").is_some());
+        assert!(cx.debug_bounds("message_history_context_menu_select_all").is_some());
+        assert!(cx.debug_bounds("message_history_context_menu_clear").is_some());
+        assert!(cx.debug_bounds("message_history_context_menu_cut").is_none());
+        assert!(cx.debug_bounds("message_history_context_menu_paste").is_none());
+
+        // Select All via context menu.
+        let select_all_pos = cx
+            .debug_bounds("message_history_context_menu_select_all")
+            .unwrap()
+            .center();
+        cx.simulate_click(select_all_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |win, _| win.context_menu.is_none()));
+        let selected_before = view.read_with(cx, |win, _| win.selected_text());
+        assert!(selected_before.as_deref().is_some_and(|s| s.contains("PDF write failed")));
+
+        // Right-click preserves existing selection; Copy copies it to clipboard.
+        cx.simulate_mouse_down(surface_pos, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(surface_pos, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |win, _| win.context_menu.is_some()));
+        assert_eq!(view.read_with(cx, |win, _| win.selected_text()), selected_before);
+
+        let copy_pos = cx
+            .debug_bounds("message_history_context_menu_copy")
+            .unwrap()
+            .center();
+        cx.simulate_click(copy_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |win, _| win.context_menu.is_none()));
+        assert!(
+            cx.read_from_clipboard()
+                .and_then(|c| c.text())
+                .is_some_and(|text| text.contains("Saved notes.md") && text.contains("PDF write failed"))
+        );
+
+        // Escape closes context menu without closing the window.
+        cx.simulate_mouse_down(surface_pos, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(surface_pos, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |win, _| win.context_menu.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |win, _| win.context_menu.is_none()));
+        assert!(cx.debug_bounds("message_history_window").is_some());
+
+        // Clear via context menu clears the notification store.
+        cx.simulate_mouse_down(surface_pos, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(surface_pos, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        let clear_pos = cx
+            .debug_bounds("message_history_context_menu_clear")
+            .unwrap()
             .center();
         cx.simulate_click(clear_pos, Modifiers::default());
         cx.run_until_parked();

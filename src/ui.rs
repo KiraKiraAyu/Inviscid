@@ -13,6 +13,7 @@ mod setting_row;
 mod setting_text_field;
 mod stepper;
 mod switch;
+mod text_context_menu;
 pub(crate) mod text_input;
 pub(crate) mod title_bar;
 pub mod tokens;
@@ -21,7 +22,9 @@ mod window_controls;
 
 pub use circular_progress::CircularProgress;
 pub(crate) use context_menu::ContextMenuBuilder;
-pub use context_menu::{calculate_menu_height, compute_context_menu_coords};
+pub use context_menu::{
+    calculate_menu_height, compute_context_menu_coords, compute_window_context_menu_coords,
+};
 pub use icon::{Icon, IconName, IconSize};
 pub use icon_button::IconButton;
 pub use keystroke::format_keystroke_for_display;
@@ -40,6 +43,10 @@ pub use setting_row::SettingRow;
 pub use setting_text_field::{SettingTextField, SettingTextFieldEvent};
 pub use stepper::Stepper;
 pub use switch::Switch;
+pub(crate) use text_context_menu::{
+    TextContextMenuAction, TextContextMenuConfig, TextContextMenuState, clipboard_has_text,
+    render_text_context_menu,
+};
 pub use text_input::TextInput;
 pub(crate) use text_input::{TextInputBg, TextInputEvent};
 pub use title_bar::WindowTitleBar;

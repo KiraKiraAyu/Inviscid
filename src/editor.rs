@@ -259,6 +259,7 @@ pub struct Editor {
     pub(crate) notice: Option<EditorNotice>,
     notice_epoch: usize,
     notice_task: Option<Task<()>>,
+    pub(crate) context_menu: Option<crate::ui::TextContextMenuState>,
 }
 
 impl Focusable for Editor {
@@ -674,6 +675,7 @@ impl Editor {
             notice: None,
             notice_epoch: 0,
             notice_task: None,
+            context_menu: None,
         };
         let (session, worker_task) = loading::spawn_editor_worker(doc_path, cx);
         editor.background_session = Some(session);
@@ -1024,6 +1026,42 @@ impl Editor {
         if let Some(selected_text) = self.selected_text_for_clipboard() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
         }
+    }
+
+    pub(crate) fn open_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle);
+        self.reset_cursor_blink(cx);
+        self.context_menu = Some(crate::ui::TextContextMenuState { position });
+        cx.notify();
+    }
+
+    pub(crate) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn execute_context_menu_action(
+        &mut self,
+        action: crate::ui::TextContextMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        window.focus(&self.focus_handle);
+        match action {
+            crate::ui::TextContextMenuAction::Copy => self.copy(cx),
+            crate::ui::TextContextMenuAction::Cut => self.cut(cx),
+            crate::ui::TextContextMenuAction::Paste => self.paste(cx),
+            crate::ui::TextContextMenuAction::SelectAll => self.select_all(cx),
+            crate::ui::TextContextMenuAction::Clear => {}
+        }
+        cx.notify();
     }
 
     /// Returns selected text for clipboard, including leading block prefixes (`#`, `-`, `>`) when a full line is selected in Live Preview.
@@ -1646,11 +1684,33 @@ impl Render for Editor {
 
         let element = Self::register_mouse_listeners(element, cx);
 
+        let context_menu = self.context_menu;
+        let context_menu_config = context_menu.map(|_| {
+            let has_clipboard = cx.read_from_clipboard().is_some_and(|item| {
+                item.text().is_some_and(|text| !text.is_empty())
+                    || crate::media::extract_clipboard_images(&item).is_some()
+            });
+            crate::ui::TextContextMenuConfig::editable(
+                self.can_edit(),
+                !self.buffer.selection().is_empty(),
+                has_clipboard,
+                !self.buffer.is_empty(),
+            )
+        });
+        let editor_entity = cx.entity().clone();
+
         div()
             .key_context(self.pane_key_context())
             .size_full()
             .flex()
             .flex_col()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.context_menu.is_some() && event.keystroke.key.eq_ignore_ascii_case("escape")
+                {
+                    cx.stop_propagation();
+                    this.close_context_menu(cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &FindInDocument, window, cx| this.open_find_bar(window, cx)),
             )
@@ -1743,7 +1803,33 @@ impl Render for Editor {
                                         ),
                                 ),
                         )
-                    }),
+                    })
+                    .when_some(
+                        context_menu.zip(context_menu_config),
+                        |this, (menu_state, config)| {
+                            let safe_bounds =
+                                crate::app::workspace::workspace_safe_bounds(window.bounds());
+                            let action_entity = editor_entity.clone();
+                            let close_entity = editor_entity.clone();
+                            this.child(crate::ui::render_text_context_menu(
+                                "editor_context_menu",
+                                menu_state,
+                                config,
+                                safe_bounds,
+                                move |action, window, cx| {
+                                    action_entity.update(cx, |editor, cx| {
+                                        editor.execute_context_menu_action(action, window, cx);
+                                    });
+                                },
+                                move |_, cx| {
+                                    close_entity.update(cx, |editor, cx| {
+                                        editor.close_context_menu(cx);
+                                    });
+                                },
+                                cx,
+                            ))
+                        },
+                    ),
             )
             .into_any_element()
     }

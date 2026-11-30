@@ -20,12 +20,10 @@ pub fn calculate_menu_height(item_count: usize, separator_count: usize) -> Pixel
         + SEPARATOR_HEIGHT * (separator_count as f32)
 }
 
-/// Computes local context menu coordinates clamped within `safe_bounds` (in window coordinates),
-/// subtracting `horizontal_offset` (such as a visible sidebar width) when converting to container-local X.
-pub fn compute_context_menu_coords(
+/// Computes window-space context menu coordinates clamped within `safe_bounds` (in window coordinates).
+pub fn compute_window_context_menu_coords(
     click_pos: Point<Pixels>,
     safe_bounds: Bounds<Pixels>,
-    horizontal_offset: Pixels,
     menu_height: Pixels,
 ) -> Point<Pixels> {
     let safe_top = safe_bounds.origin.y;
@@ -42,8 +40,20 @@ pub fn compute_context_menu_coords(
     let max_win_x = (safe_right - MENU_WIDTH).max(safe_left);
     let win_x = click_pos.x.clamp(safe_left, max_win_x);
 
-    let left = (win_x - horizontal_offset - safe_bounds.origin.x).max(Spacing::NONE);
-    let top = win_y - safe_bounds.origin.y;
+    point(win_x, win_y)
+}
+
+/// Computes local context menu coordinates clamped within `safe_bounds` (in window coordinates),
+/// subtracting `horizontal_offset` (such as a visible sidebar width) when converting to container-local X.
+pub fn compute_context_menu_coords(
+    click_pos: Point<Pixels>,
+    safe_bounds: Bounds<Pixels>,
+    horizontal_offset: Pixels,
+    menu_height: Pixels,
+) -> Point<Pixels> {
+    let win_coords = compute_window_context_menu_coords(click_pos, safe_bounds, menu_height);
+    let left = (win_coords.x - horizontal_offset - safe_bounds.origin.x).max(Spacing::NONE);
+    let top = win_coords.y - safe_bounds.origin.y;
 
     point(left, top)
 }
@@ -157,6 +167,42 @@ impl ContextMenuBuilder {
                 on_close(window, cx);
             })
             .children(items)
+    }
+
+    /// Renders this context menu positioned directly in window coordinates using `deferred(anchored())`,
+    /// independent of the parent container's origin, scroll offset, or overflow clipping.
+    pub fn into_anchored_element(
+        self,
+        id: impl Into<ElementId>,
+        debug_selector: impl Into<SharedString>,
+        click_pos: Point<Pixels>,
+        safe_bounds: Bounds<Pixels>,
+        theme: &Theme,
+        on_close: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Deferred {
+        let (items, menu_h) = self.build();
+        let coords = compute_window_context_menu_coords(click_pos, safe_bounds, menu_h);
+        let debug_selector = debug_selector.into();
+
+        deferred(
+            anchored().position(coords).child(
+                div()
+                    .id(id)
+                    .debug_selector(move || debug_selector.to_string())
+                    .occlude()
+                    .w(MENU_WIDTH)
+                    .p(CONTAINER_PADDING)
+                    .bg(theme.bg_elevated)
+                    .rounded(Radius::LG)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down_out(move |_, window, cx| {
+                        on_close(window, cx);
+                    })
+                    .children(items),
+            ),
+        )
     }
 }
 

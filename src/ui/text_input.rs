@@ -123,6 +123,7 @@ pub struct TextInput {
     scroll_frame_scheduled: bool,
     follow_cursor: bool,
     reported_revision: u64,
+    pub(crate) context_menu: Option<crate::ui::TextContextMenuState>,
 }
 
 impl Focusable for TextInput {
@@ -170,6 +171,7 @@ impl TextInput {
             scroll_frame_scheduled: false,
             follow_cursor: true,
             reported_revision,
+            context_menu: None,
         }
     }
 
@@ -664,6 +666,14 @@ pub(crate) trait TextInputHost: EntityInputHandler + 'static {
     }
 
     fn handle_host_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.text_input().context_menu.is_some()
+            && event.keystroke.key.eq_ignore_ascii_case("escape")
+        {
+            cx.stop_propagation();
+            self.text_input_mut().context_menu = None;
+            cx.notify();
+            return true;
+        }
         match self.text_input_mut().handle_key(event) {
             KeyAction::Commit => {
                 cx.stop_propagation();
@@ -1152,6 +1162,17 @@ impl TextInput {
             follow_cursor: self.follow_cursor,
         };
 
+        let context_menu = self.context_menu;
+        let context_menu_config = context_menu.map(|_| {
+            crate::ui::TextContextMenuConfig::editable(
+                true,
+                !self.buffer.selection().is_empty(),
+                crate::ui::clipboard_has_text(cx),
+                !self.buffer.is_empty(),
+            )
+        });
+        let menu_entity = entity.clone();
+
         div()
             .id(self.id.clone())
             .key_context(self.key_context)
@@ -1307,6 +1328,7 @@ impl TextInput {
                         .text_input()
                         .col_for_point(this.text_input().rel_x_for_point(event.position), window);
                     let input = this.text_input_mut();
+                    input.context_menu = None;
                     if event.click_count == 2 {
                         input
                             .buffer
@@ -1321,6 +1343,17 @@ impl TextInput {
                         input.start_drag(col);
                     }
                     this.on_mutation(cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.text_input().focus_handle);
+                    this.text_input_mut().context_menu = Some(crate::ui::TextContextMenuState {
+                        position: event.position,
+                    });
+                    cx.notify();
                 }),
             )
             .child(
@@ -1354,6 +1387,55 @@ impl TextInput {
                 )
                 .size_full(),
             )
+            .children(context_menu.zip(context_menu_config).map(|(menu_state, config)| {
+                let safe_bounds = Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: window.viewport_size(),
+                };
+                let action_entity = menu_entity.clone();
+                let close_entity = menu_entity.clone();
+                crate::ui::render_text_context_menu(
+                    "text_input_context_menu",
+                    menu_state,
+                    config,
+                    safe_bounds,
+                    move |action, window, cx| {
+                        action_entity.update(cx, |host, cx| {
+                            host.text_input_mut().context_menu = None;
+                            window.focus(&host.text_input().focus_handle);
+                            match action {
+                                crate::ui::TextContextMenuAction::Cut => {
+                                    if host.text_input_mut().cut_selection(cx) {
+                                        host.on_mutation(cx);
+                                    }
+                                }
+                                crate::ui::TextContextMenuAction::Copy => {
+                                    host.text_input().copy_selection(cx);
+                                }
+                                crate::ui::TextContextMenuAction::Paste => {
+                                    if host.text_input_mut().paste_from_clipboard(cx) {
+                                        host.on_mutation(cx);
+                                    }
+                                }
+                                crate::ui::TextContextMenuAction::SelectAll => {
+                                    host.text_input_mut().select_all();
+                                    host.on_mutation(cx);
+                                }
+                                crate::ui::TextContextMenuAction::Clear => {}
+                            }
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        close_entity.update(cx, |host, cx| {
+                            if host.text_input_mut().context_menu.take().is_some() {
+                                cx.notify();
+                            }
+                        });
+                    },
+                    cx,
+                )
+            }))
     }
 }
 
@@ -1663,5 +1745,109 @@ mod tests {
         cx.update(|_window, cx| {
             assert_eq!(input.read(cx).text(), "hello ");
         });
+    }
+
+    #[gpui::test]
+    fn test_text_input_context_menu_cut_copy_paste_select_all_and_escape(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            TextInput::new("hello world", cx)
+        });
+        let cancelled = Rc::new(Cell::new(false));
+        let cancelled_sub = cancelled.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&input, move |_, event: &TextInputEvent, _| {
+                if matches!(event, TextInputEvent::Cancel) {
+                    cancelled_sub.set(true);
+                }
+            })
+        });
+        cx.run_until_parked();
+
+        // Select "hello" (cols 0..5).
+        input.update(cx, |inp, cx| {
+            inp.buffer.set_selection(Selection {
+                anchor: Position::new(crate::buffer::SourceLine::new(0), 0),
+                head: Position::new(crate::buffer::SourceLine::new(0), 5),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let input_pos = input.read_with(cx, |inp, _| inp.last_bounds.get().center());
+
+        // Right-click preserves selection and opens context menu.
+        cx.simulate_mouse_down(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("text_input_context_menu").is_some());
+        assert_eq!(
+            input.read_with(cx, |inp, _| inp.buffer().selected_text()),
+            Some("hello".to_string())
+        );
+
+        // Copy via context menu.
+        let copy_pos = cx
+            .debug_bounds("text_input_context_menu_copy")
+            .expect("copy item")
+            .center();
+        cx.simulate_click(copy_pos, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(input.read_with(cx, |inp, _| inp.context_menu.is_none()));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()),
+            Some("hello".to_string())
+        );
+
+        // Cut via context menu.
+        cx.simulate_mouse_down(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let cut_pos = cx
+            .debug_bounds("text_input_context_menu_cut")
+            .expect("cut item")
+            .center();
+        cx.simulate_click(cut_pos, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |inp, _| inp.text()), " world");
+
+        // Paste via context menu.
+        cx.simulate_mouse_down(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let paste_pos = cx
+            .debug_bounds("text_input_context_menu_paste")
+            .expect("paste item")
+            .center();
+        cx.simulate_click(paste_pos, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |inp, _| inp.text()), "hello world");
+
+        // Select All via context menu.
+        cx.simulate_mouse_down(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let select_all_pos = cx
+            .debug_bounds("text_input_context_menu_select_all")
+            .expect("select all item")
+            .center();
+        cx.simulate_click(select_all_pos, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            input.read_with(cx, |inp, _| inp.buffer().selected_text()),
+            Some("hello world".to_string())
+        );
+
+        // Escape closes context menu without cancelling TextInput.
+        cx.simulate_mouse_down(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(input_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(input.read_with(cx, |inp, _| inp.context_menu.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(input.read_with(cx, |inp, _| inp.context_menu.is_none()));
+        assert!(!cancelled.get());
     }
 }

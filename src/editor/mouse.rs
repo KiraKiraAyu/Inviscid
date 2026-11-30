@@ -704,6 +704,13 @@ impl Editor {
                     this.handle_mouse_down(event, window, cx);
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_context_menu(event.position, window, cx);
+                }),
+            )
             .on_mouse_move(
                 cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
                     this.handle_mouse_move(event, window, cx);
@@ -750,6 +757,7 @@ impl Editor {
         match event.delta {
             ScrollDelta::Pixels(p) => {
                 if p.y.abs() > px(0.01) {
+                    self.context_menu = None;
                     self.scroll_task = None;
                     self.scroll.scroll_direct(p.y, max_scroll);
                     cx.emit(EditorEvent::ScrollChanged);
@@ -759,6 +767,7 @@ impl Editor {
             ScrollDelta::Lines(l) => {
                 let delta_y = px(l.y * crate::ui::WHEEL_LINE_STEP_PX);
                 if delta_y.abs() > px(0.01) {
+                    self.context_menu = None;
                     self.scroll.scroll_by_wheel(delta_y, max_scroll);
                     if let Some(window) = window {
                         self.start_scroll_animation_on_window(window, cx);
@@ -811,6 +820,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.context_menu = None;
         window.focus(&self.focus_handle);
         self.reset_cursor_blink(cx);
         self.drag_code_block_bounds = None;

@@ -4,7 +4,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::theme::ThemeManager;
+use crate::theme::{DEFAULT_THEME, ThemeManager};
 use crate::ui::tokens::{ControlHeight, FontSize, Radius, Spacing};
 use crate::ui::{Icon, IconName, IconSize};
 
@@ -82,7 +82,10 @@ impl MenuItem {
 
 impl RenderOnce for MenuItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.global::<ThemeManager>().theme();
+        let theme = cx
+            .try_global::<ThemeManager>()
+            .map(|m| m.theme())
+            .unwrap_or(&DEFAULT_THEME);
         let is_selected = self.selected;
         let is_disabled = self.disabled;
 

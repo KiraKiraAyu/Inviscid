@@ -7350,3 +7350,133 @@ fn test_unsaved_doc_blocks_relative_asset_dir_and_allows_absolute(
         );
     });
 }
+
+#[gpui::test]
+fn test_editor_context_menu_preserves_selection_and_executes_actions(cx: &mut gpui::TestAppContext) {
+    use gpui::MouseButton;
+
+    cx.update(|cx| {
+        let cfg = crate::config::AppConfig::default();
+        cx.set_global(crate::theme::ThemeManager::from_config(&cfg));
+        cx.set_global(cfg);
+    });
+
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        super::Editor::new_with_buffer(
+            crate::buffer::TextBuffer::from_str("hello world", None),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    // Select "hello" (cols 0..5).
+    editor.update(cx, |ed, cx| {
+        ed.buffer.set_selection(crate::buffer::Selection {
+            anchor: crate::buffer::Position::new(SourceLine::new(0), 0),
+            head: crate::buffer::Position::new(SourceLine::new(0), 5),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let click_pos = editor.read_with(cx, |ed, _| ed.viewport_bounds_val().center());
+
+    // Right-click preserves existing selection and opens context menu.
+    cx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("editor_context_menu").is_some());
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().selected_text()),
+        Some("hello".to_string())
+    );
+
+    // Copy via context menu.
+    let copy_pos = cx
+        .debug_bounds("editor_context_menu_copy")
+        .expect("copy item")
+        .center();
+    cx.simulate_click(copy_pos, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |ed, _| ed.context_menu.is_none()));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some("hello".to_string())
+    );
+
+    // Cut via context menu.
+    cx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let cut_pos = cx
+        .debug_bounds("editor_context_menu_cut")
+        .expect("cut item")
+        .center();
+    cx.simulate_click(cut_pos, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().to_string_normalized()),
+        " world"
+    );
+
+    // Paste via context menu.
+    cx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let paste_pos = cx
+        .debug_bounds("editor_context_menu_paste")
+        .expect("paste item")
+        .center();
+    cx.simulate_click(paste_pos, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().to_string_normalized()),
+        "hello world"
+    );
+
+    // Select All via context menu.
+    cx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let select_all_pos = cx
+        .debug_bounds("editor_context_menu_select_all")
+        .expect("select all item")
+        .center();
+    cx.simulate_click(select_all_pos, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().selected_text()),
+        Some("hello world".to_string())
+    );
+
+    // Read-only mode: Cut and Paste are disabled, while Copy still works.
+    editor.update(cx, |ed, cx| {
+        ed.is_read_only = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let cut_pos = cx
+        .debug_bounds("editor_context_menu_cut")
+        .expect("cut item")
+        .center();
+    cx.simulate_click(cut_pos, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |ed, _| ed.buffer().to_string_normalized()),
+        "hello world",
+        "disabled Cut must not modify read-only buffer"
+    );
+    assert!(
+        editor.read_with(cx, |ed, _| ed.context_menu.is_some()),
+        "clicking disabled item leaves menu open"
+    );
+
+    // Escape closes context menu.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |ed, _| ed.context_menu.is_none()));
+}
