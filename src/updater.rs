@@ -31,7 +31,6 @@ pub use manifest::{
 
 const MANIFEST_MAX_BYTES: u64 = 1024 * 1024; // 1 MiB
 const MANIFEST_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-const AUTO_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseInfo {
@@ -136,14 +135,6 @@ impl UpdateManager {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs()
-    }
-
-    /// Returns `true` when enough time (>= 24 hours) has elapsed since `last_check_epoch`.
-    pub fn should_auto_check(last_check_epoch: Option<u64>, now_epoch: u64) -> bool {
-        match last_check_epoch {
-            None => true,
-            Some(prev) => now_epoch.saturating_sub(prev) >= AUTO_CHECK_INTERVAL_SECS,
-        }
     }
 
     pub fn status(&self) -> UpdateStatus {
@@ -593,19 +584,6 @@ mod tests {
             }
         });
         (format!("http://{addr}"), handle)
-    }
-
-    #[test]
-    fn test_auto_check_24h_throttle() {
-        assert!(UpdateManager::should_auto_check(None, 1_000_000));
-        assert!(!UpdateManager::should_auto_check(
-            Some(1_000_000),
-            1_000_000 + 3600
-        ));
-        assert!(UpdateManager::should_auto_check(
-            Some(1_000_000),
-            1_000_000 + 86_400
-        ));
     }
 
     #[test]

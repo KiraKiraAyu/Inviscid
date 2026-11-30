@@ -427,7 +427,6 @@ pub struct SessionState {
     pub last_workspace: Option<WorkspaceState>,
     pub recent_workspaces: Vec<WorkspaceState>,
     pub last_layout: Option<UiLayoutState>,
-    pub last_update_check_epoch: Option<u64>,
     pub skipped_update_version: Option<String>,
 }
 
@@ -1516,15 +1515,15 @@ mod tests {
             loaded.effective_update_base_url(),
             UpdateSource::GITHUB_BASE_URL
         );
-        assert_eq!(loaded.session.last_update_check_epoch, None);
         assert_eq!(loaded.session.skipped_update_version, None);
 
-        // Legacy TOML with removed `custom` source falls back to GitHub.
+        // Legacy TOML with removed `custom` source and `last_update_check_epoch` falls back cleanly.
         fs::write(
             &cfg_path,
             "theme = \"Nord\"\nupdate_source = \"custom\"\ncustom_update_url = \"https://mirror.example.com\"\n",
         )
         .unwrap();
+        fs::write(&state_path, "last_update_check_epoch = 1700000000\n").unwrap();
         let legacy_custom = AppConfig::load_from_paths(cfg_path.clone(), state_path.clone());
         assert_eq!(legacy_custom.theme, "Nord");
         assert_eq!(legacy_custom.update_source, UpdateSource::GitHub);
@@ -1532,11 +1531,11 @@ mod tests {
             legacy_custom.effective_update_base_url(),
             UpdateSource::GITHUB_BASE_URL
         );
+        assert_eq!(legacy_custom.session.skipped_update_version, None);
 
         let mut cfg = loaded;
         cfg.auto_check_updates = false;
         cfg.update_source = UpdateSource::Disabled;
-        cfg.session.last_update_check_epoch = Some(1_700_000_000);
         cfg.session.skipped_update_version = Some("0.2.0-beta.1".to_string());
         cfg.save_preferences();
         cfg.save_session();
@@ -1545,7 +1544,6 @@ mod tests {
         assert!(!reloaded.auto_check_updates);
         assert_eq!(reloaded.update_source, UpdateSource::Disabled);
         assert_eq!(reloaded.effective_update_base_url(), "");
-        assert_eq!(reloaded.session.last_update_check_epoch, Some(1_700_000_000));
         assert_eq!(
             reloaded.session.skipped_update_version.as_deref(),
             Some("0.2.0-beta.1")

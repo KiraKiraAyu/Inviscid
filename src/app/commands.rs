@@ -991,23 +991,12 @@ pub fn start_update_event_pump(cx: &mut App) {
         return;
     };
     let mut rx = mgr.subscribe();
-    let mut last_recorded_epoch: Option<u64> = None;
     let mut last_reported_failure: Option<String> = None;
     let mut last_reported_up_to_date_epoch: Option<u64> = None;
 
     cx.spawn(async move |cx| {
         while rx.next().await.is_some() {
             let status = mgr.status();
-            let completed_epoch = match &status {
-                crate::updater::UpdateStatus::UpToDate {
-                    checked_at_epoch, ..
-                } => Some(*checked_at_epoch),
-                crate::updater::UpdateStatus::Available(_)
-                | crate::updater::UpdateStatus::ManualUpdateOnly { .. } => {
-                    Some(crate::updater::UpdateManager::current_unix_epoch_secs())
-                }
-                _ => None,
-            };
 
             let _ = cx.update(|cx| {
                 match &status {
@@ -1037,21 +1026,6 @@ pub fn start_update_event_pump(cx: &mut App) {
                         last_reported_failure = None;
                     }
                 }
-
-                if let Some(epoch) = completed_epoch
-                    && last_recorded_epoch != Some(epoch)
-                    && cx.has_global::<AppConfig>()
-                {
-                    last_recorded_epoch = Some(epoch);
-                    let mut cfg_to_save = None;
-                    cx.update_global::<AppConfig, _>(|cfg, _| {
-                        cfg.session.last_update_check_epoch = Some(epoch);
-                        cfg_to_save = Some(cfg.clone());
-                    });
-                    if let Some(cfg) = cfg_to_save {
-                        cfg.persist_session_async(cx.background_executor());
-                    }
-                }
                 cx.refresh_windows();
             });
         }
@@ -1072,13 +1046,6 @@ pub fn schedule_startup_update_check(cx: &mut App) {
             if !cfg.auto_check_updates
                 || cfg.update_source == crate::updater::UpdateSource::Disabled
             {
-                return;
-            }
-            let now = crate::updater::UpdateManager::current_unix_epoch_secs();
-            if !crate::updater::UpdateManager::should_auto_check(
-                cfg.session.last_update_check_epoch,
-                now,
-            ) {
                 return;
             }
             let Some(mgr) = cx.try_global::<crate::updater::UpdateManager>() else {
