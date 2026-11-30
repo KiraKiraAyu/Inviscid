@@ -582,6 +582,7 @@ fn render_view_dropdown(view_state: Option<ViewMenuState>, cx: &mut App) -> impl
     let next_tab_label = cx.t(TextKey::MenuNextTab).to_string();
     let prev_tab_label = cx.t(TextKey::MenuPreviousTab).to_string();
     let fps_counter_label = cx.t(TextKey::MenuFpsCounter).to_string();
+    let message_history_label = cx.t(TextKey::MessageHistoryTitle).to_string();
 
     let items = vec![
         render_menu_selectable_item(
@@ -654,6 +655,19 @@ fn render_view_dropdown(view_state: Option<ViewMenuState>, cx: &mut App) -> impl
             is_fps_visible,
             |_, window, cx| {
                 window.dispatch_action(crate::app::actions::ToggleFpsDisplay.boxed_clone(), cx);
+            },
+        )
+        .into_any_element(),
+        render_menu_item(
+            "menu_message_history",
+            "menu_item_Message History",
+            message_history_label,
+            "",
+            |_, window, cx| {
+                window.dispatch_action(
+                    crate::app::actions::OpenMessageHistory.boxed_clone(),
+                    cx,
+                );
             },
         )
         .into_any_element(),

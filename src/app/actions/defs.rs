@@ -33,6 +33,7 @@ actions!(
         OpenAbout,
         CheckForUpdates,
         OpenSettings,
+        OpenMessageHistory,
         Quit,
         CloseMenu,
         RenameEntry,

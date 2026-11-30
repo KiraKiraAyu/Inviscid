@@ -219,21 +219,33 @@ pub fn save_file(app: &mut InviscidWindow, cx: &mut Context<InviscidWindow>) {
     if needs_save_as {
         save_file_as_prompt(app, cx);
     } else {
+        let saved_name = active_editor.read(cx).title();
         cx.spawn(async move |this, cx| {
             let task_res = active_editor.update(cx, |editor, cx| editor.save_file_async(cx));
             match task_res {
                 Ok(Ok(task)) => {
                     if let Err(e) = task.await {
-                        eprintln!("Failed to save file: {}", e);
+                        crate::notifications::error("editor", format!("Failed to save file: {}", e));
                     } else {
                         let _ = this.update(cx, |app, cx| {
+                            crate::notifications::info(
+                                "editor",
+                                cx.tf(TextKey::ToastFileSaved, &[("name", saved_name.as_str())]),
+                            );
                             sync_workspace_to_global(app, cx);
                             cx.notify();
                         });
                     }
                 }
-                Ok(Err(e)) => eprintln!("Failed to save file: {}", e),
-                Err(e) => eprintln!("Editor entity unavailable: {}", e),
+                Ok(Err(e)) => {
+                    crate::notifications::error("editor", format!("Failed to save file: {}", e));
+                }
+                Err(e) => {
+                    crate::notifications::error(
+                        "editor",
+                        format!("Editor entity unavailable: {}", e),
+                    );
+                }
             }
         })
         .detach();
@@ -272,10 +284,13 @@ pub fn save_file_as_prompt(app: &mut InviscidWindow, cx: &mut Context<InviscidWi
                             _ => raw_path.with_extension(""),
                         };
                         if let Err(e) = std::fs::create_dir_all(&bundle_dir) {
-                            eprintln!(
-                                "Failed to create bundle directory {}: {}",
-                                bundle_dir.display(),
-                                e
+                            crate::notifications::error(
+                                "editor",
+                                format!(
+                                    "Failed to create bundle directory {}: {}",
+                                    bundle_dir.display(),
+                                    e
+                                ),
                             );
                             return;
                         }
@@ -287,9 +302,24 @@ pub fn save_file_as_prompt(app: &mut InviscidWindow, cx: &mut Context<InviscidWi
                         editor.update(cx, |editor, cx| editor.save_file_as_async(path.clone(), cx));
                     if let Ok(task) = task {
                         if let Err(e) = task.await {
-                            eprintln!("Failed to save file as {:?}: {}", path, e);
+                            crate::notifications::error(
+                                "editor",
+                                format!("Failed to save file as {:?}: {}", path, e),
+                            );
                         } else {
+                            let saved_name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("document.md")
+                                .to_string();
                             let _ = this.update(cx, |app, cx| {
+                                crate::notifications::info(
+                                    "editor",
+                                    cx.tf(
+                                        TextKey::ToastFileSaved,
+                                        &[("name", saved_name.as_str())],
+                                    ),
+                                );
                                 app.workspace().update(cx, |ws, cx| ws.refresh_panels(cx));
                                 sync_workspace_to_global(app, cx);
                                 cx.notify();
@@ -447,6 +477,11 @@ fn export_active_document_prompt(
                 return;
             };
             let target_path = file.path().to_path_buf();
+            let exported_name = target_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| target_path.display().to_string());
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -466,9 +501,21 @@ fn export_active_document_prompt(
                 })
                 .await;
 
-            if let Err(err) = result {
-                // TODO: Surface export failures in the UI once a unified toast/notification system is implemented.
-                eprintln!("Export failed: {err:#}");
+            match result {
+                Ok(()) => {
+                    let _ = cx.update(|cx| {
+                        crate::notifications::info(
+                            "export",
+                            cx.tf(
+                                TextKey::ToastExportSucceeded,
+                                &[("name", exported_name.as_str())],
+                            ),
+                        );
+                    });
+                }
+                Err(err) => {
+                    crate::notifications::error("export", format!("Export failed: {err:#}"));
+                }
             }
         })
         .detach();
@@ -479,8 +526,17 @@ pub fn reload_file(app: &mut InviscidWindow, cx: &mut Context<InviscidWindow>) {
     let Some(editor) = app.workspace().read(cx).active_editor().cloned() else {
         return;
     };
-    if let Err(error) = editor.update(cx, |editor, cx| editor.reload_file(cx)) {
-        eprintln!("Failed to reload file: {}", error);
+    let name = editor.read(cx).title();
+    match editor.update(cx, |editor, cx| editor.reload_file(cx)) {
+        Ok(()) => {
+            crate::notifications::info(
+                "editor",
+                cx.tf(TextKey::ToastFileReloaded, &[("name", name.as_str())]),
+            );
+        }
+        Err(error) => {
+            crate::notifications::error("editor", format!("Failed to reload file: {}", error));
+        }
     }
     sync_workspace_to_global(app, cx);
     cx.notify();
@@ -645,6 +701,38 @@ pub fn open_about_window(cx: &mut App) {
             ..Default::default()
         },
         crate::app::about::AboutWindow::new,
+        |view, window| view.focus(window),
+    );
+}
+
+#[derive(Default)]
+pub struct MessageHistoryWindowState {
+    pub handle: Option<WindowHandle<crate::app::message_history::MessageHistoryWindow>>,
+}
+
+impl gpui::Global for MessageHistoryWindowState {}
+
+pub fn open_message_history_window(cx: &mut App) {
+    let title = cx.t(TextKey::MessageHistoryTitle).to_string();
+    open_singleton_window::<MessageHistoryWindowState, crate::app::message_history::MessageHistoryWindow>(
+        cx,
+        |state| &mut state.handle,
+        size(px(680.0), px(460.0)),
+        move |bounds| WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            window_decorations: Some(WindowDecorations::Client),
+            window_min_size: Some(size(px(460.0), px(320.0))),
+            is_movable: true,
+            focus: false,
+            show: false,
+            ..Default::default()
+        },
+        crate::app::message_history::MessageHistoryWindow::new,
         |view, window| view.focus(window),
     );
 }
@@ -904,18 +992,12 @@ pub fn start_update_event_pump(cx: &mut App) {
     };
     let mut rx = mgr.subscribe();
     let mut last_recorded_epoch: Option<u64> = None;
+    let mut last_reported_failure: Option<String> = None;
+    let mut last_reported_up_to_date_epoch: Option<u64> = None;
 
     cx.spawn(async move |cx| {
         while rx.next().await.is_some() {
             let status = mgr.status();
-            if let crate::updater::UpdateStatus::Failed {
-                ref message,
-                manual,
-            } = status
-            {
-                let _ = (message, manual);
-                // TODO: Surface update errors via the future toast notification system.
-            }
             let completed_epoch = match &status {
                 crate::updater::UpdateStatus::UpToDate {
                     checked_at_epoch, ..
@@ -928,6 +1010,34 @@ pub fn start_update_event_pump(cx: &mut App) {
             };
 
             let _ = cx.update(|cx| {
+                match &status {
+                    crate::updater::UpdateStatus::Failed { message, .. } => {
+                        if last_reported_failure.as_deref() != Some(message.as_str()) {
+                            last_reported_failure = Some(message.clone());
+                            crate::notifications::error(
+                                "updater",
+                                cx.tf(TextKey::ToastUpdateFailed, &[("error", message.as_str())]),
+                            );
+                        }
+                    }
+                    crate::updater::UpdateStatus::UpToDate {
+                        checked_at_epoch,
+                        manual: true,
+                    } => {
+                        last_reported_failure = None;
+                        if last_reported_up_to_date_epoch != Some(*checked_at_epoch) {
+                            last_reported_up_to_date_epoch = Some(*checked_at_epoch);
+                            crate::notifications::info(
+                                "updater",
+                                cx.t(TextKey::ToastUpdateUpToDate).to_string(),
+                            );
+                        }
+                    }
+                    _ => {
+                        last_reported_failure = None;
+                    }
+                }
+
                 if let Some(epoch) = completed_epoch
                     && last_recorded_epoch != Some(epoch)
                     && cx.has_global::<AppConfig>()

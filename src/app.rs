@@ -7,6 +7,7 @@ pub mod commands;
 pub(crate) mod image_cache;
 pub mod lifecycle;
 pub(crate) mod menu;
+pub mod message_history;
 pub(crate) mod outline_panel;
 pub mod project_panel;
 pub(crate) mod search_panel;
@@ -21,6 +22,7 @@ pub mod workspace;
 pub use about::AboutWindow;
 pub(crate) use image_cache::BoundedImageCache;
 pub use menu::ActiveMenu;
+pub use message_history::MessageHistoryWindow;
 pub(crate) use outline_panel::{OutlinePanel, OutlinePanelEvent};
 pub use project_panel::ProjectPanel;
 pub use settings::SettingsWindow;
@@ -594,5 +596,35 @@ mod tests {
                 .as_deref(),
             Some("0.2.0")
         );
+    }
+
+    #[gpui::test]
+    fn message_history_opens_from_view_menu(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let config = AppConfig::default();
+            cx.set_global(ThemeManager::from_config(&config));
+            actions::bind_default_bindings(cx);
+            cx.set_global(config);
+        });
+        let (app, cx) = cx.add_window_view(|_, cx| InviscidWindow::new(cx));
+        cx.run_until_parked();
+
+        let windows_before = cx.windows().len();
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.set_active_menu(Some(ActiveMenu::View), cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let pos = cx
+            .debug_bounds("menu_item_Message History")
+            .expect("View -> Message History menu item")
+            .center();
+        cx.simulate_click(pos, Modifiers::default());
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), windows_before + 1);
     }
 }

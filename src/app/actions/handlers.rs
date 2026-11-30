@@ -35,6 +35,9 @@ fn attach_window_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
     .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
         this.defer_after_menu_close(cx, |_this, cx| commands::open_settings_window(cx));
     }))
+    .on_action(cx.listener(|this, _: &OpenMessageHistory, _, cx| {
+        this.defer_after_menu_close(cx, |_this, cx| commands::open_message_history_window(cx));
+    }))
     .on_action(cx.listener(|_, _: &Quit, _, cx| commands::quit(cx)))
 }
 

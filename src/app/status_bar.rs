@@ -1,8 +1,11 @@
 use crate::app::SidebarView;
 use crate::app::actions::{ToggleOutlineSidebar, ToggleSearchSidebar, ToggleSidebar};
+use crate::app::message_history::level_visuals;
 use crate::config::AppConfig;
 use crate::editor::{EditorStatusMeta, ExternalChangeState};
 use crate::i18n::{ActiveLocale, PluralKeys, TextKey};
+use crate::notifications::ticker::{TickSchedule, ToastRenderFrame, ToastTickerState};
+use crate::notifications::{self, NotificationStore, ToastLevelSetting, single_line_preview};
 use crate::theme::{DEFAULT_THEME, Theme, ThemeManager};
 
 const WORD_PLURALS: PluralKeys = PluralKeys {
@@ -19,9 +22,11 @@ const CHAR_PLURALS: PluralKeys = PluralKeys {
     other: TextKey::StatusCharsOther,
 };
 use crate::ui::tokens::{ControlHeight, FontSize, Radius, Spacing};
-use crate::ui::{Icon, IconName, IconSize};
+use crate::ui::{Icon, IconName, IconSize, Tooltip};
 use gpui::prelude::*;
 use gpui::*;
+
+const TOAST_VIEWPORT_HEIGHT: Pixels = ControlHeight::MD;
 
 pub struct StatusBar {
     meta: Option<EditorStatusMeta>,
@@ -30,6 +35,14 @@ pub struct StatusBar {
     outline_visible: bool,
     fps_frame_scheduled: bool,
     fps_meter: FpsMeter,
+    notification_store: &'static NotificationStore,
+    toast_cursor: u64,
+    toast_ticker: ToastTickerState,
+    toast_subscription_attached: bool,
+    toast_frame_scheduled: bool,
+    _toast_sub_task: Option<Task<()>>,
+    _config_subscription: Option<Subscription>,
+    toast_timer_task: Option<Task<()>>,
 }
 
 const FPS_SAMPLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
@@ -90,13 +103,199 @@ impl StatusBar {
     pub const HEIGHT: Pixels = ControlHeight::XL;
 
     pub fn new(meta: Option<EditorStatusMeta>, active_sidebar: Option<SidebarView>) -> Self {
+        Self::with_notification_store(meta, active_sidebar, notifications::global_store())
+    }
+
+    pub(crate) fn with_notification_store(
+        meta: Option<EditorStatusMeta>,
+        active_sidebar: Option<SidebarView>,
+        store: &'static NotificationStore,
+    ) -> Self {
+        let toast_cursor = store.claim_initial_cursor();
         Self {
             meta,
             active_sidebar,
             outline_visible: false,
             fps_frame_scheduled: false,
             fps_meter: FpsMeter::default(),
+            notification_store: store,
+            toast_cursor,
+            toast_ticker: ToastTickerState::new(),
+            toast_subscription_attached: false,
+            toast_frame_scheduled: false,
+            _toast_sub_task: None,
+            _config_subscription: None,
+            toast_timer_task: None,
         }
+    }
+
+    fn current_toast_level(cx: &App) -> ToastLevelSetting {
+        cx.try_global::<AppConfig>()
+            .map(|cfg| cfg.toast_level)
+            .unwrap_or_default()
+    }
+
+    fn ensure_notification_subscription(&mut self, cx: &mut Context<Self>) {
+        if self.toast_subscription_attached {
+            return;
+        }
+        self.toast_subscription_attached = true;
+        self.drain_new_notifications(cx);
+
+        self._config_subscription = Some(cx.observe_global::<AppConfig>(|sb, cx| {
+            let level = Self::current_toast_level(cx);
+            if sb.toast_ticker.apply_setting(level) {
+                sb.toast_timer_task = None;
+            }
+            cx.notify();
+        }));
+
+        let mut rx = self.notification_store.subscribe();
+        self._toast_sub_task = Some(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while rx.next().await.is_some() {
+                let alive = this
+                    .update(cx, |sb, cx| {
+                        sb.drain_new_notifications(cx);
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn drain_new_notifications(&mut self, cx: &mut Context<Self>) {
+        let level_setting = Self::current_toast_level(cx);
+        let entries = self.notification_store.entries_since(self.toast_cursor);
+        if entries.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let mut changed = false;
+        for entry in entries {
+            self.toast_cursor = self.toast_cursor.max(entry.id);
+            changed |= self.toast_ticker.enqueue(entry, level_setting, now);
+        }
+        if changed {
+            // Reset any pending hold timer so a shorter queued dwell cap takes effect cleanly.
+            self.toast_timer_task = None;
+        }
+    }
+
+    fn set_toast_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self
+            .toast_ticker
+            .set_hovered(hovered, std::time::Instant::now())
+        {
+            self.toast_timer_task = None;
+            cx.notify();
+        }
+    }
+
+    fn render_center_toast_slot(
+        &self,
+        frame: &ToastRenderFrame,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut slot_container = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px(Spacing::SM)
+            .flex()
+            .items_center()
+            .justify_center();
+
+        if frame.is_idle() {
+            return slot_container;
+        }
+
+        let history_tooltip = cx.t(TextKey::MessageHistoryTooltip).to_string();
+        let viewport_h = f32::from(TOAST_VIEWPORT_HEIGHT);
+        let queued_count = frame.queued_count;
+
+        slot_container = slot_container.child(
+            div()
+                .id("status_bar_toast_container")
+                .debug_selector(|| "status_bar_toast_container".to_string())
+                .relative()
+                .w_full()
+                .max_w(px(520.0))
+                .h(TOAST_VIEWPORT_HEIGHT)
+                .overflow_hidden()
+                .cursor_pointer()
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.set_toast_hovered(*hovered, cx);
+                }))
+                .tooltip(Tooltip::text(history_tooltip))
+                .on_click(|_, _, cx| {
+                    crate::app::commands::open_message_history_window(cx);
+                })
+                .children(frame.slots.iter().map(|slot| {
+                    let (icon_name, level_color) = level_visuals(slot.entry.level, theme);
+                    let top_offset = px(slot.y_fraction * viewport_h);
+                    let preview = single_line_preview(&slot.entry.message);
+
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(top_offset)
+                        .h(TOAST_VIEWPORT_HEIGHT)
+                        .opacity(slot.opacity)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap(Spacing::XS)
+                                .child(
+                                    Icon::new(icon_name)
+                                        .size(IconSize::XSmall)
+                                        .color(level_color),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(FontSize::CAPTION)
+                                        .text_color(theme.text_primary)
+                                        .child(preview),
+                                )
+                                .when(slot.entry.repeat_count > 1, |this| {
+                                    this.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(FontSize::CAPTION)
+                                            .text_color(level_color)
+                                            .child(format!("×{}", slot.entry.repeat_count)),
+                                    )
+                                })
+                                .when(queued_count > 0, |this| {
+                                    this.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(FontSize::CAPTION)
+                                            .text_color(theme.text_muted)
+                                            .child(format!("+{queued_count}")),
+                                    )
+                                }),
+                        )
+                })),
+        );
+
+        slot_container
     }
 
     pub fn active_sidebar(&self) -> Option<SidebarView> {
@@ -153,6 +352,43 @@ impl StatusBar {
 
 impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_notification_subscription(cx);
+        let toast_level = Self::current_toast_level(cx);
+        if self.toast_ticker.apply_setting(toast_level) {
+            self.toast_timer_task = None;
+        }
+        let now = std::time::Instant::now();
+        match self.toast_ticker.tick(now) {
+            TickSchedule::AnimateNextFrame => {
+                self.toast_timer_task = None;
+                if !self.toast_frame_scheduled {
+                    self.toast_frame_scheduled = true;
+                    let status_bar = cx.entity().downgrade();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = status_bar.update(cx, |sb, cx| {
+                            sb.toast_frame_scheduled = false;
+                            cx.notify();
+                        });
+                    });
+                }
+            }
+            TickSchedule::WaitTimer(delay) => {
+                if self.toast_timer_task.is_none() {
+                    self.toast_timer_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = this.update(cx, |sb, cx| {
+                            sb.toast_timer_task = None;
+                            cx.notify();
+                        });
+                    }));
+                }
+            }
+            TickSchedule::Idle => {
+                self.toast_timer_task = None;
+            }
+        }
+        let toast_frame = self.toast_ticker.render_frame(now);
+
         let show_fps = cx.try_global::<AppConfig>().is_some_and(|cfg| cfg.show_fps);
         let fps_label = if show_fps {
             self.fps_meter.record_frame(std::time::Instant::now());
@@ -178,11 +414,13 @@ impl Render for StatusBar {
         let theme = cx
             .try_global::<ThemeManager>()
             .map(|m| m.theme())
-            .unwrap_or(&DEFAULT_THEME);
+            .unwrap_or(&DEFAULT_THEME)
+            .clone();
         let active_sidebar = self.active_sidebar;
         let outline_visible = self.outline_visible;
 
         let right_group = div()
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
@@ -240,7 +478,7 @@ impl Render for StatusBar {
                                     "reload_external_file",
                                     reload_label,
                                     crate::app::actions::ReloadFile.boxed_clone(),
-                                    theme,
+                                    &theme,
                                 ))
                             },
                         )
@@ -248,7 +486,7 @@ impl Render for StatusBar {
                             "keep_local_external_file",
                             keep_local_label,
                             crate::app::actions::KeepLocalChanges.boxed_clone(),
-                            theme,
+                            &theme,
                         ))
                 })
             });
@@ -280,8 +518,10 @@ impl Render for StatusBar {
                 IconName::PanelRight,
                 outline_visible,
                 Box::new(ToggleOutlineSidebar),
-                theme,
+                &theme,
             ));
+
+        let center_group = self.render_center_toast_slot(&toast_frame, &theme, cx);
 
         div()
             .w_full()
@@ -297,6 +537,7 @@ impl Render for StatusBar {
             .text_color(theme.text_muted)
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -312,14 +553,14 @@ impl Render for StatusBar {
                                 IconName::FileText,
                                 active_sidebar == Some(SidebarView::Files),
                                 Box::new(ToggleSidebar),
-                                theme,
+                                &theme,
                             ))
                             .child(render_sidebar_switch(
                                 "sidebar_search_btn",
                                 IconName::Search,
                                 active_sidebar == Some(SidebarView::Search),
                                 Box::new(ToggleSearchSidebar),
-                                theme,
+                                &theme,
                             )),
                     )
                     .when_some(self.meta.as_ref(), |this, meta| {
@@ -334,6 +575,7 @@ impl Render for StatusBar {
                         this.child(line_col).child(words).child(chars)
                     }),
             )
+            .child(center_group)
             .child(right_group)
     }
 }
@@ -507,5 +749,59 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("status_bar_fps").is_none());
         let _ = status_bar;
+    }
+
+    #[gpui::test]
+    fn test_status_bar_toast_filtering_and_click_opens_history(cx: &mut gpui::TestAppContext) {
+        use crate::notifications::MessageLevel;
+
+        let store: &'static NotificationStore =
+            Box::leak(Box::new(NotificationStore::with_capacity(20)));
+        cx.update(|cx| {
+            let cfg = AppConfig::default();
+            cx.set_global(ThemeManager::from_config(&cfg));
+            cx.set_global(cfg);
+        });
+
+        let (status_bar, cx) = cx.add_window_view(|_, _| {
+            StatusBar::with_notification_store(None, None, store)
+        });
+        cx.run_until_parked();
+
+        // Initially idle: center slot stays completely clean (history opens from View menu).
+        assert!(cx.debug_bounds("status_bar_toast_container").is_none());
+
+        // Info message under default Warn threshold is recorded in history but does not pop a toast.
+        store.push(MessageLevel::Info, "editor", "Saved draft.md");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("status_bar_toast_container").is_none());
+        assert_eq!(store.snapshot().len(), 1);
+
+        // Warn message triggers the centered rolling toast container.
+        store.push(MessageLevel::Warn, "syntax", "Fallback grammar");
+        cx.run_until_parked();
+        let toast_bounds = cx
+            .debug_bounds("status_bar_toast_container")
+            .expect("warn toast should appear");
+
+        // Clicking the toast opens the singleton MessageHistoryWindow.
+        let windows_before = cx.windows().len();
+        cx.simulate_click(toast_bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), windows_before + 1);
+
+        // Switching toast_level to Disabled clears active toast playback immediately.
+        cx.update(|_window, cx| {
+            let mut cfg = cx.global::<AppConfig>().clone();
+            cfg.toast_level = ToastLevelSetting::Disabled;
+            cx.set_global(cfg);
+            cx.refresh_windows();
+        });
+        cx.run_until_parked();
+        assert!(status_bar.read_with(cx, |sb, _| {
+            sb.toast_ticker
+                .render_frame(std::time::Instant::now())
+                .is_idle()
+        }));
     }
 }

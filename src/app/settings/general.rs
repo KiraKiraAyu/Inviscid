@@ -13,6 +13,7 @@ use super::SettingsWindow;
 use crate::config::AppConfig;
 use crate::editor::RenderMode;
 use crate::i18n::{ActiveLocale, LanguagePreference, LocaleId, LocaleManager, TextKey};
+use crate::notifications::ToastLevelSetting;
 use crate::syntax::GrammarSource;
 use crate::theme::ThemeManager;
 use crate::ui::{
@@ -39,6 +40,7 @@ impl SettingsWindow {
                     .child(self.render_mode_row(cx))
                     .child(self.restore_workspace_row(cx))
                     .child(self.collocated_mode_row(cx))
+                    .child(self.toast_level_row(cx))
                     .child(self.grammar_base_url_row(cx))
                     .child(self.auto_check_updates_row(cx))
                     .child(self.update_source_row(cx))
@@ -201,6 +203,58 @@ impl SettingsWindow {
 
     pub(crate) fn toggle_collocated_mode(&mut self, cx: &mut Context<Self>) {
         update_config_all_windows(cx, |cfg| cfg.collocated_mode = !cfg.collocated_mode);
+    }
+
+    fn toast_level_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = cx.global::<AppConfig>().toast_level;
+        let options = [
+            (
+                "toast_level_disabled",
+                TextKey::SettingsToastLevelDisabled,
+                ToastLevelSetting::Disabled,
+            ),
+            (
+                "toast_level_info",
+                TextKey::SettingsToastLevelInfo,
+                ToastLevelSetting::Info,
+            ),
+            (
+                "toast_level_warn",
+                TextKey::SettingsToastLevelWarn,
+                ToastLevelSetting::Warn,
+            ),
+            (
+                "toast_level_error",
+                TextKey::SettingsToastLevelError,
+                ToastLevelSetting::Error,
+            ),
+        ];
+
+        SettingRow::new(
+            cx.t(TextKey::SettingsToastLevel).to_string(),
+            div()
+                .flex()
+                .flex_row()
+                .gap(Spacing::XS)
+                .children(options.into_iter().map(|(id, label_key, level)| {
+                    OptionPill::new(id, cx.t(label_key).to_string(), current == level).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.select_toast_level(level, cx);
+                            this.focus(window);
+                        }),
+                    )
+                })),
+        )
+        .description(cx.t(TextKey::SettingsToastLevelDesc).to_string())
+    }
+
+    pub(crate) fn select_toast_level(
+        &mut self,
+        level: ToastLevelSetting,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_input = None;
+        update_config_all_windows(cx, move |cfg| cfg.toast_level = level);
     }
 
     fn grammar_base_url_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -880,5 +934,44 @@ mod tests {
                 );
             });
         });
+    }
+
+    #[gpui::test]
+    fn test_settings_toast_level_selection_and_toml_roundtrip(cx: &mut gpui::TestAppContext) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cfg_path = temp_dir.path().join("config.toml");
+        let state_path = temp_dir.path().join("state.toml");
+        cx.update(|cx| {
+            let cfg = AppConfig {
+                config_file_path: Some(cfg_path.clone()),
+                state_file_path: Some(state_path.clone()),
+                ..AppConfig::default()
+            };
+            assert_eq!(cfg.toast_level, ToastLevelSetting::Warn);
+            cx.set_global(ThemeManager::from_config(&cfg));
+            cx.set_global(cfg);
+        });
+
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            SettingsWindow::new(cx)
+        });
+        cx.run_until_parked();
+
+        for level in [
+            ToastLevelSetting::Disabled,
+            ToastLevelSetting::Info,
+            ToastLevelSetting::Error,
+            ToastLevelSetting::Warn,
+        ] {
+            cx.update(|_window, cx| {
+                settings.update(cx, |s, cx| s.select_toast_level(level, cx));
+                assert_eq!(cx.global::<AppConfig>().toast_level, level);
+            });
+            cx.run_until_parked();
+
+            let reloaded = AppConfig::load_from_paths(cfg_path.clone(), state_path.clone());
+            assert_eq!(reloaded.toast_level, level);
+        }
     }
 }
