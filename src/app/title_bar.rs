@@ -7,7 +7,7 @@ use crate::config::AppConfig;
 use crate::i18n::{ActiveLocale, TextKey};
 use crate::theme::ThemeManager;
 use crate::ui::tokens::{ControlHeight, FontSize, Radius, Spacing};
-use crate::ui::{CircularProgress, Icon, IconButton, IconName, IconSize, Tooltip, WindowTitleBar};
+use crate::ui::{CircularProgress, Icon, IconName, IconSize, Tooltip, WindowTitleBar};
 use crate::updater::{UpdateManager, UpdateStatus};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -23,6 +23,61 @@ impl EventEmitter<TitleBarEvent> for TitleBar {}
 pub struct TitleBar {
     active_menu: Option<ActiveMenu>,
     workspace: Entity<Workspace>,
+}
+
+fn render_capsule_half_button(
+    id: &'static str,
+    debug_name: &'static str,
+    icon: IconName,
+    icon_color: Hsla,
+    hover_color: Hsla,
+    hover_bg: Hsla,
+    active_bg: Hsla,
+    tooltip: String,
+    is_left_half: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let base = div()
+        .id(id)
+        .debug_selector(move || debug_name.to_string())
+        .flex_1()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(icon_color)
+        .hover(move |s| s.bg(hover_bg).text_color(hover_color))
+        .active(move |s| s.bg(active_bg))
+        .tooltip(Tooltip::text(tooltip))
+        .on_click(on_click)
+        .child(Icon::new(icon).size(IconSize::Small));
+
+    if is_left_half {
+        base.rounded_tl(Radius::FULL).rounded_bl(Radius::FULL)
+    } else {
+        base.rounded_tr(Radius::FULL).rounded_br(Radius::FULL)
+    }
+    .into_any_element()
+}
+
+fn render_capsule_half_progress(
+    tooltip: String,
+    child: AnyElement,
+) -> AnyElement {
+    div()
+        .id("titlebar_update_progress")
+        .debug_selector(|| "titlebar_update_progress".to_string())
+        .flex_1()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_tl(Radius::FULL)
+        .rounded_bl(Radius::FULL)
+        .tooltip(Tooltip::text(tooltip))
+        .child(child)
+        .into_any_element()
 }
 
 impl TitleBar {
@@ -65,27 +120,35 @@ impl TitleBar {
                     TextKey::UpdateTooltipDownload,
                     &[("version", release.version.as_str())],
                 );
-                let slot = IconButton::new("titlebar_update_download_btn", IconName::Download)
-                    .debug_selector("titlebar_update_download_btn")
-                    .size(ControlHeight::SM)
-                    .icon_size(IconSize::Small)
-                    .color(theme.text_accent)
-                    .tooltip(tooltip)
-                    .on_click(|_, _, cx| commands::download_available_update(cx))
-                    .into_any_element();
+                let slot = render_capsule_half_button(
+                    "titlebar_update_download_btn",
+                    "titlebar_update_download_btn",
+                    IconName::Download,
+                    theme.text_accent,
+                    theme.text_accent,
+                    theme.btn_hover,
+                    theme.btn_active,
+                    tooltip,
+                    true,
+                    |_, _, cx| commands::download_available_update(cx),
+                );
                 (slot, true)
             }
             UpdateStatus::ManualUpdateOnly { release, reason } => {
                 let tooltip = format_manual_reason(reason, cx);
                 let notes_url = release.release_notes_url.clone();
-                let slot = IconButton::new("titlebar_update_manual_btn", IconName::ExternalLink)
-                    .debug_selector("titlebar_update_manual_btn")
-                    .size(ControlHeight::SM)
-                    .icon_size(IconSize::Small)
-                    .color(theme.text_warning)
-                    .tooltip(tooltip)
-                    .on_click(move |_, _, _| commands::open_update_release_notes(&notes_url))
-                    .into_any_element();
+                let slot = render_capsule_half_button(
+                    "titlebar_update_manual_btn",
+                    "titlebar_update_manual_btn",
+                    IconName::ExternalLink,
+                    theme.text_warning,
+                    theme.text_warning,
+                    theme.btn_hover,
+                    theme.btn_active,
+                    tooltip,
+                    true,
+                    move |_, _, _| commands::open_update_release_notes(&notes_url),
+                );
                 (slot, true)
             }
             UpdateStatus::Downloading {
@@ -109,17 +172,12 @@ impl TitleBar {
                         ("percent", pct_str.as_str()),
                     ],
                 );
-                let slot = div()
-                    .id("titlebar_update_progress")
-                    .debug_selector(|| "titlebar_update_progress".to_string())
-                    .flex_none()
-                    .size(ControlHeight::SM)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(Tooltip::text(tooltip))
-                    .child(CircularProgress::determinate(fraction).size(IconSize::Small.pixels()))
-                    .into_any_element();
+                let slot = render_capsule_half_progress(
+                    tooltip,
+                    CircularProgress::determinate(fraction)
+                        .size(IconSize::Small.pixels())
+                        .into_any_element(),
+                );
                 (slot, true)
             }
             UpdateStatus::Verifying { release } => {
@@ -127,20 +185,12 @@ impl TitleBar {
                     TextKey::UpdateVerifying,
                     &[("version", release.version.as_str())],
                 );
-                let slot = div()
-                    .id("titlebar_update_progress")
-                    .debug_selector(|| "titlebar_update_progress".to_string())
-                    .flex_none()
-                    .size(ControlHeight::SM)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(Tooltip::text(tooltip))
-                    .child(
-                        CircularProgress::indeterminate("titlebar_update_verifying")
-                            .size(IconSize::Small.pixels()),
-                    )
-                    .into_any_element();
+                let slot = render_capsule_half_progress(
+                    tooltip,
+                    CircularProgress::indeterminate("titlebar_update_verifying")
+                        .size(IconSize::Small.pixels())
+                        .into_any_element(),
+                );
                 (slot, true)
             }
             UpdateStatus::Extracting { release } => {
@@ -148,20 +198,12 @@ impl TitleBar {
                     TextKey::UpdateExtracting,
                     &[("version", release.version.as_str())],
                 );
-                let slot = div()
-                    .id("titlebar_update_progress")
-                    .debug_selector(|| "titlebar_update_progress".to_string())
-                    .flex_none()
-                    .size(ControlHeight::SM)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(Tooltip::text(tooltip))
-                    .child(
-                        CircularProgress::indeterminate("titlebar_update_extracting")
-                            .size(IconSize::Small.pixels()),
-                    )
-                    .into_any_element();
+                let slot = render_capsule_half_progress(
+                    tooltip,
+                    CircularProgress::indeterminate("titlebar_update_extracting")
+                        .size(IconSize::Small.pixels())
+                        .into_any_element(),
+                );
                 (slot, true)
             }
             UpdateStatus::ReadyToInstall(staged) => {
@@ -169,32 +211,28 @@ impl TitleBar {
                     TextKey::UpdateTooltipRestart,
                     &[("version", staged.release.version.as_str())],
                 );
-                let slot = IconButton::new("titlebar_update_restart_btn", IconName::RotateCw)
-                    .debug_selector("titlebar_update_restart_btn")
-                    .size(ControlHeight::SM)
-                    .icon_size(IconSize::Small)
-                    .color(theme.text_accent)
-                    .tooltip(tooltip)
-                    .on_click(|_, _, cx| commands::install_staged_update(cx))
-                    .into_any_element();
+                let slot = render_capsule_half_button(
+                    "titlebar_update_restart_btn",
+                    "titlebar_update_restart_btn",
+                    IconName::RotateCw,
+                    theme.text_accent,
+                    theme.text_accent,
+                    theme.btn_hover,
+                    theme.btn_active,
+                    tooltip,
+                    true,
+                    |_, _, cx| commands::install_staged_update(cx),
+                );
                 (slot, true)
             }
             UpdateStatus::Applying { version } => {
                 let tooltip = cx.tf(TextKey::UpdateApplying, &[("version", version.as_str())]);
-                let slot = div()
-                    .id("titlebar_update_progress")
-                    .debug_selector(|| "titlebar_update_progress".to_string())
-                    .flex_none()
-                    .size(ControlHeight::SM)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(Tooltip::text(tooltip))
-                    .child(
-                        CircularProgress::indeterminate("titlebar_update_applying")
-                            .size(IconSize::Small.pixels()),
-                    )
-                    .into_any_element();
+                let slot = render_capsule_half_progress(
+                    tooltip,
+                    CircularProgress::indeterminate("titlebar_update_applying")
+                        .size(IconSize::Small.pixels())
+                        .into_any_element(),
+                );
                 (slot, false)
             }
             UpdateStatus::Idle
@@ -204,22 +242,29 @@ impl TitleBar {
         };
 
         let changelog_slot = if has_changelog {
-            IconButton::new("titlebar_update_changelog_btn", IconName::Changelog)
-                .debug_selector("titlebar_update_changelog_btn")
-                .size(ControlHeight::SM)
-                .icon_size(IconSize::Small)
-                .tooltip(cx.t(TextKey::UpdateTooltipChangelog).to_string())
-                .on_click(cx.listener(|_, _, _, cx| {
+            render_capsule_half_button(
+                "titlebar_update_changelog_btn",
+                "titlebar_update_changelog_btn",
+                IconName::Changelog,
+                theme.text_secondary,
+                theme.text_primary,
+                theme.btn_hover,
+                theme.btn_active,
+                cx.t(TextKey::UpdateTooltipChangelog).to_string(),
+                false,
+                cx.listener(|_, _, _, cx| {
                     cx.emit(TitleBarEvent::OpenUpdateChangelog);
-                }))
-                .into_any_element()
+                }),
+            )
         } else {
             div()
-                .flex_none()
-                .size(ControlHeight::SM)
+                .flex_1()
+                .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
+                .rounded_tr(Radius::FULL)
+                .rounded_br(Radius::FULL)
                 .opacity(0.4)
                 .child(
                     Icon::new(IconName::Changelog)
@@ -234,16 +279,14 @@ impl TitleBar {
                 .id("titlebar_update_container")
                 .debug_selector(|| "titlebar_update_container".to_string())
                 .flex_none()
+                .w(px(56.0))
                 .h(ControlHeight::MD)
-                .px(Spacing::XXS)
                 .rounded(Radius::FULL)
                 .bg(theme.text_primary.opacity(0.05))
-                .border_1()
-                .border_color(theme.border_subtle)
+                .overflow_hidden()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(2.0))
                 .child(primary_slot)
                 .child(changelog_slot)
                 .into_any_element(),

@@ -115,6 +115,65 @@ fn render_changelog_lines(notes: Option<&str>, empty_text: String, theme: &crate
     }
 }
 
+fn render_skip_button(
+    label: String,
+    theme: &crate::theme::Theme,
+    on_close: Rc<dyn Fn(&mut Window, &mut App)>,
+) -> AnyElement {
+    div()
+        .id("changelog_action_skip")
+        .debug_selector(|| "changelog_action_skip".to_string())
+        .px(px(14.0))
+        .h(ControlHeight::LG)
+        .bg(theme.btn_bg)
+        .hover(|s| s.bg(theme.btn_hover))
+        .active(|s| s.bg(theme.btn_active))
+        .text_color(theme.btn_text)
+        .text_size(FontSize::SM)
+        .font_weight(FontWeight::MEDIUM)
+        .rounded(Radius::MD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(label)
+        .on_click(move |_, window, cx| {
+            commands::skip_available_update(cx);
+            (on_close)(window, cx);
+        })
+        .into_any_element()
+}
+
+fn render_primary_button(
+    id: &'static str,
+    debug_name: Option<&'static str>,
+    label: String,
+    theme: &crate::theme::Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut btn = div()
+        .id(id)
+        .px(px(14.0))
+        .h(ControlHeight::LG)
+        .bg(theme.btn_primary_bg)
+        .hover(|s| s.bg(theme.btn_primary_hover))
+        .active(|s| s.bg(theme.btn_primary_active))
+        .text_color(theme.btn_primary_text)
+        .text_size(FontSize::SM)
+        .font_weight(FontWeight::SEMIBOLD)
+        .rounded(Radius::MD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(label)
+        .on_click(on_click);
+    if let Some(name) = debug_name {
+        btn = btn.debug_selector(move || name.to_string());
+    }
+    btn.into_any_element()
+}
+
 /// Renders the centered Release Changelog modal when `status` represents an update with metadata.
 pub fn render_update_changelog_modal(
     status: &UpdateStatus,
@@ -123,7 +182,7 @@ pub fn render_update_changelog_modal(
 ) -> Option<AnyElement> {
     let release = release_from_status(status)?;
     let theme = cx.global::<ThemeManager>().theme().clone();
-    let on_close = Rc::new(on_close);
+    let on_close: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(on_close);
     let on_backdrop_close = on_close.clone();
     let on_x_close = on_close.clone();
 
@@ -153,7 +212,6 @@ pub fn render_update_changelog_modal(
         UpdateStatus::Available(_) => {
             let skip_label = cx.t(TextKey::UpdateActionSkip).to_string();
             let download_label = cx.t(TextKey::UpdateActionDownload).to_string();
-            let close_on_skip = on_close.clone();
             let close_on_download = on_close.clone();
             div()
                 .w_full()
@@ -162,60 +220,22 @@ pub fn render_update_changelog_modal(
                 .items_center()
                 .justify_end()
                 .gap(Spacing::SM)
-                .child(
-                    div()
-                        .id("changelog_action_skip")
-                        .debug_selector(|| "changelog_action_skip".to_string())
-                        .px(px(14.0))
-                        .h(ControlHeight::LG)
-                        .bg(theme.btn_bg)
-                        .hover(|s| s.bg(theme.btn_hover))
-                        .active(|s| s.bg(theme.btn_active))
-                        .text_color(theme.btn_text)
-                        .text_size(FontSize::SM)
-                        .font_weight(FontWeight::MEDIUM)
-                        .rounded(Radius::MD)
-                        .border_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(skip_label)
-                        .on_click(move |_, window, cx| {
-                            commands::skip_available_update(cx);
-                            (close_on_skip)(window, cx);
-                        }),
-                )
-                .child(
-                    div()
-                        .id("changelog_action_download")
-                        .debug_selector(|| "changelog_action_download".to_string())
-                        .px(px(14.0))
-                        .h(ControlHeight::LG)
-                        .bg(theme.btn_primary_bg)
-                        .hover(|s| s.bg(theme.btn_primary_hover))
-                        .active(|s| s.bg(theme.btn_primary_active))
-                        .text_color(theme.btn_primary_text)
-                        .text_size(FontSize::SM)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .rounded(Radius::MD)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(download_label)
-                        .on_click(move |_, window, cx| {
-                            (close_on_download)(window, cx);
-                            commands::download_available_update(cx);
-                        }),
-                )
+                .child(render_skip_button(skip_label, &theme, on_close.clone()))
+                .child(render_primary_button(
+                    "changelog_action_download",
+                    Some("changelog_action_download"),
+                    download_label,
+                    &theme,
+                    move |_, window, cx| {
+                        (close_on_download)(window, cx);
+                        commands::download_available_update(cx);
+                    },
+                ))
                 .into_any_element()
         }
         UpdateStatus::ManualUpdateOnly { .. } => {
             let skip_label = cx.t(TextKey::UpdateActionSkip).to_string();
             let notes_btn_label = cx.t(TextKey::UpdateActionReleaseNotes).to_string();
-            let close_on_skip = on_close.clone();
             let close_on_notes = on_close.clone();
             div()
                 .w_full()
@@ -224,53 +244,17 @@ pub fn render_update_changelog_modal(
                 .items_center()
                 .justify_end()
                 .gap(Spacing::SM)
-                .child(
-                    div()
-                        .id("changelog_action_skip")
-                        .debug_selector(|| "changelog_action_skip".to_string())
-                        .px(px(14.0))
-                        .h(ControlHeight::LG)
-                        .bg(theme.btn_bg)
-                        .hover(|s| s.bg(theme.btn_hover))
-                        .active(|s| s.bg(theme.btn_active))
-                        .text_color(theme.btn_text)
-                        .text_size(FontSize::SM)
-                        .font_weight(FontWeight::MEDIUM)
-                        .rounded(Radius::MD)
-                        .border_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(skip_label)
-                        .on_click(move |_, window, cx| {
-                            commands::skip_available_update(cx);
-                            (close_on_skip)(window, cx);
-                        }),
-                )
-                .child(
-                    div()
-                        .id("changelog_action_manual_download")
-                        .px(px(14.0))
-                        .h(ControlHeight::LG)
-                        .bg(theme.btn_primary_bg)
-                        .hover(|s| s.bg(theme.btn_primary_hover))
-                        .active(|s| s.bg(theme.btn_primary_active))
-                        .text_color(theme.btn_primary_text)
-                        .text_size(FontSize::SM)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .rounded(Radius::MD)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(notes_btn_label)
-                        .on_click(move |_, window, cx| {
-                            commands::open_update_release_notes(&notes_url_for_footer);
-                            (close_on_notes)(window, cx);
-                        }),
-                )
+                .child(render_skip_button(skip_label, &theme, on_close.clone()))
+                .child(render_primary_button(
+                    "changelog_action_manual_download",
+                    None,
+                    notes_btn_label,
+                    &theme,
+                    move |_, window, cx| {
+                        commands::open_update_release_notes(&notes_url_for_footer);
+                        (close_on_notes)(window, cx);
+                    },
+                ))
                 .into_any_element()
         }
         UpdateStatus::ReadyToInstall(_) => {
@@ -282,29 +266,16 @@ pub fn render_update_changelog_modal(
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .child(
-                    div()
-                        .id("changelog_action_restart")
-                        .debug_selector(|| "changelog_action_restart".to_string())
-                        .px(px(14.0))
-                        .h(ControlHeight::LG)
-                        .bg(theme.btn_primary_bg)
-                        .hover(|s| s.bg(theme.btn_primary_hover))
-                        .active(|s| s.bg(theme.btn_primary_active))
-                        .text_color(theme.btn_primary_text)
-                        .text_size(FontSize::SM)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .rounded(Radius::MD)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(restart_label)
-                        .on_click(move |_, window, cx| {
-                            (close_on_restart)(window, cx);
-                            commands::install_staged_update(cx);
-                        }),
-                )
+                .child(render_primary_button(
+                    "changelog_action_restart",
+                    Some("changelog_action_restart"),
+                    restart_label,
+                    &theme,
+                    move |_, window, cx| {
+                        (close_on_restart)(window, cx);
+                        commands::install_staged_update(cx);
+                    },
+                ))
                 .into_any_element()
         }
         UpdateStatus::Downloading {
@@ -406,8 +377,6 @@ pub fn render_update_changelog_modal(
                     .w(px(460.0))
                     .max_w(px(520.0))
                     .bg(theme.bg_elevated)
-                    .border_1()
-                    .border_color(theme.border)
                     .rounded(Radius::XL)
                     .shadow_lg()
                     .p(Spacing::XL)
@@ -462,12 +431,6 @@ pub fn render_update_changelog_modal(
                         this.child(
                             div()
                                 .w_full()
-                                .px(Spacing::MD)
-                                .py(Spacing::SM)
-                                .rounded(Radius::MD)
-                                .bg(theme.bg_surface)
-                                .border_1()
-                                .border_color(theme.text_warning.opacity(0.4))
                                 .text_size(FontSize::CAPTION)
                                 .line_height(LineHeight::CAPTION)
                                 .text_color(theme.text_warning)
@@ -480,11 +443,7 @@ pub fn render_update_changelog_modal(
                             .w_full()
                             .max_h(px(260.0))
                             .overflow_y_scroll()
-                            .bg(theme.bg_surface)
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .rounded(Radius::MD)
-                            .p(Spacing::MD)
+                            .py(Spacing::XS)
                             .flex()
                             .flex_col()
                             .gap(Spacing::XS)

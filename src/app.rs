@@ -518,7 +518,17 @@ mod tests {
         let changelog_bounds_avail = cx
             .debug_bounds("titlebar_update_changelog_btn")
             .expect("titlebar changelog btn bounds");
-        assert!(cx.debug_bounds("titlebar_update_download_btn").is_some());
+        let download_bounds_avail = cx
+            .debug_bounds("titlebar_update_download_btn")
+            .expect("titlebar download btn bounds");
+        assert_eq!(download_bounds_avail.origin.x, container_bounds_avail.origin.x);
+        assert_eq!(download_bounds_avail.right(), changelog_bounds_avail.left());
+        assert_eq!(changelog_bounds_avail.right(), container_bounds_avail.right());
+        assert_eq!(download_bounds_avail.size, changelog_bounds_avail.size);
+        assert_eq!(
+            download_bounds_avail.size.height,
+            container_bounds_avail.size.height
+        );
 
         // 2. Downloading (50%): icon swaps to read-only CircularProgress with ZERO layout jitter.
         mgr.set_test_status(UpdateStatus::Downloading {
