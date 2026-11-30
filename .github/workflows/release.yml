@@ -80,11 +80,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             asset_suffix: windows-x86_64
             ext: zip
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             asset_suffix: macos-aarch64
             ext: tar.gz
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             asset_suffix: macos-x86_64
             ext: tar.gz
