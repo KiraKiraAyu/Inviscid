@@ -1,55 +1,62 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg id="_图层_1" data-name=" 图层 1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 928.01 928">
+<svg id="_图层_1" data-name="图层 1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512">
   <defs>
     <style>
       .cls-1 {
-        fill: url(#_未命名的渐变);
+        fill: url(#_未命名的渐变_8);
       }
 
-      .cls-1, .cls-2, .cls-3, .cls-4 {
+      .cls-1, .cls-2, .cls-3, .cls-4, .cls-5 {
         stroke-width: 0px;
       }
 
       .cls-2 {
-        fill: none;
+        fill: url(#_未命名的渐变_5);
       }
 
       .cls-3 {
-        fill: url(#_未命名的渐变_2);
+        fill: url(#_未命名的渐变);
       }
 
       .cls-4 {
-        fill: url(#_未命名的渐变_3);
+        fill: url(#_未命名的渐变_4);
       }
 
       .cls-5 {
-        clip-path: url(#clippath);
+        fill: url(#_未命名的渐变_3);
       }
     </style>
-    <clipPath id="clippath">
-      <path class="cls-2" d="M235.07,0h457.87c129.82,0,235.07,107.37,235.07,239.82v448.36c0,132.45-105.24,239.82-235.07,239.82H235.07C105.24,928,0,820.63,0,688.18V239.82C0,107.37,105.24,0,235.07,0Z"/>
-    </clipPath>
-    <linearGradient id="_未命名的渐变" data-name="未命名的渐变" x1="151.41" y1="1086.16" x2="996.41" y2="1991.16" gradientTransform="translate(-109.03 -1122.71) scale(1.02 1.04)" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#e7d1ff"/>
-      <stop offset=".43" stop-color="#c5a8fa"/>
-      <stop offset="1" stop-color="#9475f7"/>
+    <linearGradient id="_未命名的渐变" data-name="未命名的渐变" x1="-701.63" y1="1215.63" x2="-700.63" y2="1214.63" gradientTransform="translate(359233 622401) scale(512 -512)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1e1833"/>
+      <stop offset=".55" stop-color="#161226"/>
+      <stop offset="1" stop-color="#271d45"/>
     </linearGradient>
-    <linearGradient id="_未命名的渐变_2" data-name="未命名的渐变 2" x1="312.26" y1="1380.9" x2="843.26" y2="1820.9" gradientTransform="translate(-109.03 -1122.71) scale(1.02 1.04)" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#fffdff"/>
-      <stop offset=".34" stop-color="#f8f1ff"/>
-      <stop offset="1" stop-color="#dcc3ff"/>
+    <radialGradient id="_未命名的渐变_8" data-name="未命名的渐变 8" cx="-701.13" cy="1215.18" fx="-701.13" fy="1215.18" r=".55" gradientTransform="translate(359233 622401) scale(512 -512)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9b7af2" stop-opacity=".32"/>
+      <stop offset=".6" stop-color="#6b4ce6" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#161226" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="_未命名的渐变_5" data-name="未命名的渐变 5" x1="-700.7" y1="1211.92" x2="-700" y2="1212.62" gradientTransform="translate(235593 204560.98) scale(336 -168.48)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6842c2"/>
+      <stop offset=".55" stop-color="#9e7af0"/>
+      <stop offset="1" stop-color="#d0c3e8"/>
     </linearGradient>
-    <linearGradient id="_未命名的渐变_3" data-name="未命名的渐变 3" x1="150.15" y1="1823.39" x2="590.67" y2="1569.79" gradientTransform="translate(-109.03 -1122.71) scale(1.02 1.04)" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#d5b9ff"/>
-      <stop offset=".55" stop-color="#d8c6ff"/>
-      <stop offset="1" stop-color="#e8deff"/>
+    <linearGradient id="_未命名的渐变_4" data-name="未命名的渐变 4" x1="-700.69" y1="1209.29" x2="-699.69" y2="1210.29" gradientTransform="translate(213113 127084.93) scale(304 -104.84)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8b63e8"/>
+      <stop offset=".5" stop-color="#d0c3e8"/>
+      <stop offset="1" stop-color="#f2ecff"/>
+    </linearGradient>
+    <linearGradient id="_未命名的渐变_3" data-name="未命名的渐变 3" x1="-700.8" y1="1212.08" x2="-700.1" y2="1212.73" gradientTransform="translate(235593 204448.56) scale(336 -168.48)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b798f5"/>
+      <stop offset=".5" stop-color="#e6dcfa"/>
+      <stop offset="1" stop-color="#fff"/>
     </linearGradient>
   </defs>
-  <g class="cls-5">
-    <g>
-      <rect class="cls-1" width="928" height="928"/>
-      <path class="cls-3" d="M255.51,397.27c111.4-134.51,259.59-259.63,404.72-259.63,130.82-7.3,220.76,60.48,267.77,167.87v232.52c-39.86,134.51-160.46,233.56-331.14,222.09,134.91,0,237.11-62.56,265.73-157.45,20.44-60.48,8.18-105.31-29.64-123.04-38.84-18.77-74.61,4.17-112.42,33.37-59.28,44.84-110.38,85.5-171.7,101.14-53.15,14.6-104.25,10.43-162.5,12.51-156.37,0-291.28,70.9-341.36,205.41C14.31,787.24,0,735.1,0,680.88v-172.04c85.85-46.92,193.16-56.31,286.17-29.2,101.18,28.15,164.55,85.5,239.15,85.5,65.41,1.04,113.44-51.09,127.75-112.61,20.44-79.24-24.53-139.72-96.07-151.19-9.84-1.82-19.72-3-29.63-3.57-52-3-103.48,11.4-147.21,39.69-37.77,24.43-71.83,52.5-104.22,81.71-13.29,13.56-33.73-4.17-20.44-21.9h0Z"/>
-      <path class="cls-4" d="M0,680.88c64.39-84.46,168.63-136.59,262.66-134.51,96.07-2.09,169.66,44.84,260.62,45.88,33.73,1.04,67.25-.39,93.82-6.64-72.02,46.25-155.14,40.01-230.77,41.05-156.37,0-291.28,70.9-341.36,205.41C0,790.55,0,735.1,0,680.88Z"/>
-    </g>
+  <rect class="cls-3" width="512" height="512" rx="116" ry="116"/>
+  <rect class="cls-1" width="512" height="512" rx="116" ry="116"/>
+  <g>
+    <path class="cls-2" d="M424,228c-28,176-200,220-336,104,108,24,224-4,336-104Z"/>
+    <path class="cls-4" d="M104,308c88-84,204-108,304-104-88,84-204,108-304,104Z"/>
+    <path class="cls-5" d="M88,284c28-176,200-220,336-104-108-24-224,4-336,104Z"/>
   </g>
 </svg>
