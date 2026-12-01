@@ -8,7 +8,7 @@ use crate::i18n::{ActiveLocale, TextKey};
 use crate::theme::ThemeManager;
 use crate::ui::{
     CircularProgress, ControlHeight, FontSize, Icon, IconButton, IconName, IconSize, LineHeight,
-    Radius, Spacing,
+    Radius, Spacing, render_markdown_blocks,
 };
 use crate::updater::{ManualUpdateReason, ReleaseInfo, UpdateStatus};
 
@@ -48,61 +48,16 @@ fn release_from_status(status: &UpdateStatus) -> Option<&ReleaseInfo> {
     }
 }
 
-fn render_changelog_lines(notes: Option<&str>, empty_text: String, theme: &crate::theme::Theme) -> Vec<AnyElement> {
-    let Some(raw) = notes else {
-        return vec![
-            div()
-                .text_size(FontSize::SM)
-                .text_color(theme.text_muted)
-                .child(empty_text)
-                .into_any_element(),
-        ];
-    };
+fn render_changelog_lines(
+    notes: Option<&str>,
+    empty_text: String,
+    theme: &crate::theme::Theme,
+) -> Vec<AnyElement> {
+    let blocks = notes
+        .map(|raw| render_markdown_blocks(raw, theme))
+        .unwrap_or_default();
 
-    let lines: Vec<AnyElement> = raw
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let bullet = line.strip_prefix("- ").or_else(|| line.strip_prefix("* "));
-            if let Some(item) = bullet {
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_start()
-                    .gap(Spacing::SM)
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(FontSize::SM)
-                            .line_height(LineHeight::SM)
-                            .text_color(theme.text_accent)
-                            .child("•"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(FontSize::SM)
-                            .line_height(LineHeight::SM)
-                            .text_color(theme.text_primary)
-                            .child(item.to_string()),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .w_full()
-                    .text_size(FontSize::SM)
-                    .line_height(LineHeight::SM)
-                    .text_color(theme.text_primary)
-                    .child(line.to_string())
-                    .into_any_element()
-            }
-        })
-        .collect();
-
-    if lines.is_empty() {
+    if blocks.is_empty() {
         vec![
             div()
                 .text_size(FontSize::SM)
@@ -111,7 +66,7 @@ fn render_changelog_lines(notes: Option<&str>, empty_text: String, theme: &crate
                 .into_any_element(),
         ]
     } else {
-        lines
+        blocks
     }
 }
 
