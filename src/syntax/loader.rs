@@ -330,6 +330,8 @@ fn dispatch_remote_loader(canonical_id: String, cancel_token: Arc<AtomicBool>) {
             return;
         }
 
+        notify_remote_download_started(crate::notifications::global_store(), &canonical_id);
+
         match fetch_remote_grammar_by_id_cancelable(&base_url, &canonical_id, Some(&ct)) {
             Ok((wasm_bytes, remote_scm, grammar)) => {
                 if ct.load(Ordering::Relaxed) {
@@ -369,23 +371,58 @@ fn dispatch_remote_loader(canonical_id: String, cancel_token: Arc<AtomicBool>) {
                     return;
                 }
                 let err_msg = format!("{err:#}");
-                if err_msg.contains("failed to parse dylink") {
-                    crate::notifications::warn(
-                        "syntax",
-                        format!(
-                            "Remote Tree-sitter grammar for '{canonical_id}' is incompatible: package uses legacy Emscripten dylink format (Tree-sitter 0.27 requires dylink.0)"
-                        ),
-                    );
-                } else if !err_msg.contains("HTTP 404") && !err_msg.contains("cancelled") {
-                    crate::notifications::warn(
-                        "syntax",
-                        format!("Failed to load Tree-sitter grammar '{canonical_id}': {err_msg}"),
-                    );
-                }
+                notify_remote_download_error(
+                    crate::notifications::global_store(),
+                    &canonical_id,
+                    &err_msg,
+                );
                 mark_global_failed_if_loading(&canonical_id);
             }
         }
     });
+}
+
+pub(crate) fn notify_remote_download_started(
+    store: &crate::notifications::NotificationStore,
+    canonical_id: &str,
+) {
+    let msg = crate::i18n::tf(
+        crate::i18n::TextKey::ToastGrammarDownloading,
+        &[("lang", canonical_id)],
+    );
+    push_syntax_notification(store, crate::notifications::MessageLevel::Info, msg);
+}
+
+pub(crate) fn notify_remote_download_error(
+    store: &crate::notifications::NotificationStore,
+    canonical_id: &str,
+    err_msg: &str,
+) {
+    if err_msg.contains("failed to parse dylink") {
+        let msg = crate::i18n::tf(
+            crate::i18n::TextKey::ToastGrammarIncompatible,
+            &[("lang", canonical_id)],
+        );
+        push_syntax_notification(store, crate::notifications::MessageLevel::Warn, msg);
+    } else if !err_msg.contains("HTTP 404") && !err_msg.contains("cancelled") {
+        let msg = crate::i18n::tf(
+            crate::i18n::TextKey::ToastGrammarDownloadFailed,
+            &[("lang", canonical_id), ("error", err_msg)],
+        );
+        push_syntax_notification(store, crate::notifications::MessageLevel::Warn, msg);
+    }
+}
+
+fn push_syntax_notification(
+    store: &crate::notifications::NotificationStore,
+    level: crate::notifications::MessageLevel,
+    message: String,
+) {
+    #[cfg(all(debug_assertions, not(test)))]
+    if std::ptr::eq(store, crate::notifications::global_store()) {
+        eprintln!("[{}] [syntax] {}", level.badge_label(), message);
+    }
+    store.push(level, "syntax", message);
 }
 
 fn fetch_remote_grammar_by_id_cancelable(

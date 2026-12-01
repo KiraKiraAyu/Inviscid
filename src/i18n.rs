@@ -1,7 +1,7 @@
 pub mod catalog;
 mod manager;
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -13,6 +13,56 @@ impl gpui::Global for LocaleManager {}
 /// Baseline English catalog used before `LocaleManager` is registered (and in tests).
 pub static DEFAULT_CATALOG: LazyLock<MessageCatalog> =
     LazyLock::new(MessageCatalog::load_default_english);
+
+struct GlobalLocaleSnapshot {
+    locale: LocaleId,
+    catalog: Arc<MessageCatalog>,
+}
+
+static GLOBAL_LOCALE: LazyLock<crate::sync::RwLock<GlobalLocaleSnapshot>> = LazyLock::new(|| {
+    crate::sync::RwLock::new(GlobalLocaleSnapshot {
+        locale: LocaleId::En,
+        catalog: Arc::new(DEFAULT_CATALOG.clone()),
+    })
+});
+
+/// Updates the process-wide thread-safe locale snapshot from `manager`.
+pub fn sync_global_locale(manager: &LocaleManager) {
+    let mut guard = GLOBAL_LOCALE.write();
+    guard.locale = manager.active_locale();
+    guard.catalog = manager.catalog_arc();
+}
+
+/// Installs `manager` as both the GPUI global [`LocaleManager`] and the thread-safe
+/// process-wide locale snapshot used by background workers.
+pub fn set_global_locale(cx: &mut gpui::App, manager: LocaleManager) {
+    sync_global_locale(&manager);
+    cx.set_global(manager);
+}
+
+/// Returns the active locale from the process-wide thread-safe snapshot.
+#[inline]
+pub fn global_locale() -> LocaleId {
+    GLOBAL_LOCALE.read().locale
+}
+
+/// Returns a cheap `Arc` handle to the active [`MessageCatalog`] for non-UI threads.
+#[inline]
+pub fn global_catalog() -> Arc<MessageCatalog> {
+    GLOBAL_LOCALE.read().catalog.clone()
+}
+
+/// Translates `key` using the process-wide thread-safe locale snapshot.
+#[inline]
+pub fn t(key: TextKey) -> String {
+    global_catalog().get(key).to_string()
+}
+
+/// Formats `key` with `args` using the process-wide thread-safe locale snapshot.
+#[inline]
+pub fn tf(key: TextKey, args: &[(&str, &str)]) -> String {
+    global_catalog().format(key, args)
+}
 
 /// Supported built-in UI locales.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -247,6 +297,9 @@ impl ActiveLocale for gpui::App {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_GLOBAL_LOCALE_LOCK: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::assets::Assets;
@@ -375,5 +428,37 @@ mod tests {
             &[("line", "{col}"), ("col", "9")],
         );
         assert_eq!(expanded, "第 {col} 行，第 9 列");
+    }
+
+    #[test]
+    fn test_global_locale_snapshot_updates_for_background_threads() {
+        let _lock = TEST_GLOBAL_LOCALE_LOCK.lock();
+        struct ResetOnDrop;
+        impl Drop for ResetOnDrop {
+            fn drop(&mut self) {
+                sync_global_locale(&LocaleManager::new(
+                    LanguagePreference::Locale(LocaleId::En),
+                    None,
+                ));
+            }
+        }
+        let _reset = ResetOnDrop;
+
+        let mgr = LocaleManager::new(LanguagePreference::Locale(LocaleId::ZhHans), None);
+        sync_global_locale(&mgr);
+
+        let (locale, title, downloading) = std::thread::spawn(|| {
+            (
+                global_locale(),
+                t(TextKey::SettingsTitle),
+                tf(TextKey::ToastGrammarDownloading, &[("lang", "rust")]),
+            )
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(locale, LocaleId::ZhHans);
+        assert_eq!(title, "设置");
+        assert_eq!(downloading, "正在下载 rust 语法包…");
     }
 }

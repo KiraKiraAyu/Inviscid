@@ -395,4 +395,68 @@ mod tests {
         assert!(registry.get_state("python").is_some());
         assert!(registry.get_state("rust").is_none());
     }
+
+    #[test]
+    fn test_syntax_remote_download_notifications_respect_locale_and_404_policy() {
+        use crate::i18n::{LanguagePreference, LocaleId, LocaleManager, sync_global_locale};
+        use crate::notifications::{MessageLevel, NotificationStore};
+
+        let _lock = crate::i18n::TEST_GLOBAL_LOCALE_LOCK.lock();
+        struct ResetOnDrop;
+        impl Drop for ResetOnDrop {
+            fn drop(&mut self) {
+                sync_global_locale(&LocaleManager::new(
+                    LanguagePreference::Locale(LocaleId::En),
+                    None,
+                ));
+            }
+        }
+        let _reset = ResetOnDrop;
+
+        sync_global_locale(&LocaleManager::new(
+            LanguagePreference::Locale(LocaleId::En),
+            None,
+        ));
+        let store = NotificationStore::with_capacity(16);
+
+        loader::notify_remote_download_started(&store, "rust");
+        let snap = store.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].level, MessageLevel::Info);
+        assert_eq!(snap[0].source, "syntax");
+        assert_eq!(snap[0].message.as_ref(), "Downloading rust syntax grammar...");
+
+        // 404 and cancellation errors remain silent.
+        loader::notify_remote_download_error(&store, "unknown_lang", "HTTP 404 Not Found");
+        loader::notify_remote_download_error(
+            &store,
+            "unknown_lang",
+            "Grammar download cancelled for 'unknown_lang'",
+        );
+        assert_eq!(store.snapshot().len(), 1);
+
+        // Localized Chinese notifications and non-404 warnings.
+        sync_global_locale(&LocaleManager::new(
+            LanguagePreference::Locale(LocaleId::ZhHans),
+            None,
+        ));
+        loader::notify_remote_download_started(&store, "python");
+        loader::notify_remote_download_error(&store, "swift", "failed to parse dylink section");
+        loader::notify_remote_download_error(&store, "zig", "connection timed out");
+
+        let snap = store.snapshot();
+        assert_eq!(snap.len(), 4);
+        assert_eq!(snap[1].level, MessageLevel::Info);
+        assert_eq!(snap[1].message.as_ref(), "正在下载 python 语法包…");
+        assert_eq!(snap[2].level, MessageLevel::Warn);
+        assert_eq!(
+            snap[2].message.as_ref(),
+            "swift 语法包不兼容（旧版 dylink 格式）"
+        );
+        assert_eq!(snap[3].level, MessageLevel::Warn);
+        assert_eq!(
+            snap[3].message.as_ref(),
+            "加载 zig 语法包失败：connection timed out"
+        );
+    }
 }

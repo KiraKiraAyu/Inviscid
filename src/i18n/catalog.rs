@@ -445,6 +445,9 @@ define_messages! {
     ToastUpdateUpToDate => "toast_update_up_to_date",
     ToastUpdateFailed => "toast_update_failed",
     ToastFileReloaded => "toast_file_reloaded",
+    ToastGrammarDownloading => "toast_grammar_downloading",
+    ToastGrammarIncompatible => "toast_grammar_incompatible",
+    ToastGrammarDownloadFailed => "toast_grammar_download_failed",
 }
 
 /// Flat, O(1)-indexed catalog of localized UI strings for a single locale.

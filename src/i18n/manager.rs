@@ -66,6 +66,11 @@ impl LocaleManager {
         &self.active_catalog
     }
 
+    #[inline]
+    pub fn catalog_arc(&self) -> Arc<MessageCatalog> {
+        self.active_catalog.clone()
+    }
+
     /// Updates the active language preference. Returns `true` if the resolved locale changed.
     pub fn set_preference(&mut self, preference: LanguagePreference) -> bool {
         let next_locale = preference.resolve_with_system(self.system_locale);

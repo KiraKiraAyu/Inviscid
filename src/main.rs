@@ -33,7 +33,7 @@ fn main() {
             let theme_manager = ThemeManager::from_config(&config);
             cx.set_global(theme_manager);
             let locale_manager = LocaleManager::from_config(&config);
-            cx.set_global(locale_manager);
+            inviscid::i18n::set_global_locale(cx, locale_manager);
 
             // Bind default and configured keybindings
             app::actions::apply_configured_keys(&config, cx);

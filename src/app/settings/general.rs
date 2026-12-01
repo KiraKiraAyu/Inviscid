@@ -129,10 +129,10 @@ impl SettingsWindow {
         if let Some(lm) = cx.try_global::<LocaleManager>() {
             let mut next = lm.clone();
             next.set_preference(preference);
-            cx.set_global(next);
+            crate::i18n::set_global_locale(cx, next);
         } else {
             let detected = crate::platform::detect_system_locale();
-            cx.set_global(LocaleManager::new(preference, detected.as_deref()));
+            crate::i18n::set_global_locale(cx, LocaleManager::new(preference, detected.as_deref()));
         }
         update_config_all_windows(cx, |cfg| cfg.language = preference);
     }
@@ -856,6 +856,7 @@ mod tests {
     fn test_settings_language_selection_updates_config_and_live_locale(
         cx: &mut gpui::TestAppContext,
     ) {
+        let _locale_lock = crate::i18n::TEST_GLOBAL_LOCALE_LOCK.lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let cfg_path = temp_dir.path().join("config.toml");
         let state_path = temp_dir.path().join("state.toml");
@@ -865,7 +866,7 @@ mod tests {
                 state_file_path: Some(state_path.clone()),
                 ..AppConfig::default()
             };
-            cx.set_global(LocaleManager::new(cfg.language, Some("en-US")));
+            crate::i18n::set_global_locale(cx, LocaleManager::new(cfg.language, Some("en-US")));
             cx.set_global(ThemeManager::from_config(&cfg));
             cx.set_global(cfg);
         });
@@ -879,6 +880,7 @@ mod tests {
         cx.update(|_window, cx| {
             assert_eq!(cx.locale(), LocaleId::En);
             assert_eq!(cx.t(TextKey::SettingsTitle), "Settings");
+            assert_eq!(crate::i18n::global_locale(), LocaleId::En);
 
             settings.update(cx, |s, cx| {
                 s.select_language(LanguagePreference::Locale(LocaleId::ZhHans), cx);
@@ -890,6 +892,11 @@ mod tests {
             );
             assert_eq!(cx.locale(), LocaleId::ZhHans);
             assert_eq!(cx.t(TextKey::SettingsTitle), "设置");
+            assert_eq!(crate::i18n::global_locale(), LocaleId::ZhHans);
+            assert_eq!(
+                crate::i18n::tf(TextKey::ToastGrammarDownloading, &[("lang", "python")]),
+                "正在下载 python 语法包…"
+            );
 
             settings.update(cx, |s, cx| {
                 s.select_language(LanguagePreference::Locale(LocaleId::Ja), cx);
@@ -901,6 +908,7 @@ mod tests {
                 s.select_language(LanguagePreference::System, cx);
             });
             assert_eq!(cx.locale(), LocaleId::En);
+            assert_eq!(crate::i18n::global_locale(), LocaleId::En);
         });
         cx.run_until_parked();
     }
