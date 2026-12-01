@@ -623,6 +623,32 @@ pub fn set_global_grammar_base_url(url: impl Into<String>) {
     notify_syntax_mutation();
 }
 
+#[cfg(test)]
+pub(crate) static TEST_GLOBAL_SYNTAX_LOCK: RwLock<()> = RwLock::new(());
+
+#[cfg(test)]
+pub(crate) struct ResetGlobalGrammarUrlOnDrop {
+    _write_guard: parking_lot::RwLockWriteGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl ResetGlobalGrammarUrlOnDrop {
+    pub(crate) fn acquire() -> Self {
+        let write_guard = TEST_GLOBAL_SYNTAX_LOCK.write();
+        set_global_grammar_base_url("");
+        Self {
+            _write_guard: write_guard,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for ResetGlobalGrammarUrlOnDrop {
+    fn drop(&mut self) {
+        set_global_grammar_base_url("");
+    }
+}
+
 enum RegistryLookup {
     Loaded(Arc<LoadedGrammar>),
     Missing {

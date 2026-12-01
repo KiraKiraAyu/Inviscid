@@ -871,6 +871,7 @@ fn test_fenced_code_block_wasm_syntax_highlighting_and_incremental_scan() {
     use crate::syntax::registry::register_global_wasm_grammar;
     use crate::syntax::token::SyntaxToken;
 
+    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.read();
     let wasm_bytes = include_bytes!("../../tests/fixtures/tree-sitter-json.wasm");
     register_global_wasm_grammar("json", wasm_bytes, None)
         .expect("Failed to register JSON WASM grammar");
@@ -929,6 +930,7 @@ fn unclosed_and_large_closed_code_blocks_preserve_windowed_syntax_highlighting()
     use crate::syntax::registry::register_global_wasm_grammar;
     use crate::syntax::token::SyntaxToken;
 
+    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.read();
     let wasm_bytes = include_bytes!("../../tests/fixtures/tree-sitter-json.wasm");
     register_global_wasm_grammar("json", wasm_bytes, None)
         .expect("Failed to register JSON WASM grammar");

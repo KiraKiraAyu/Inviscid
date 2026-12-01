@@ -4633,6 +4633,7 @@ fn test_code_block_incremental_edit_and_syntax_cache_invalidation(cx: &mut gpui:
     use crate::syntax::registry::register_global_wasm_grammar;
     use crate::syntax::token::SyntaxToken;
 
+    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.read();
     let wasm_bytes = include_bytes!("../../tests/fixtures/tree-sitter-json.wasm");
     register_global_wasm_grammar("json", wasm_bytes, None)
         .expect("Failed to register JSON WASM grammar");
@@ -4686,6 +4687,7 @@ fn test_quoted_code_block_incremental_edit_matches_full_rebuild(cx: &mut gpui::T
     use crate::syntax::registry::register_global_wasm_grammar;
     use gpui::{AppContext, Bounds, point, px, size};
 
+    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.read();
     let wasm_bytes = include_bytes!("../../tests/fixtures/tree-sitter-json.wasm");
     register_global_wasm_grammar("json", wasm_bytes, None)
         .expect("Failed to register JSON WASM grammar");

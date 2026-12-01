@@ -343,13 +343,6 @@ mod tests {
     use crate::theme::ThemeManager;
     use core::prelude::v1::test;
 
-    struct ResetGlobalGrammarUrlOnDrop;
-    impl Drop for ResetGlobalGrammarUrlOnDrop {
-        fn drop(&mut self) {
-            crate::syntax::set_global_grammar_base_url("");
-        }
-    }
-
     fn init_test_globals(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let cfg = AppConfig::default();
@@ -360,7 +353,7 @@ mod tests {
 
     #[gpui::test]
     fn test_settings_active_input_mutual_exclusion_and_cleanup(cx: &mut gpui::TestAppContext) {
-        let _guard = ResetGlobalGrammarUrlOnDrop;
+        let _guard = crate::syntax::registry::ResetGlobalGrammarUrlOnDrop::acquire();
         init_test_globals(cx);
         let (settings, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();

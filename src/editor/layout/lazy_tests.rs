@@ -58,6 +58,7 @@ fn shrinking_documents_keep_windowed_parsing(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn grammar_completions_only_reparse_matching_code_blocks(cx: &mut gpui::TestAppContext) {
+    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.read();
     for count in [100, 20_000] {
         let text = format!(
             "```json\n{{\"x\":1}}\n```\n```unknown_phase_g\nplain\n```\n{}",

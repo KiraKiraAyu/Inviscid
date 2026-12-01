@@ -246,6 +246,7 @@ mod tests {
         assert_eq!(resources[0].range, 5..12);
         assert!(resources[0].is_syntax());
 
+        let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.read();
         let changed_before = resources[0].changed(false, true);
         let already_loaded = crate::syntax::peek_global_loaded("json").is_some();
         assert!(!changed_before);

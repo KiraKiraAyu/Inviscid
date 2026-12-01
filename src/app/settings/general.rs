@@ -616,13 +616,6 @@ mod tests {
         );
     }
 
-    struct ResetGlobalGrammarUrlOnDrop;
-    impl Drop for ResetGlobalGrammarUrlOnDrop {
-        fn drop(&mut self) {
-            crate::syntax::set_global_grammar_base_url("");
-        }
-    }
-
     fn init_test_globals(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let cfg = AppConfig::default();
@@ -633,7 +626,7 @@ mod tests {
 
     #[gpui::test]
     fn test_settings_grammar_base_url_presets_and_custom_editing(cx: &mut gpui::TestAppContext) {
-        let _guard = ResetGlobalGrammarUrlOnDrop;
+        let _guard = crate::syntax::registry::ResetGlobalGrammarUrlOnDrop::acquire();
         init_test_globals(cx);
         let (settings, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
@@ -770,7 +763,7 @@ mod tests {
 
     #[gpui::test]
     fn test_settings_grammar_url_editing_and_cancellation(cx: &mut gpui::TestAppContext) {
-        let _guard = ResetGlobalGrammarUrlOnDrop;
+        let _guard = crate::syntax::registry::ResetGlobalGrammarUrlOnDrop::acquire();
         init_test_globals(cx);
         let (settings, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
