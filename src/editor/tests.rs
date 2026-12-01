@@ -317,7 +317,7 @@ fn cursor_layout_updates_reuse_storage_and_preserve_retained_snapshots(
 #[test]
 fn math_editing_expands_all_source_lines_and_hides_both_delimiters() {
     let lines = vec!["$$".into(), "x +".into(), "y".into(), "$$".into()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let editing = LineLayoutContext::live_preview(px(800.0)).with_math_block_editing(true);
 
     assert_eq!(
@@ -349,7 +349,7 @@ fn mermaid_preview_hides_fenced_source_until_the_block_is_active() {
         "A --> B".into(),
         "```".into(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let preview = LineLayoutContext::live_preview(px(800.0));
 
     assert!(get_line_layout_height(&lines, 0, &parsed[0], preview.clone()) > px(40.0));
@@ -377,7 +377,7 @@ fn active_mermaid_source_line_layout_accounts_for_soft_wrapping() {
         format!("A[{long_label}] --> B[end]"),
         "```".into(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(
         parsed[2].kind,
         crate::markdown::BlockKind::MermaidBlockContent
@@ -426,7 +426,7 @@ fn test_line_layout_heights() {
         "".to_string(), // Trailing empty line created by Enter (idx = 9)
     ];
 
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed_doc.len(), 10);
 
     // Verify syntactic separators
@@ -572,7 +572,7 @@ fn quote_layout_ranges_group_all_contiguous_quote_content() {
         "> paragraph".to_string(),
         "after".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     assert_eq!(crate::editor::layout::quote_ranges(&parsed), vec![1..7]);
 }
@@ -586,7 +586,7 @@ fn test_empty_heading_converted_to_paragraph_no_spacing_jump() {
         "".to_string(),            // idx = 3 (separator before paragraph 2)
         "Paragraph 2".to_string(), // idx = 4
     ];
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed_doc.len(), 5);
 
     // When cursor is on idx = 2 (active line = Some(2)), line 1 is recognized as separator (0px)
@@ -630,7 +630,7 @@ fn test_empty_heading_converted_to_paragraph_no_spacing_jump() {
         "".to_string(),
         "Paragraph 2".to_string(),
     ];
-    let typed_parsed = MarkdownScanner::scan_document(&typed_lines);
+    let typed_parsed = MarkdownScanner::scan_source(&typed_lines);
     assert_eq!(
         get_line_layout_height(
             &typed_lines,
@@ -659,7 +659,7 @@ fn test_link_only_paragraph_cursor_navigation_and_hit_testing() {
     use crate::editor::shaping::runs::visible_byte_to_raw_col_with_selection;
 
     let lines = vec!["[Inviscid](https://github.com)".to_string()];
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed_doc.len(), 1);
 
     let spans = &parsed_doc[0].spans;
@@ -738,7 +738,7 @@ fn test_resolve_image_source() {
 #[test]
 fn test_drag_selection_head_marker_disclosure() {
     let lines = vec!["This is **bold** and *italic* text.".to_string()];
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed_doc.len(), 1);
 
     let spans = &parsed_doc[0].spans;
@@ -771,7 +771,7 @@ fn test_image_active_cursor_placement() {
     use crate::editor::shaping::runs::visible_byte_to_raw_col_with_selection;
 
     let lines = vec!["![a](https://www.testdomain.com/index.webp)".to_string()];
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed_doc.len(), 1);
 
     let spans = &parsed_doc[0].spans;
@@ -796,7 +796,7 @@ fn test_image_active_cursor_placement() {
 
     let img_line =
         "![](https://www.testdomain.com/articles_assets/996188069/index.webp)".to_string();
-    let img_doc = MarkdownScanner::scan_document(&[img_line]);
+    let img_doc = MarkdownScanner::scan_source(&[img_line]);
     let img_spans = &img_doc[0].spans;
     let img_total_len = img_doc[0].raw_text.chars().count();
     let i_col = img_doc[0].raw_text.find("/index.webp").unwrap() + 1;
@@ -823,7 +823,7 @@ fn test_image_shaping_style_consistency() {
 
     let theme = Theme::default();
     let lines = vec!["![](https://www.testdomain.com/index.webp)".to_string()];
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
 
     let spec = resolve_line_text_spec(
         &parsed_doc[0],
@@ -859,7 +859,7 @@ fn test_image_dimension_extraction_and_layout_height() {
     crate::http::mark_url_loaded_with_size(test_url, Some((1920, 1080)));
 
     let lines = vec![format!("![]({})", test_url)];
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
 
     // With content_width = 800.0: expected image height = 1080 * 800 / 1920 = 450.0 px
     // Total height = base_h (38.0) + 450.0 + 12.0 = 500.0 px
@@ -877,7 +877,7 @@ fn test_image_dimension_extraction_and_layout_height() {
     // 3. Test broken/failed image fallback card height (40px error card + 12px margins)
     let broken_url = "images/broken_non_existent.png";
     let broken_lines = vec![format!("![]({})", broken_url)];
-    let broken_parsed = MarkdownScanner::scan_document(&broken_lines);
+    let broken_parsed = MarkdownScanner::scan_source(&broken_lines);
 
     // Inactive: base_h (8.0) + 40.0 (fallback card) + 12.0 (margins) = 60.0 px
     let h_broken_inactive = get_line_layout_height(
@@ -904,7 +904,7 @@ fn test_image_dimension_extraction_and_layout_height() {
     let failed_remote_url = "https://example.com/non_existent_image_404.png";
     crate::http::mark_url_failed(failed_remote_url);
     let remote_fail_lines = vec![format!("![]({})", failed_remote_url)];
-    let remote_fail_parsed = MarkdownScanner::scan_document(&remote_fail_lines);
+    let remote_fail_parsed = MarkdownScanner::scan_source(&remote_fail_lines);
     let h_remote_fail = get_line_layout_height(
         &remote_fail_lines,
         0,
@@ -923,7 +923,7 @@ fn test_image_drag_selection_reveals_raw_markdown() {
         "![Banner](https://www.testdomain.com/banner.webp)".to_string(),
         "Paragraph after".to_string(),
     ];
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
 
     let selection = Selection {
         anchor: Position::new(crate::buffer::SourceLine::new(0), 5),
@@ -951,7 +951,7 @@ fn test_multiline_selection_does_not_disclose_inactive_line_inline_markers() {
         "Line 1 with **bold** and *italic* words".to_string(),
         "Line 2 ending text".to_string(),
     ];
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
 
     let drag_head_col = 15;
     let is_active_line_1 = false;
@@ -1054,7 +1054,7 @@ fn test_ime_composition_after_heading_prefix() {
     assert_eq!(marked_range, None);
 
     // Verify it is properly scanned as Heading 1
-    let parsed_doc = MarkdownScanner::scan_document(&buffer.lines());
+    let parsed_doc = MarkdownScanner::scan_source(&buffer.lines());
     assert_eq!(parsed_doc.len(), 2);
     match &parsed_doc[0].kind {
         crate::markdown::BlockKind::Heading { level } => {
@@ -1094,7 +1094,7 @@ fn test_text_soft_wrapping_and_multiline_height() {
 
     // 3. Layout height scales proportionally with wrapped lines
     let lines_vec = vec![long_chinese_text.to_string()];
-    let parsed_doc = MarkdownScanner::scan_document(&lines_vec);
+    let parsed_doc = MarkdownScanner::scan_source(&lines_vec);
 
     let h_live = get_line_layout_height(
         &lines_vec,
@@ -1116,7 +1116,7 @@ fn test_table_row_layout_heights() {
         "| C | D |".to_string(),         // idx = 3 (Last Data Row)
     ];
 
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed_doc.len(), 4);
 
     // Live Preview:
@@ -1171,7 +1171,7 @@ fn test_multiline_wrapped_table_row_layout_height() {
             .to_string(),
     ];
 
-    let parsed_doc = MarkdownScanner::scan_document(&lines);
+    let parsed_doc = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed_doc.len(), 3);
 
     // When inactive: hidden markers -> 1 line height (38px with bottom margin)
@@ -1259,7 +1259,7 @@ fn test_mouse_hit_testing_line_index_resolution() {
         "Second regular paragraph.".to_string(),
     ];
     let buf = crate::buffer::TextBuffer::from_str(&lines.join("\n"), None);
-    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_document(
+    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(
         &buf.lines(),
     ));
 
@@ -1344,7 +1344,7 @@ fn test_source_mode_line_index_resolution() {
         "}".to_string(),
     ];
     let buf = crate::buffer::TextBuffer::from_str(&lines.join("\n"), None);
-    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_document(
+    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(
         &buf.lines(),
     ));
 
@@ -1409,7 +1409,7 @@ fn test_hit_testing_monotonicity_and_strict_boundary_invariants() {
         "Final paragraph line.".to_string(),
     ];
     let buf = crate::buffer::TextBuffer::from_str(&lines.join("\n"), None);
-    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_document(
+    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(
         &buf.lines(),
     ));
 
@@ -1623,7 +1623,7 @@ fn test_image_layout_invalidates_and_resizes_on_cache_update() {
     let markdown = format!("# Title\n\n![Header]({})\n\nFooter paragraph.", url);
     let buf = crate::buffer::TextBuffer::from_str(&markdown, None);
 
-    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_document(
+    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(
         &buf.lines(),
     ));
     let content_width = px(800.0);
@@ -1833,7 +1833,7 @@ fn test_folding_layout_height_and_navigation() {
 
     let markdown = "Line 0\nLine 1\nLine 2\nLine 3\nLine 4\nLine 5";
     let buf = TextBuffer::from_str(markdown, None);
-    let parsed_doc = std::sync::Arc::new(MarkdownScanner::scan_document(&buf.lines()));
+    let parsed_doc = std::sync::Arc::new(MarkdownScanner::scan_source(&buf.lines()));
     let content_width = px(800.0);
 
     let mut dmap = DisplayMap::new();
@@ -2803,7 +2803,7 @@ fn test_clicking_empty_display_math_creates_an_editable_source_line(cx: &mut gpu
 fn test_nested_inline_code_shaping_and_runs(cx: &mut gpui::TestAppContext) {
     cx.update(|_cx| {
         let text = "2. **创建 `app.js` 文件**:";
-        let parsed = crate::markdown::MarkdownScanner::scan_document(&[text.to_string()]);
+        let parsed = crate::markdown::MarkdownScanner::scan_source(&[text.to_string()]);
         assert_eq!(parsed.len(), 1);
 
         let scx = super::shaping::LineShapingContext::new(
@@ -3891,7 +3891,7 @@ fn test_list_item_with_markdown_links_layout_height_matches_visible_text() {
         "- AI Logo generation [https://github.com/Nutlope/logocreator](https://github.com/Nutlope/logocreator)".to_string(),
         "- ACG 资源 [https://github.com/wotakumoe/wotaku](https://github.com/wotakumoe/wotaku)".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 2);
 
     // In Live Preview under 800px width:
@@ -3919,7 +3919,7 @@ fn test_source_mode_link_boundary_wrap_accuracy() {
     // Line 9 from the user's issue:
     let line = "- 已收集了 763+ 款免费可商用的字体网站：ZeoSeven Fonts [https://fonts.zeoseven.com](https://fonts.zeoseven.com)";
     let lines = vec![line.to_string()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     let font_size: f32 = 15.0;
     let line_height: f32 = 1.6;
@@ -3953,7 +3953,7 @@ fn test_source_mode_long_url_wrap_height_prevents_overlap() {
         "- AI Logo generation [https://github.com/Nutlope](https://github.com/Nutlope)".to_string(),
         "- 开源第三方 Youtube。没有广告，同时会阻止 Google 使用Cookie 和 JavaScript 跟踪 [https://github.com/FreeTubeApp/FreeTube](https://github.com/FreeTubeApp/FreeTube)".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     let font_size: f32 = 15.0;
     let line_height: f32 = 1.6;
@@ -5246,7 +5246,7 @@ fn test_line_visual_indent_chars() {
         ">   - list inside quote",
     ];
     let parsed =
-        MarkdownScanner::scan_document(&lines.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        MarkdownScanner::scan_source(&lines.iter().map(|s| s.to_string()).collect::<Vec<_>>());
 
     // Pure syntax prefix leading indent columns:
     assert_eq!(line_visual_indent_chars(&parsed[0]), 0);
@@ -5400,7 +5400,7 @@ fn test_nested_list_render_live_content() {
         "  - [ ] nested task".to_string(),
         "  1. nested ordered".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     for (idx, _line) in lines.iter().enumerate() {
         let lrc = LineRenderContext {
@@ -5950,7 +5950,7 @@ fn math_block_content_spec_uses_raw_source_monospace_and_half_pane() {
         r"\frac{1}{i+l}".to_string(),
         "$$".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let spec = resolve_line_text_spec(
         &parsed[1],
         RenderMode::LivePreview,
@@ -5990,7 +5990,7 @@ fn wide_math_preview_layout_height_matches_scaled_svg() {
     assert!(scaled.height < unscaled.height);
 
     let lines = vec!["$$".to_string(), "x".to_string(), "$$".to_string()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let tail_min_h = scaled.height + MATH_EDITOR_PADDING_Y * 2.0;
     let mut lcx = LineLayoutContext::live_preview(content_width).with_math_block_editing(true);
     lcx.math_block_tail_min_height = tail_min_h;
@@ -6025,7 +6025,7 @@ fn block_box_spec_and_layout_scale_consistently_at_non_default_font_size() {
         "| --- | --- |".to_string(),
         "| a | b |".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let font_size = 18.0;
     let line_height = 1.8;
     let width = px(800.0);
@@ -6115,7 +6115,7 @@ fn wrapped_paragraph_with_inline_math_does_not_multiply_math_height_per_line() {
 
     let text = r"This paragraph wraps across multiple lines with $\frac{\sum_{i=1}^n x_i^2}{\prod_{j=1}^m y_j}$ trailing words for wrapping check.";
     let lines = vec![text.to_string()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let width = px(220.0);
     let spec = resolve_line_text_spec(
         &parsed[0],
@@ -6939,7 +6939,7 @@ fn table_cell_selection_and_highlight_quads_clip_to_cell_col_range(cx: &mut gpui
         "| alpha | beta gamma | omega |".to_string(),
         "| --- | --- | --- |".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let cells = match &parsed[0].kind {
         BlockKind::Table { cells, .. } => cells.clone(),
         other => panic!("expected table row, got {other:?}"),

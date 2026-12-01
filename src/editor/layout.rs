@@ -1150,7 +1150,7 @@ impl Editor {
     #[cfg(test)]
     pub(super) fn eager_metrics_for_test(&self) -> LineMetrics {
         let cache = self.layout_snapshot();
-        let parsed = MarkdownScanner::scan_document(&self.buffer.lines());
+        let parsed = MarkdownScanner::scan_source(&self.buffer);
         let separators = if self.render_mode == RenderMode::Source {
             Vec::new()
         } else {

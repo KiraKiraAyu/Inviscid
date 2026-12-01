@@ -241,7 +241,7 @@ fn structural_edits_match_full_layout_without_rebuilds(cx: &mut gpui::TestAppCon
                         "step {step}, row {row}: {insert:?}"
                     );
                 }
-                let expected = crate::markdown::MarkdownScanner::scan_document(&ed.buffer.lines());
+                let expected = crate::markdown::MarkdownScanner::scan_source(&ed.buffer);
                 for (row, expected) in expected.iter().enumerate() {
                     assert_eq!(
                         &*layout.parsed_lines.row(row).unwrap(),

@@ -639,6 +639,14 @@ mod window_tests {
 }
 
 impl MarkdownScanner {
+    /// Synchronously scans an entire [`LineSource`] (`0..len`) through the production
+    /// `StructureIndex` + `window::scan` pipeline.
+    ///
+    /// **Usage restriction**: Because this materializes and parses every line up front
+    /// in a single pass, it must ONLY be used for whole-document export (HTML/PDF) and
+    /// short, bounded read-only UI content (such as changelogs or notices).
+    /// Interactive editor and large-document hot paths MUST use [`Self::scan_window`] or
+    /// [`Self::scan_snapshot_window_with_options`] instead.
     pub(crate) fn scan_source(source: &(impl LineSource + ?Sized)) -> Vec<ParsedLine> {
         let snapshot = source.source_snapshot();
         let index = snapshot.structure_index();
@@ -664,6 +672,9 @@ impl MarkdownScanner {
         window::scan(source, index, range, options)
     }
 
+    /// Test-only legacy unindexed full-document scanner retained solely as a reference
+    /// oracle for windowed equivalence tests (`scan_window` vs full-document output).
+    /// Feature tests and production code should use [`Self::scan_source`] or [`Self::scan_window`].
     #[cfg(test)]
     pub fn scan_document(lines: &[String]) -> Vec<ParsedLine> {
         let projection = QuoteProjection::from_lines(lines);
@@ -684,6 +695,8 @@ impl MarkdownScanner {
         )
     }
 
+    /// Test-only legacy partial-range scanner kept solely for verifying mid-block
+    /// range scanning invariants in `markdown::tests`.
     #[cfg(test)]
     pub fn scan_range(
         lines: &[String],

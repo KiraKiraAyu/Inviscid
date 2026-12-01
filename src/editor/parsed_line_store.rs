@@ -618,7 +618,8 @@ mod tests {
 
     #[test]
     fn ranges_and_edits_preserve_retained_snapshots() {
-        let original = MarkdownScanner::scan_document(&["one".into(), "two".into()]);
+        let original =
+            MarkdownScanner::scan_source(&["one".to_string(), "two".to_string()]);
         let mut store = ParsedLineStore::from(Arc::new(original.clone()));
         let snapshot = store.clone();
         assert_eq!(store.len(), 2);

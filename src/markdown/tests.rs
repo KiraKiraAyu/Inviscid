@@ -5,7 +5,7 @@ use crate::buffer::{Position, SourceLine, TextBuffer};
 #[test]
 fn test_inline_focus_disclosure() {
     let lines = vec!["这是一段包含 **加粗文本** 的段落。".to_string()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 1);
 
     let spans = &parsed[0].spans;
@@ -23,14 +23,14 @@ fn test_inline_focus_disclosure() {
 #[test]
 fn unclosed_fence_stays_plain_paragraph() {
     let lines1 = vec!["```".to_string(), "hello".to_string()];
-    let parsed1 = MarkdownScanner::scan_document(&lines1);
+    let parsed1 = MarkdownScanner::scan_source(&lines1);
     assert_eq!(parsed1.len(), 2);
     assert_eq!(parsed1[0].kind, BlockKind::Paragraph);
     assert_eq!(parsed1[0].visible_text(false, 0, false), "```");
     assert_eq!(parsed1[1].kind, BlockKind::Paragraph);
 
     let lines2 = vec!["```rust".to_string(), "hello".to_string()];
-    let parsed2 = MarkdownScanner::scan_document(&lines2);
+    let parsed2 = MarkdownScanner::scan_source(&lines2);
     assert_eq!(parsed2.len(), 2);
     assert_eq!(parsed2[0].kind, BlockKind::Paragraph);
     assert_eq!(parsed2[0].visible_text(false, 0, false), "```rust");
@@ -48,11 +48,11 @@ fn blockquote_requires_trailing_space() {
     assert_eq!(quote_depth("> >"), 1);
     assert_eq!(quote_depth("> > "), 2);
 
-    let bare = MarkdownScanner::scan_document(&[">".to_string(), ">text".to_string()]);
+    let bare = MarkdownScanner::scan_source(&[">".to_string(), ">text".to_string()]);
     assert!(bare.iter().all(|line| line.quote.is_none()));
 
     let lines = vec!["> ".to_string(), "> hello".to_string()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 2);
     assert!(matches!(parsed[0].kind, BlockKind::Paragraph));
     assert!(matches!(parsed[1].kind, BlockKind::Paragraph));
@@ -67,7 +67,7 @@ fn quoted_fenced_code_is_parsed_as_a_code_block() {
         "> ```".to_string(),
         "> **after**".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     assert!(matches!(
         parsed[0].kind,
@@ -113,7 +113,7 @@ fn quoted_markdown_uses_the_same_block_parsing_as_unquoted_markdown() {
         "> - list item".to_string(),
         "> paragraph with **bold**".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     assert_eq!(parsed[0].kind, BlockKind::Heading { level: 1 });
     assert_eq!(parsed[1].kind, BlockKind::BulletList);
@@ -145,7 +145,7 @@ fn nested_quote_uses_the_same_inner_block_parser() {
         "> > # Nested heading".to_string(),
         "> > **bold**".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     assert_eq!(parsed[0].kind, BlockKind::Heading { level: 1 });
     assert_eq!(parsed[1].kind, BlockKind::Paragraph);
@@ -174,7 +174,7 @@ fn quote_context_carries_depth_indentation_and_continuous_group_edges() {
         "> final".to_string(),
         "after".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     assert_eq!(parsed[0].quote, None);
     assert_eq!(
@@ -264,7 +264,7 @@ fn projected_block_keeps_inner_blocks_inside_a_continuous_blockquote() {
 #[test]
 fn test_hyperlink_parsing_and_focus_disclosure() {
     let lines = vec!["Check [GitHub](https://github.com) for more.".to_string()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 1);
 
     let spans = &parsed[0].spans;
@@ -296,7 +296,7 @@ fn test_hyperlink_parsing_and_focus_disclosure() {
 #[test]
 fn test_autolink_parsing() {
     let lines = vec!["Visit <https://example.com> today.".to_string()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 1);
 
     let spans = &parsed[0].spans;
@@ -313,7 +313,7 @@ fn test_image_block_and_inline_parsing() {
         "![Banner](https://example.com/banner.png)".to_string(),
         "Inline image ![icon](icon.png) in text".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 2);
 
     assert_eq!(
@@ -339,7 +339,7 @@ fn test_gfm_table_scanning_and_alignments() {
         "| Row 2 | Center | Right |".to_string(),
     ];
 
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 4);
 
     match &parsed[0].kind {
@@ -412,7 +412,7 @@ fn test_gfm_table_scanning_and_alignments() {
 #[test]
 fn test_bold_italic_parsing_and_combinations() {
     let lines1 = vec!["Here is ***Bold Italic*** text.".to_string()];
-    let parsed1 = MarkdownScanner::scan_document(&lines1);
+    let parsed1 = MarkdownScanner::scan_source(&lines1);
     assert_eq!(parsed1.len(), 1);
     let spans1 = &parsed1[0].spans;
     assert_eq!(spans1.len(), 5);
@@ -434,7 +434,7 @@ fn test_bold_italic_parsing_and_combinations() {
     assert!(spans1[1].is_visible(true, 12, false));
 
     let lines2 = vec!["Here is ___Underscore Bold Italic___ text.".to_string()];
-    let parsed2 = MarkdownScanner::scan_document(&lines2);
+    let parsed2 = MarkdownScanner::scan_source(&lines2);
     let spans2 = &parsed2[0].spans;
     let bi2 = spans2
         .iter()
@@ -443,7 +443,7 @@ fn test_bold_italic_parsing_and_combinations() {
     assert!(bi2.is_bold && bi2.is_italic && !bi2.is_marker);
 
     let lines3 = vec!["Combined **_Asterisk Under_** and _**Under Asterisk**_.".to_string()];
-    let parsed3 = MarkdownScanner::scan_document(&lines3);
+    let parsed3 = MarkdownScanner::scan_source(&lines3);
     let spans3 = &parsed3[0].spans;
     let bi3_1 = spans3.iter().find(|s| s.text == "Asterisk Under").unwrap();
     assert!(bi3_1.is_bold && bi3_1.is_italic && !bi3_1.is_marker);
@@ -451,7 +451,7 @@ fn test_bold_italic_parsing_and_combinations() {
     assert!(bi3_2.is_bold && bi3_2.is_italic && !bi3_2.is_marker);
 
     let lines4 = vec!["**Bold** and *Italic* and ***Bold Italic*** together.".to_string()];
-    let parsed4 = MarkdownScanner::scan_document(&lines4);
+    let parsed4 = MarkdownScanner::scan_source(&lines4);
     let spans4 = &parsed4[0].spans;
     let bold_span = spans4.iter().find(|s| s.text == "Bold").unwrap();
     assert!(bold_span.is_bold && !bold_span.is_italic);
@@ -608,7 +608,7 @@ fn display_math_block_spans_keep_the_full_tex_source() {
         r"\frac{a}{b} = c".to_string(),
         "$$".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let math = parsed[0]
         .spans
         .iter()
@@ -626,7 +626,7 @@ fn display_math_block_spans_keep_the_full_tex_source() {
     );
 
     let empty_block = vec!["$$".to_string(), "".to_string(), "$$".to_string()];
-    let empty_parsed = MarkdownScanner::scan_document(&empty_block);
+    let empty_parsed = MarkdownScanner::scan_source(&empty_block);
     assert!(
         empty_parsed[0]
             .spans
@@ -692,7 +692,7 @@ fn unclosed_math_delimiter_stays_plain_paragraph() {
 #[test]
 fn test_nested_inline_code_inside_bold() {
     let lines = vec!["2. **创建 `app.js` 文件**:".to_string()];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 1);
 
     let spans = &parsed[0].spans;
@@ -710,7 +710,7 @@ fn test_nested_inline_code_inside_bold() {
 #[test]
 fn test_nested_formatting_combinations() {
     let l1 = vec!["*创建 `app.js` 文件*".to_string()];
-    let p1 = MarkdownScanner::scan_document(&l1);
+    let p1 = MarkdownScanner::scan_source(&l1);
     let code1 = p1[0]
         .spans
         .iter()
@@ -720,7 +720,7 @@ fn test_nested_formatting_combinations() {
     assert!(code1.is_italic);
 
     let l2 = vec!["~~删除 `temp.js` 文件~~".to_string()];
-    let p2 = MarkdownScanner::scan_document(&l2);
+    let p2 = MarkdownScanner::scan_source(&l2);
     let code2 = p2[0]
         .spans
         .iter()
@@ -730,7 +730,7 @@ fn test_nested_formatting_combinations() {
     assert!(code2.is_strikethrough);
 
     let l3 = vec!["[查看 `README.md`](https://example.com)".to_string()];
-    let p3 = MarkdownScanner::scan_document(&l3);
+    let p3 = MarkdownScanner::scan_source(&l3);
     let code3 = p3[0]
         .spans
         .iter()
@@ -741,7 +741,7 @@ fn test_nested_formatting_combinations() {
     assert_eq!(code3.link_url, Some("https://example.com".to_string()));
 
     let l4 = vec!["**配置 `foo * bar` 项**".to_string()];
-    let p4 = MarkdownScanner::scan_document(&l4);
+    let p4 = MarkdownScanner::scan_source(&l4);
     let code4 = p4[0]
         .spans
         .iter()
@@ -754,7 +754,7 @@ fn test_nested_formatting_combinations() {
 #[test]
 fn test_nested_focus_disclosure() {
     let line = "2. **创建 `app.js` 文件**:";
-    let parsed = MarkdownScanner::scan_document(&[line.to_string()]);
+    let parsed = MarkdownScanner::scan_source(&[line.to_string()]);
     let spans = &parsed[0].spans;
 
     let bold_open = spans
@@ -792,7 +792,7 @@ fn test_nested_focus_disclosure() {
 
 #[test]
 fn test_selection_disclosure_hides_markers_at_group_end() {
-    let parsed = MarkdownScanner::scan_document(&["This is **bold** text.".to_string()]);
+    let parsed = MarkdownScanner::scan_source(&["This is **bold** text.".to_string()]);
     let spans = &parsed[0].spans;
     let bold_open = spans
         .iter()
@@ -884,7 +884,7 @@ fn test_fenced_code_block_wasm_syntax_highlighting_and_incremental_scan() {
         "```".to_string(),
     ];
 
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed.len(), 5);
     assert_eq!(parsed[2].kind, BlockKind::CodeBlockContent);
     assert_eq!(parsed[3].kind, BlockKind::CodeBlockContent);
@@ -936,7 +936,7 @@ fn unclosed_and_large_closed_code_blocks_preserve_windowed_syntax_highlighting()
         .expect("Failed to register JSON WASM grammar");
 
     let unclosed = vec!["```json".to_string(), "{\"port\": 8080}".to_string()];
-    let unclosed_parsed = MarkdownScanner::scan_document(&unclosed);
+    let unclosed_parsed = MarkdownScanner::scan_source(&unclosed);
     assert_eq!(unclosed_parsed[0].kind, BlockKind::Paragraph);
     assert_eq!(unclosed_parsed[1].kind, BlockKind::Paragraph);
 
@@ -989,7 +989,7 @@ fn mermaid_fences_render_valid_diagrams_and_preserve_their_source() {
         "```".to_string(),
         "After".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     assert!(matches!(
         parsed[1].kind,
@@ -1033,7 +1033,7 @@ fn invalid_mermaid_and_other_fenced_languages_remain_code_blocks() {
         "fn main() {}".to_string(),
         "```".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     assert!(matches!(
         parsed[0].kind,
@@ -1675,7 +1675,7 @@ fn quoted_table_cells_and_projection_preserve_quote_prefix_offsets() {
         "> | **c** | d |".to_string(),
     ];
     let buffer = TextBuffer::from_str(&lines.join("\n"), None);
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
 
     let BlockKind::Table { cells, .. } = &parsed[2].kind else {
         panic!("expected quoted table row");
@@ -1706,7 +1706,7 @@ fn table_cells_preserve_pipes_inside_inline_code() {
         "| --- | --- |".to_string(),
         "| `a | b` | c |".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     let BlockKind::Table { cells, .. } = &parsed[2].kind else {
         panic!("expected table row");
     };
@@ -1722,7 +1722,7 @@ fn multi_image_or_trailing_text_is_not_classified_as_standalone_image() {
         "![a](1.png) (note)".to_string(),
         "![alt](https://example.com/a_(1).png)".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed[0].kind, BlockKind::Paragraph);
     assert_eq!(parsed[1].kind, BlockKind::Paragraph);
     assert!(matches!(
@@ -1738,7 +1738,7 @@ fn indented_code_fence_preserves_full_source_char_columns() {
         "  let x = 1;".to_string(),
         "  ```".to_string(),
     ];
-    let parsed = MarkdownScanner::scan_document(&lines);
+    let parsed = MarkdownScanner::scan_source(&lines);
     assert_eq!(parsed[0].visible_text(true, 0, true), "  ```rust");
     assert_eq!(parsed[0].spans[0].span_range, (0, 5));
     assert_eq!(parsed[0].spans[1].span_range, (5, 9));

@@ -216,7 +216,7 @@ mod tests {
             "##### ".into(),
         ];
         let buffer = crate::buffer::TextBuffer::from_str(&lines.join("\n"), None);
-        let parsed = crate::markdown::MarkdownScanner::scan_document(&lines);
+        let parsed = crate::markdown::MarkdownScanner::scan_source(&lines);
         assert_eq!(
             super::collect_outline_from_source(&buffer),
             super::collect_indexed_headings(parsed.iter().enumerate())
