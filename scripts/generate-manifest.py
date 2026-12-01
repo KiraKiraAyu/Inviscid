@@ -77,6 +77,49 @@ def load_notes(notes_file: Path | None) -> dict[str, str]:
     return dict(raw)
 
 
+CHANGELOG_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$")
+
+
+def _normalize_changelog_version(heading_text: str) -> str:
+    """Extract the version token from a `## ...` changelog heading."""
+    text = heading_text.strip()
+    if text.startswith("["):
+        end = text.find("]")
+        if end != -1:
+            text = text[1:end].strip()
+    else:
+        text = re.split(r"\s+", text, maxsplit=1)[0]
+    return text.lstrip("v")
+
+
+def extract_changelog_section(changelog_path: Path, version: str) -> str | None:
+    """Return the markdown body for `version` from a Keep-a-Changelog file, or None."""
+    if not changelog_path.is_file():
+        raise ManifestError(f"Changelog file not found: {changelog_path}")
+
+    target = version.lstrip("v")
+    lines = changelog_path.read_text(encoding="utf-8").splitlines()
+    collecting = False
+    collected: list[str] = []
+
+    for line in lines:
+        match = CHANGELOG_HEADING_RE.match(line)
+        if match:
+            if collecting:
+                break
+            if _normalize_changelog_version(match.group(1)) == target:
+                collecting = True
+            continue
+        if collecting:
+            collected.append(line)
+
+    if not collecting:
+        return None
+
+    body = "\n".join(collected).strip()
+    return body or None
+
+
 def sha256_file(path: Path) -> tuple[int, str]:
     size = path.stat().st_size
     if size <= 0:
@@ -98,7 +141,8 @@ def build_manifest(
     min_updater_version: str | None,
     pub_date: str | None,
     notes_file: Path | None,
-) -> tuple[dict[str, object], list[tuple[str, str]]]:
+    changelog: Path | None = None,
+) -> tuple[dict[str, object], list[tuple[str, str]], str | None]:
     validate_semver(version, "--version")
     if min_updater_version is not None:
         validate_semver(min_updater_version, "--min-updater-version")
@@ -154,11 +198,15 @@ def build_manifest(
     if min_updater_version is not None:
         manifest["min_updater_version"] = min_updater_version
     manifest["release_notes_url"] = f"https://github.com/{repo}/releases/tag/{tag}"
-    manifest["notes"] = load_notes(notes_file)
+    changelog_section = extract_changelog_section(changelog, version) if changelog is not None else None
+    notes = load_notes(notes_file)
+    if not notes and changelog_section is not None:
+        notes = {"en": changelog_section}
+    manifest["notes"] = notes
     manifest["targets"] = targets
 
     checksums.sort(key=lambda item: item[1])
-    return manifest, checksums
+    return manifest, checksums, changelog_section
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -177,6 +225,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--min-updater-version", help="Minimum updater SemVer before forcing manual upgrade")
     parser.add_argument("--pub-date", help="ISO-8601 UTC publish timestamp")
     parser.add_argument("--notes-file", type=Path, help="Optional JSON file with localized release notes")
+    parser.add_argument("--changelog", type=Path, help="Optional CHANGELOG.md file to extract version notes from")
+    parser.add_argument("--release-notes-out", type=Path, help="Optional path to write extracted markdown release notes")
     parser.add_argument("--sha256sums-out", type=Path, help="Optional path to write SHA256SUMS.txt")
     return parser.parse_args(argv)
 
@@ -185,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     tag = args.tag or f"v{args.version}"
     try:
-        manifest, checksums = build_manifest(
+        manifest, checksums, changelog_section = build_manifest(
             version=args.version,
             tag=tag,
             artifacts_dir=args.artifacts_dir,
@@ -194,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             min_updater_version=args.min_updater_version,
             pub_date=args.pub_date,
             notes_file=args.notes_file,
+            changelog=args.changelog,
         )
     except (ManifestError, OSError, ValueError, tomllib.TOMLDecodeError) as err:
         print(f"error: {err}", file=sys.stderr)
@@ -210,6 +261,13 @@ def main(argv: list[str] | None = None) -> int:
         args.sha256sums_out.parent.mkdir(parents=True, exist_ok=True)
         lines = [f"{digest}  {name}\n" for digest, name in checksums]
         args.sha256sums_out.write_text("".join(lines), encoding="utf-8", newline="\n")
+
+    if args.release_notes_out is not None:
+        if changelog_section is not None:
+            args.release_notes_out.parent.mkdir(parents=True, exist_ok=True)
+            args.release_notes_out.write_text(changelog_section + "\n", encoding="utf-8", newline="\n")
+        elif args.release_notes_out.exists():
+            args.release_notes_out.unlink()
 
     return 0
 

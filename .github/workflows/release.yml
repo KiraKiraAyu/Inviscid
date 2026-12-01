@@ -227,13 +227,21 @@ jobs:
           merge-multiple: true
 
       - name: Generate update manifest and SHA256SUMS
+        id: manifest
         run: |
           python3 scripts/generate-manifest.py \
             --version "${{ needs.validate.outputs.version }}" \
             --tag "${{ needs.validate.outputs.tag }}" \
             --artifacts-dir dist \
             --output dist/update.json \
+            --changelog CHANGELOG.md \
+            --release-notes-out dist/RELEASE_NOTES.md \
             --sha256sums-out dist/SHA256SUMS.txt
+          if [ -s dist/RELEASE_NOTES.md ]; then
+            echo "release_notes_path=dist/RELEASE_NOTES.md" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_notes_path=" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish versioned GitHub Release
         if: needs.validate.outputs.dry_run != 'true'
@@ -242,7 +250,8 @@ jobs:
           tag_name: ${{ needs.validate.outputs.tag }}
           name: Inviscid ${{ needs.validate.outputs.tag }}
           prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
-          generate_release_notes: true
+          body_path: ${{ steps.manifest.outputs.release_notes_path }}
+          generate_release_notes: ${{ steps.manifest.outputs.release_notes_path == '' }}
           files: |
             dist/inviscid-*
             dist/SHA256SUMS.txt

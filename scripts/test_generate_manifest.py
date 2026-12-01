@@ -229,6 +229,84 @@ class GenerateManifestTests(unittest.TestCase):
                 {"en": "Faster startup", "zh-Hans": "启动速度提升"},
             )
 
+    def test_extracts_notes_from_changelog_md(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cargo_toml = write_cargo_toml(root, "0.4.0-alpha.1")
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "inviscid-v0.4.0-alpha.1-linux-x86_64.tar.gz").write_bytes(b"bundle")
+
+            changelog = root / "CHANGELOG.md"
+            changelog.write_text(
+                "# Changelog\n\n"
+                "## [Unreleased]\n\n"
+                "- Upcoming\n\n"
+                "## [0.4.0-alpha.1] - 2026-12-01\n\n"
+                "### Added\n"
+                "- Auto-update changelog support\n\n"
+                "## [0.3.0] - 2026-11-01\n\n"
+                "- Older release\n",
+                encoding="utf-8",
+            )
+            out_json = root / "update.json"
+            out_notes = root / "RELEASE_NOTES.md"
+            exit_code = generate_manifest.main(
+                [
+                    "--version",
+                    "0.4.0-alpha.1",
+                    "--artifacts-dir",
+                    str(dist),
+                    "--output",
+                    str(out_json),
+                    "--cargo-toml",
+                    str(cargo_toml),
+                    "--changelog",
+                    str(changelog),
+                    "--release-notes-out",
+                    str(out_notes),
+                ]
+            )
+            self.assertEqual(exit_code, 0)
+            manifest = json.loads(out_json.read_text(encoding="utf-8"))
+            expected = "### Added\n- Auto-update changelog support"
+            self.assertEqual(manifest["notes"], {"en": expected})
+            self.assertEqual(out_notes.read_text(encoding="utf-8"), expected + "\n")
+
+    def test_missing_changelog_version_falls_back_to_empty_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cargo_toml = write_cargo_toml(root, "0.5.0")
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "inviscid-v0.5.0-linux-x86_64.tar.gz").write_bytes(b"bundle")
+
+            changelog = root / "CHANGELOG.md"
+            changelog.write_text("# Changelog\n\n## [0.4.0]\n- Old\n", encoding="utf-8")
+            out_json = root / "update.json"
+            out_notes = root / "RELEASE_NOTES.md"
+            out_notes.write_text("stale", encoding="utf-8")
+            exit_code = generate_manifest.main(
+                [
+                    "--version",
+                    "0.5.0",
+                    "--artifacts-dir",
+                    str(dist),
+                    "--output",
+                    str(out_json),
+                    "--cargo-toml",
+                    str(cargo_toml),
+                    "--changelog",
+                    str(changelog),
+                    "--release-notes-out",
+                    str(out_notes),
+                ]
+            )
+            self.assertEqual(exit_code, 0)
+            manifest = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["notes"], {})
+            self.assertFalse(out_notes.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
