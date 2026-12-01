@@ -5864,6 +5864,11 @@ fn invalid_mermaid_block_negative_caches_and_stops_repreparing(cx: &mut gpui::Te
 fn switching_theme_polarity_rerenders_mermaid_for_new_theme(cx: &mut gpui::TestAppContext) {
     let diagram = "flowchart LR\nThemeSwitchA --> ThemeSwitchB";
     let text = format!("```mermaid\n{diagram}\n```\nparagraph");
+    cx.update(|cx| {
+        let dark_config = crate::config::AppConfig::default().with_theme("Catppuccin Mocha");
+        cx.set_global(crate::theme::ThemeManager::from_config(&dark_config));
+        cx.set_global(dark_config);
+    });
     let (editor, cx) = cx.add_window_view(|_, cx| {
         super::Editor::new_with_buffer(crate::buffer::TextBuffer::from_str(&text, None), cx)
     });

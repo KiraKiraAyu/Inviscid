@@ -21,7 +21,6 @@
 - High-performance engine for fast loading and smooth editing on massive documents up to tens of millions of lines
 - Native LaTeX math and Mermaid diagram rendering
 - On-demand Tree-sitter grammar loading, extensible to syntax highlighting for over a hundred languages
-- Purpose-built optimizations for CJK (Chinese/Japanese/Korean) IME compatibility and mixed CJK/ASCII typography
 - Built-in light and dark themes with custom `.toml` theme support
 - Standalone PDF and HTML export
 - Optional collocated mode: treat a directory containing `index.md` and its linked assets as a single self-contained document

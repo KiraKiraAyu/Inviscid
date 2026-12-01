@@ -1,6 +1,6 @@
 [package]
 name = "inviscid"
-version = "0.1.0-alpha.4"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0"
@@ -52,10 +52,15 @@ memchr = "2.7"
 ignore = "0.4"
 notify = "8.2"
 ropey = "1.6"
-image = { version = "0.25.10", default-features = false, features = ["png", "bmp"] }
+image = { version = "0.25.10", default-features = false, features = [
+    "png",
+    "bmp",
+] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.8.2", default-features = false, features = [
+    "deflate-flate2",
+] }
 windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Foundation",
@@ -76,7 +81,9 @@ tar = { version = "0.4.46", default-features = false }
 gpui = { version = "0.2.2", features = ["test-support"] }
 flate2 = "1.1"
 tar = { version = "0.4.46", default-features = false }
-zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.8.2", default-features = false, features = [
+    "deflate-flate2",
+] }
 
 [patch.crates-io]
 # Run python patches/gpui/prepare.py first; see patches/gpui/README.md.

@@ -7,17 +7,13 @@ use serde::Deserialize;
 use super::{DEFAULT_THEME, Theme, ThemeDef};
 
 /// Built-in themes shipped in the embedded asset bundle, in listing order.
-/// The first entry supplies the baseline palette.
 const BUILTIN_THEMES: [&str; 5] = [
-    DEFAULT_THEME_FILE,
+    LIGHT_PRINT_THEME_FILE,
+    "catppuccin-mocha.toml",
     "catppuccin-latte.toml",
     "dracula.toml",
-    LIGHT_PRINT_THEME_FILE,
     "nord.toml",
 ];
-
-/// File name, inside `assets/themes/`, of the theme supplying the baseline palette.
-const DEFAULT_THEME_FILE: &str = "catppuccin-mocha.toml";
 
 /// File name, inside `assets/themes/`, of the built-in light print theme.
 const LIGHT_PRINT_THEME_FILE: &str = "github-light.toml";
@@ -74,19 +70,30 @@ fn load_builtin_theme(file_name: &str) -> Option<ThemeConfig> {
         .ok()
 }
 
+fn find_builtin_theme_by_name(name: &str) -> Option<ThemeConfig> {
+    BUILTIN_THEMES
+        .iter()
+        .copied()
+        .filter_map(load_builtin_theme)
+        .find(|config| config.name == name)
+}
+
 /// Loads and fully resolves the baseline palette from the embedded bundle.
 ///
 /// Panics on a missing, malformed or incomplete default theme: that asset ships
 /// with the binary, so it can only fail because of a programming error.
 pub(crate) fn load_default_theme() -> Theme {
-    let config = load_builtin_theme(DEFAULT_THEME_FILE).unwrap_or_else(|| {
-        panic!("[theme] Default theme asset 'themes/{DEFAULT_THEME_FILE}' is missing or malformed")
+    let default_name = crate::config::UserPreferences::DEFAULT_THEME;
+    let config = find_builtin_theme_by_name(default_name).unwrap_or_else(|| {
+        panic!(
+            "[theme] Default theme '{default_name}' was not found among built-in theme assets"
+        )
     });
 
     match config.into_standalone() {
         Ok(theme) => theme,
         Err(missing) => panic!(
-            "[theme] Default theme '{DEFAULT_THEME_FILE}' leaves colors unset: {}",
+            "[theme] Default theme '{default_name}' leaves colors unset: {}",
             missing.join(", ")
         ),
     }
@@ -279,12 +286,10 @@ mod tests {
 
     #[test]
     fn test_default_theme_asset_is_complete() {
-        let config = load_builtin_theme(DEFAULT_THEME_FILE).expect("asset must be embedded");
-        assert_eq!(
-            config.name,
-            crate::config::AppConfig::default().theme,
-            "config.rs default theme name must match the default theme asset"
-        );
+        let default_name = crate::config::UserPreferences::DEFAULT_THEME;
+        let config = find_builtin_theme_by_name(default_name)
+            .expect("config.rs DEFAULT_THEME must match a built-in theme asset");
+        assert_eq!(config.name, default_name);
         assert!(
             config.into_standalone().is_ok(),
             "the default theme must specify every color"
@@ -320,7 +325,7 @@ mod tests {
 
         // Fallback for non-existent theme
         let fallback = registry.get_or_default("NonExistentTheme");
-        assert_eq!(fallback.name, "Catppuccin Mocha");
+        assert_eq!(fallback.name, DEFAULT_THEME.name);
     }
 
     #[test]

@@ -375,8 +375,8 @@ pub struct UserPreferences {
 }
 
 impl UserPreferences {
-    /// Must match the `name` inside `assets/themes/catppuccin-mocha.toml`.
-    pub const DEFAULT_THEME: &'static str = "Catppuccin Mocha";
+    /// Name of a standalone built-in theme in `assets/themes/`.
+    pub const DEFAULT_THEME: &'static str = "GitHub Light";
     pub const DEFAULT_UI_FONT_SIZE: f32 = 13.0;
     pub const DEFAULT_EDITOR_FONT_SIZE: f32 = 15.0;
     pub const DEFAULT_LINE_HEIGHT: f32 = 1.6;

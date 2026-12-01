@@ -14,8 +14,8 @@ impl gpui::Global for ThemeManager {}
 /// Baseline palette: used until `ThemeManager` is registered, and the palette
 /// every other theme inherits its unset colors from.
 ///
-/// Parsed from the embedded `assets/themes/catppuccin-mocha.toml`, so the color
-/// values live in exactly one place.
+/// Resolved from the built-in theme matching [`crate::config::UserPreferences::DEFAULT_THEME`],
+/// so the default theme choice lives in one place (`config.rs`).
 pub static DEFAULT_THEME: std::sync::LazyLock<Theme> =
     std::sync::LazyLock::new(registry::load_default_theme);
 
@@ -284,7 +284,12 @@ bg_editor = "#ff0000"
                 |(name, color)| *name == "text_warning" && *color == DEFAULT_THEME.text_warning
             )
         );
-        assert!(DEFAULT_THEME.is_dark());
+        assert!(!DEFAULT_THEME.is_dark());
         assert!(!registry::load_light_print_theme().is_dark());
+        assert!(
+            registry::ThemeRegistry::new()
+                .get_or_default("Catppuccin Mocha")
+                .is_dark()
+        );
     }
 }
