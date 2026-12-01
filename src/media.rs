@@ -175,40 +175,11 @@ pub fn unique_destination_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 
 /// Returns a local timestamp stem (`image-YYYYMMDD-HHMMSS`) for clipboard image files.
 pub fn timestamp_image_stem() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        format!(
-            "image-{:04}{:02}{:02}-{:02}{:02}{:02}",
-            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
-        )
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        let days = secs.div_euclid(86_400);
-        let sod = secs.rem_euclid(86_400);
-        let hour = sod / 3_600;
-        let minute = (sod % 3_600) / 60;
-        let second = sod % 60;
-
-        // Howard Hinnant's civil-from-days algorithm
-        let z = days + 719_468;
-        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-        let doe = (z - era * 146_097) as u64;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = (yoe as i64) + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = doy - (153 * mp + 2) / 5 + 1;
-        let month = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = y + if month <= 2 { 1 } else { 0 };
-        format!("image-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
-    }
+    let dt = crate::platform::local_date_time_now();
+    format!(
+        "image-{:04}{:02}{:02}-{:02}{:02}{:02}",
+        dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+    )
 }
 
 fn encode_markdown_url_segment(segment: &str) -> String {

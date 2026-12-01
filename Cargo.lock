@@ -3147,6 +3147,7 @@ dependencies = [
  "ignore",
  "image",
  "latex-rust",
+ "libc",
  "memchr",
  "mermaid-rs-renderer",
  "notify",

@@ -15,6 +15,104 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[cfg(target_os = "windows")]
 use windows::core::{PCWSTR, w};
 
+/// Wall-clock local calendar date and time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalDateTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+impl LocalDateTime {
+    /// Converts a Unix epoch timestamp (UTC seconds) into a `LocalDateTime` fallback.
+    #[cfg(any(test, not(target_os = "windows")))]
+    pub fn from_utc_epoch_secs(epoch_secs: u64) -> Self {
+        let secs = epoch_secs as i64;
+        let days = secs.div_euclid(86_400);
+        let sod = secs.rem_euclid(86_400);
+        let hour = (sod / 3_600) as u8;
+        let minute = ((sod % 3_600) / 60) as u8;
+        let second = (sod % 60) as u8;
+
+        // Howard Hinnant's civil-from-days algorithm
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = (yoe as i64) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+        let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
+        let year = (y + if month <= 2 { 1 } else { 0 }).max(0) as u16;
+
+        Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        }
+    }
+}
+
+/// Returns the current local wall-clock date and time.
+pub fn local_date_time_now() -> LocalDateTime {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: `GetLocalTime` is a pure Win32 call that initializes the
+        // caller-owned `SYSTEMTIME` struct without side effects.
+        let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        LocalDateTime {
+            year: st.wYear,
+            month: st.wMonth as u8,
+            day: st.wDay as u8,
+            hour: (st.wHour % 24) as u8,
+            minute: (st.wMinute % 60) as u8,
+            second: (st.wSecond % 60) as u8,
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        // SAFETY: `libc::time` and `libc::localtime_r` operate strictly on
+        // caller-owned stack values (`time_t` and `tm`).
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        if now != -1 {
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            let ptr = unsafe { libc::localtime_r(&now, &mut tm) };
+            if !ptr.is_null() {
+                return LocalDateTime {
+                    year: (tm.tm_year + 1900).max(0) as u16,
+                    month: (tm.tm_mon + 1).clamp(1, 12) as u8,
+                    day: tm.tm_mday.clamp(1, 31) as u8,
+                    hour: tm.tm_hour.clamp(0, 23) as u8,
+                    minute: tm.tm_min.clamp(0, 59) as u8,
+                    second: tm.tm_sec.clamp(0, 59) as u8,
+                };
+            }
+        }
+        let epoch_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        LocalDateTime::from_utc_epoch_secs(epoch_secs)
+    }
+
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        let epoch_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        LocalDateTime::from_utc_epoch_secs(epoch_secs)
+    }
+}
+
 /// Opens the system file manager with the specified file or directory selected.
 /// If the target does not exist, attempts to open its parent directory without creating directories.
 pub fn reveal_in_file_manager(path: &Path) {
@@ -663,5 +761,30 @@ mod tests {
         assert_eq!(normalize_posix_locale("C"), None);
         assert_eq!(normalize_posix_locale("POSIX.UTF-8"), None);
         assert_eq!(normalize_posix_locale("   "), None);
+    }
+
+    #[test]
+    fn test_local_date_time_now_and_epoch_fallback() {
+        // 2024-02-29 23:59:59 UTC (leap day) = 1709251199
+        let leap = LocalDateTime::from_utc_epoch_secs(1_709_251_199);
+        assert_eq!(
+            leap,
+            LocalDateTime {
+                year: 2024,
+                month: 2,
+                day: 29,
+                hour: 23,
+                minute: 59,
+                second: 59,
+            }
+        );
+
+        let now = local_date_time_now();
+        assert!(now.year >= 2024);
+        assert!((1..=12).contains(&now.month));
+        assert!((1..=31).contains(&now.day));
+        assert!(now.hour < 24);
+        assert!(now.minute < 60);
+        assert!(now.second < 60);
     }
 }

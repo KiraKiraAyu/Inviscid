@@ -88,31 +88,21 @@ pub struct LocalHms {
 
 impl LocalHms {
     pub fn now() -> Self {
-        #[cfg(target_os = "windows")]
-        {
-            // SAFETY: `GetLocalTime` is a pure Win32 call that initializes the
-            // caller-owned `SYSTEMTIME` struct without side effects.
-            let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-            Self {
-                hour: (st.wHour % 24) as u8,
-                minute: (st.wMinute % 60) as u8,
-                second: (st.wSecond % 60) as u8,
-            }
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            Self::from_epoch_secs(current_unix_epoch_secs())
+        let dt = crate::platform::local_date_time_now();
+        Self {
+            hour: dt.hour,
+            minute: dt.minute,
+            second: dt.second,
         }
     }
 
-    #[cfg(any(test, not(target_os = "windows")))]
+    #[cfg(test)]
     pub(crate) fn from_epoch_secs(epoch_secs: u64) -> Self {
-        let secs_of_day = epoch_secs % 86_400;
+        let dt = crate::platform::LocalDateTime::from_utc_epoch_secs(epoch_secs);
         Self {
-            hour: (secs_of_day / 3_600) as u8,
-            minute: ((secs_of_day % 3_600) / 60) as u8,
-            second: (secs_of_day % 60) as u8,
+            hour: dt.hour,
+            minute: dt.minute,
+            second: dt.second,
         }
     }
 
