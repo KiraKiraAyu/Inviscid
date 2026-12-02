@@ -321,30 +321,219 @@ impl Editor {
         }
     }
 
-    /// Automatically adjusts the scroll viewport to keep the active cursor comfortably within view (Autoscroll)
+    /// Computes the scroll-relative vertical range `(caret_top, caret_bottom)` of the
+    /// active cursor's visual line.
+    ///
+    /// For ordinary single-line blocks this returns the logical line's `(line_top, line_bottom)`
+    /// directly. For tall soft-wrapped lines and multi-line table rows it resolves the exact
+    /// visual line containing the caret so autoscrolling follows the caret rather than yanking
+    /// the viewport back to the top of a tall block.
+    pub(crate) fn caret_scroll_y_range(&self) -> (Pixels, Pixels) {
+        let cursor = self.buffer.cursor_pos();
+        let (line_top, line_bottom) = self.line_scroll_y_range(cursor.line);
+        let line_h = line_bottom - line_top;
+        let base_line_h = px((self.font_size * self.line_height).round()).max(px(1.0));
+        if line_h <= base_line_h * 1.5 {
+            return (line_top, line_bottom);
+        }
+
+        let layout = self.layout_snapshot();
+        let Some(row) = layout.parsed_lines.row(cursor.line.index()) else {
+            return (line_top, line_bottom);
+        };
+        let parsed = &*row;
+        let is_source = self.render_mode == RenderMode::Source;
+        let disclosure_pos = self.disclosure_position();
+        let is_selection_disclosure = self.is_selection_disclosure();
+        let ime_preedit_cols = self.ime_preedit_on_line(cursor.line);
+        let hovered_link_range = self
+            .hovered_link
+            .as_ref()
+            .filter(|hl| hl.line == cursor.line)
+            .map(|hl| hl.col_range);
+
+        if !is_source
+            && let crate::markdown::BlockKind::Table {
+                is_header,
+                is_delimiter: false,
+                cells,
+                ..
+            } = &parsed.kind
+            && !cells.is_empty()
+        {
+            let cell_idx = crate::markdown::table::get_cell_index_for_col(cells, cursor.col);
+            let cell = &cells[cell_idx];
+            let (cell_font_size, cell_line_h) = crate::editor::shaping::table_cell_font_metrics_for(
+                *is_header,
+                self.font_size,
+                self.line_height,
+            );
+            let is_disclosure_cell = disclosure_pos.line == cursor.line
+                && crate::markdown::table::get_cell_index_for_col(cells, disclosure_pos.col)
+                    == cell_idx;
+            let row_w = crate::editor::shaping::effective_content_width(
+                layout.content_width,
+                parsed,
+                self.render_mode,
+                layout.indent_px(cursor.line),
+            )
+            .max(px(100.0));
+            let inner_cell_w = (row_w / (cells.len() as f32) - px(16.0)).max(px(10.0));
+            let table_margin = crate::editor::geometry::table_row_margin(self.font_size);
+            let is_last_row = if cursor.line.index() + 1 >= self.buffer.line_count() {
+                true
+            } else {
+                use crate::buffer::LineSource as _;
+                let next = self.buffer.source_line(cursor.line + 1);
+                !next.contains('|')
+                    || next.trim().is_empty()
+                    || next.trim_start().starts_with('#')
+                    || next.trim_start().starts_with("```")
+            };
+            let top_pad = parsed
+                .quote
+                .filter(|q| q.is_start)
+                .map_or(px(0.0), |_| crate::editor::shaping::QUOTE_EDGE_PADDING)
+                + if *is_header { table_margin } else { px(0.0) };
+            let bottom_pad = parsed
+                .quote
+                .filter(|q| q.is_end)
+                .map_or(px(0.0), |_| crate::editor::shaping::QUOTE_EDGE_PADDING)
+                + if !*is_header && is_last_row {
+                    table_margin
+                } else {
+                    px(0.0)
+                };
+            let row_inner_h = (line_h - top_pad - bottom_pad).max(cell_line_h);
+
+            let (caret_local_y, visual_lines) = self
+                .text_system
+                .as_ref()
+                .and_then(|ts| {
+                    let scx = crate::editor::shaping::LineShapingContext::new(
+                        &crate::theme::DEFAULT_THEME,
+                        None,
+                        false,
+                        is_disclosure_cell,
+                        disclosure_pos.col,
+                    )
+                    .with_selection_disclosure(is_selection_disclosure)
+                    .with_ime_preedit(ime_preedit_cols);
+                    crate::editor::shaping::caret_visual_y_in_spans_cached(
+                        cursor.line.index(),
+                        Some(cell_idx),
+                        self.buffer.revision(),
+                        &cell.spans,
+                        cursor.col,
+                        cell_font_size,
+                        cell_line_h,
+                        Some(inner_cell_w),
+                        None,
+                        scx,
+                        hovered_link_range,
+                        ts,
+                        Some(&self.shaped_rows),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    let cell_len = cell.col_range.1.saturating_sub(cell.col_range.0).max(1);
+                    let rel_col = cursor.col.saturating_sub(cell.col_range.0).min(cell_len);
+                    let est_lines = (f32::from(row_inner_h) / f32::from(cell_line_h))
+                        .floor()
+                        .max(1.0) as usize;
+                    let v_idx = ((rel_col as f32 / cell_len as f32)
+                        * (est_lines.saturating_sub(1) as f32))
+                        .round() as usize;
+                    (cell_line_h * (v_idx as f32), est_lines)
+                });
+
+            let total_text_h = cell_line_h * (visual_lines as f32);
+            let cell_origin_y =
+                line_top + top_pad + (row_inner_h - total_text_h).max(px(0.0)) / 2.0;
+            let caret_top = (cell_origin_y + caret_local_y)
+                .clamp(line_top, (line_bottom - cell_line_h).max(line_top));
+            return (caret_top, (caret_top + cell_line_h).min(line_bottom));
+        }
+
+        let spec = self.line_text_spec(parsed, &crate::theme::DEFAULT_THEME);
+        if spec.line_height <= px(0.0) || spec.fixed_height.is_some() {
+            return (line_top, line_bottom);
+        }
+        let vis_line_h = spec.line_height;
+        let is_active_caret = !is_source && disclosure_pos.line == cursor.line;
+        let (wrap_width, scx) = self.line_shaping_from_spec_on_line(
+            cursor.line,
+            &spec,
+            is_active_caret,
+            &crate::theme::DEFAULT_THEME,
+        );
+        let caret_local_y = self
+            .text_system
+            .as_ref()
+            .and_then(|ts| {
+                crate::editor::shaping::caret_visual_y_in_spans_cached(
+                    cursor.line.index(),
+                    None,
+                    self.buffer.revision(),
+                    &parsed.spans,
+                    cursor.col,
+                    spec.font_size,
+                    vis_line_h,
+                    wrap_width,
+                    spec.override_color,
+                    scx,
+                    hovered_link_range,
+                    ts,
+                    Some(&self.shaped_rows),
+                )
+                .map(|(y, _)| y)
+            })
+            .unwrap_or_else(|| {
+                let raw_len = parsed.raw_text.chars().count().max(1);
+                let rel_col = cursor.col.min(raw_len);
+                let avail_h = (line_h - spec.top_offset).max(vis_line_h);
+                let est_lines = (f32::from(avail_h) / f32::from(vis_line_h))
+                    .floor()
+                    .max(1.0) as usize;
+                let v_idx = ((rel_col as f32 / raw_len as f32)
+                    * (est_lines.saturating_sub(1) as f32))
+                    .round() as usize;
+                vis_line_h * (v_idx as f32)
+            });
+
+        let caret_top = (line_top + spec.top_offset + caret_local_y)
+            .clamp(line_top, (line_bottom - vis_line_h).max(line_top));
+        (caret_top, (caret_top + vis_line_h).min(line_bottom))
+    }
+
+    /// Automatically adjusts the scroll viewport to keep the active cursor comfortably within view (Autoscroll).
     pub fn scroll_to_cursor(&mut self) {
+        self.scroll_to_cursor_with_margin(px(56.0));
+    }
+
+    /// Scrolls the viewport minimally so the active caret's visual line is inside
+    /// `[scroll_top + margin, scroll_top + viewport_height - margin]`.
+    pub(crate) fn scroll_to_cursor_with_margin(&mut self, margin: Pixels) {
         self.prepare_viewport_layout();
-        let cursor_line = self.buffer.cursor_pos().line;
-        let (line_top, line_bottom) = self.line_scroll_y_range(cursor_line);
+        let (caret_top, caret_bottom) = self.caret_scroll_y_range();
 
         let viewport_height = self.viewport_height();
-
-        let margin = px(56.0); // Comfort margin in pixels (~2.5 lines)
+        let caret_height = (caret_bottom - caret_top).max(px(0.0));
+        let effective_margin = margin.min((viewport_height - caret_height).max(px(0.0)) / 2.0);
         let scroll_top = self.scroll.target_scroll_top;
 
         let mut new_scroll_top = scroll_top;
 
-        if line_top < scroll_top + margin {
-            // Cursor is above the top visible comfort line -> scroll UP
-            new_scroll_top = (line_top - margin).max(self.scroll.min_scroll_top);
-        } else if line_bottom > scroll_top + viewport_height - margin {
-            // If the element is taller than the viewport, ensure the top of the element is visible
-            let element_height = line_bottom - line_top;
-            if element_height > viewport_height - margin * 2.0 {
-                new_scroll_top = (line_top - margin).max(self.scroll.min_scroll_top);
+        if caret_top < scroll_top + effective_margin {
+            // Caret visual line is above the top visible comfort boundary -> scroll UP
+            new_scroll_top = (caret_top - effective_margin).max(self.scroll.min_scroll_top);
+        } else if caret_bottom > scroll_top + viewport_height - effective_margin {
+            // Caret visual line is below the bottom visible comfort boundary -> scroll DOWN
+            if caret_height > viewport_height {
+                new_scroll_top = caret_top.max(self.scroll.min_scroll_top);
             } else {
-                new_scroll_top =
-                    (line_bottom + margin - viewport_height).max(self.scroll.min_scroll_top);
+                new_scroll_top = (caret_bottom + effective_margin - viewport_height)
+                    .max(self.scroll.min_scroll_top);
             }
         }
 

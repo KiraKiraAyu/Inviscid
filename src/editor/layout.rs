@@ -1029,7 +1029,7 @@ impl Editor {
         let scroll_top = self.scroll.current_scroll_top + self.layout_scroll_adjustment.get();
         let anchor = cache
             .metrics
-            .line_at_relative_y(self.scroll.anchor_line, scroll_top);
+            .viewport_anchor_line(self.scroll.anchor_line, scroll_top);
         let old_top =
             anchor.and_then(|line| cache.metrics.top_relative(line, self.scroll.anchor_line));
         let mut from = range.start;
@@ -1137,6 +1137,8 @@ impl Editor {
         }
         self.apply_layout_scroll_adjustment();
         self.rebase_scroll();
+        let max_scroll = self.get_max_scroll_top();
+        self.scroll.clamp_to_bounds(max_scroll);
     }
 
     pub(super) fn apply_layout_scroll_adjustment(&mut self) {

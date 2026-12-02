@@ -1,13 +1,83 @@
 use gpui::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::markdown::{InlineSpan, ParsedLine};
 use crate::theme::Theme;
 
+use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached};
 use super::runs::{
     LineShapingContext, build_line_runs, raw_col_to_visible_byte_with_selection,
     visible_byte_to_raw_col_with_selection,
 };
 use super::wrap::table_cell_font_metrics_for;
+
+/// Computes the vertical offset (in pixels from the top of the shaped text) and
+/// total wrapped visual line count for `col` within `spans`, reusing
+/// [`ShapedRowCache`] whenever available.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn caret_visual_y_in_spans_cached(
+    line_idx: usize,
+    cell_idx: Option<usize>,
+    buffer_revision: u64,
+    spans: &[InlineSpan],
+    col: usize,
+    font_size: Pixels,
+    line_height: Pixels,
+    wrap_width: Option<Pixels>,
+    override_color: Option<Hsla>,
+    scx: LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    text_system: &Arc<WindowTextSystem>,
+    shaped_rows: Option<&Rc<RefCell<ShapedRowCache>>>,
+) -> Option<(Pixels, usize)> {
+    let key = ShapedLineKey::new(
+        buffer_revision,
+        line_idx,
+        cell_idx,
+        scx.theme,
+        font_size,
+        wrap_width,
+        override_color,
+        &scx,
+        hovered_link_range,
+    );
+    let cached = shape_line_or_cached(
+        &key,
+        spans,
+        scx,
+        hovered_link_range,
+        font_size,
+        wrap_width,
+        text_system,
+        &TextStyle::default(),
+        shaped_rows,
+    )?;
+    let visual_lines = cached.visual_lines.max(1);
+    let Some(wrapped) = cached.wrapped_line.as_deref() else {
+        return Some((px(0.0), visual_lines));
+    };
+    let target_byte = raw_col_to_visible_byte_with_selection(
+        col,
+        spans,
+        scx.is_active_caret,
+        scx.cursor_col,
+        scx.is_source,
+        scx.is_selection_disclosure,
+    );
+    let y = wrapped
+        .position_for_index(target_byte, line_height)
+        .map(|p| p.y)
+        .unwrap_or_else(|| {
+            if target_byte > 0 {
+                line_height * (visual_lines.saturating_sub(1) as f32)
+            } else {
+                px(0.0)
+            }
+        });
+    Some((y, visual_lines))
+}
 
 pub fn calculate_pos_from_col(
     col: usize,

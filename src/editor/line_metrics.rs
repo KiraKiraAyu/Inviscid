@@ -195,6 +195,20 @@ impl LineMetrics {
         }
     }
 
+    /// Returns the line intersecting `scroll_top` in coordinates relative to `origin`,
+    /// or `None` when `scroll_top` lies strictly past the end of the document so layout
+    /// compensation never falsely anchors to EOF during transient height changes.
+    pub(crate) fn viewport_anchor_line(
+        &self,
+        origin: Option<usize>,
+        scroll_top: Pixels,
+    ) -> Option<usize> {
+        let line = self.line_at_relative_y(origin, scroll_top)?;
+        let top = self.top_relative(line, origin)?;
+        let height = self.height(line)?;
+        (top + height >= scroll_top).then_some(line)
+    }
+
     pub(crate) fn visible_lines_relative(
         &self,
         origin: Option<usize>,

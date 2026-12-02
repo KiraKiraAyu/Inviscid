@@ -17,8 +17,9 @@ pub(crate) use cache::ShapedRowCache;
 
 pub(crate) use hit_test::{
     SpanLayoutContext, TableLayoutInfo, calculate_col_from_point, calculate_pos_from_col,
-    calculate_table_cell_col_from_point, col_from_wrapped_line, find_link_at_pixel_point,
-    find_link_in_table_row, find_link_in_wrapped_line, get_visual_line_info,
+    calculate_table_cell_col_from_point, caret_visual_y_in_spans_cached, col_from_wrapped_line,
+    find_link_at_pixel_point, find_link_in_table_row, find_link_in_wrapped_line,
+    get_visual_line_info,
 };
 
 pub(crate) use painter::{

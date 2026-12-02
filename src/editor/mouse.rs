@@ -860,7 +860,9 @@ impl Editor {
         if self.buffer.cursor_pos() != prev_head {
             cx.emit(EditorEvent::CursorMoved);
         }
-        self.scroll_to_cursor();
+        // On mouse click, only minimally reveal the caret if its visual line is
+        // clipped at the viewport edge; never yank visible text away from under the mouse.
+        self.scroll_to_cursor_with_margin(px(0.0));
         self.start_scroll_animation_if_needed(cx);
         cx.notify();
     }

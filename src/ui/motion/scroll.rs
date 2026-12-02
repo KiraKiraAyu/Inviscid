@@ -255,6 +255,25 @@ impl SmoothScrollPhysics {
         }
     }
 
+    /// Clamps scroll offsets into `[min_scroll_top, max_scroll]` after layout
+    /// changes so `current_scroll_top` and in-flight animation endpoints never
+    /// overshoot past valid document bounds.
+    pub fn clamp_to_bounds(&mut self, max_scroll: Pixels) {
+        let min = self.min_scroll_top;
+        let max = max_scroll.max(min);
+        self.max_scroll_top = Some(max);
+        self.current_scroll_top = self.current_scroll_top.clamp(min, max);
+        self.target_scroll_top = self.target_scroll_top.clamp(min, max);
+        self.anim_start_scroll_top = self.anim_start_scroll_top.clamp(min, max);
+        if (self.target_scroll_top - self.current_scroll_top).abs() < px(0.5) {
+            self.current_scroll_top = self.target_scroll_top;
+            self.anim_start_scroll_top = self.target_scroll_top;
+            self.anim_start_time = None;
+            self.anim_curve = CubicBezier::ease_in_out();
+            self.last_step_elapsed = Duration::ZERO;
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             min_scroll_top: px(0.0),

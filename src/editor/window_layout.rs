@@ -56,7 +56,7 @@ impl Editor {
                 current.lines_len.saturating_sub(delta.old_line_count) + delta.new_line_count
                     == self.buffer.line_count()
             });
-        let anchor = current.metrics.line_at_relative_y(
+        let anchor = current.metrics.viewport_anchor_line(
             self.scroll.anchor_line,
             self.scroll.current_scroll_top + self.layout_scroll_adjustment.get(),
         );
@@ -64,6 +64,7 @@ impl Editor {
             anchor.and_then(|line| current.metrics.top_relative(line, self.scroll.anchor_line));
         let mut mapped_anchor = anchor;
         let mut dirty = Vec::new();
+        let mut structural_dirty = None;
         let mut edit_patch = None;
         if incremental {
             let delta = delta.unwrap();
@@ -112,13 +113,11 @@ impl Editor {
             let end = end
                 .max(old_context.end.saturating_sub(delta.old_line_count) + delta.new_line_count)
                 .max(new_context.end);
-            dirty.push(
-                begin..if structural {
-                    self.buffer.line_count()
-                } else {
-                    (end + 2).min(self.buffer.line_count())
-                },
-            );
+            if structural {
+                structural_dirty = Some(begin..self.buffer.line_count());
+            } else {
+                dirty.push(begin..(end + 2).min(self.buffer.line_count()));
+            }
 
             let (local_new_range, is_code_interior, code_close) = if structural {
                 (begin..self.buffer.line_count(), false, None)
@@ -261,9 +260,16 @@ impl Editor {
         } else if incremental {
             let delta = delta.unwrap();
             let start = delta.start_line.index();
-            cache
-                .metrics
-                .splice_estimated(start..start + delta.old_line_count, delta.new_line_count);
+            let preserved = delta.old_line_count.min(delta.new_line_count);
+            if preserved > 0 {
+                cache.metrics.invalidate_measured(start..start + preserved);
+            }
+            if delta.old_line_count != delta.new_line_count {
+                cache.metrics.splice_estimated(
+                    start + preserved..start + delta.old_line_count,
+                    delta.new_line_count - preserved,
+                );
+            }
         }
         if !same_buffer || theme_changed {
             cache.parsed_lines = next_parsed_lines;
@@ -343,8 +349,11 @@ impl Editor {
                 .invalidate_range(range.clone());
             cache.metrics.invalidate_measured(range);
         }
-        for range in dirty {
+        if let Some(range) = structural_dirty {
             cache.metrics.mark_unmeasured(range);
+        }
+        for range in dirty {
+            cache.metrics.invalidate_measured(range);
         }
         cache.buffer_revision = self.buffer.revision();
         cache.buffer_version = self.buffer.version();

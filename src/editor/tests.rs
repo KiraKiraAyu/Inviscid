@@ -8038,3 +8038,289 @@ fn typing_and_ime_on_contextual_bare_quote_auto_insert_separator_space(
         });
     });
 }
+
+#[gpui::test]
+fn clicking_tall_table_and_wrapped_paragraph_keeps_scroll_stable_without_flash_or_jump(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::buffer::{Position, SourceLine, TextBuffer};
+    use gpui::{MouseButton, MouseDownEvent, point, px, size};
+
+    cx.update(|cx| {
+        let config = crate::config::AppConfig::default();
+        cx.set_global(crate::theme::ThemeManager::from_config(&config));
+        cx.set_global(config);
+    });
+
+    let long_cell = format!("b{}", "a".repeat(3800));
+    let doc = format!(
+        "# Title\n\nIntro paragraph\n\n| 列 1 | 列 2 |\n| --- | --- |\n| a \\|| {long_cell} |\n\n> quote 1\n>\n> quote 2\n"
+    );
+    let table_row = SourceLine::new(6);
+    let outside_line = SourceLine::new(10);
+
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let mut ed = super::Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
+        ed.render_mode = super::RenderMode::LivePreview;
+        ed.has_explicit_render_mode = true;
+        ed
+    });
+    cx.simulate_resize(size(px(800.0), px(600.0)));
+
+    // 1. Place cursor outside the tall table and scroll all the way to the bottom.
+    let (scroll_before, max_scroll_before, click_point) = cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            ed.buffer_mut().set_cursor(Position::new(outside_line, 0));
+            window.focus(&ed.focus_handle);
+        });
+        window.refresh();
+        window.draw(cx).clear();
+
+        let (scroll_before, max_scroll_before, click_point) = editor.update(cx, |ed, _| {
+            ed.prepare_viewport_layout();
+            let (row_top, row_bottom) = ed.line_scroll_y_range(table_row);
+            assert!(
+                row_bottom - row_top > ed.viewport_height() * 1.5,
+                "table row must be taller than viewport to exercise tall-row scroll bug: {:?}",
+                row_bottom - row_top
+            );
+            let max_scroll = ed.get_max_scroll_top();
+            ed.scroll.set_direct(max_scroll, max_scroll);
+            ed.prepare_viewport_layout();
+            let vp = ed.viewport_bounds_val();
+            // Click in the visible lower portion of column 2 (well inside viewport).
+            let click_pt = point(
+                vp.origin.x + vp.size.width * 0.72,
+                vp.origin.y + vp.size.height * 0.45,
+            );
+            (ed.scroll.current_scroll_top, max_scroll, click_pt)
+        });
+        window.refresh();
+        window.draw(cx).clear();
+        (scroll_before, max_scroll_before, click_point)
+    });
+
+    // 2. Click inside the tall table row while cursor was outside:
+    //    - Must NOT collapse height or overshoot `max_scroll` (no 1-frame blank flash)
+    //    - Must NOT yank viewport back to `line_top - 56px`
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            let event = MouseDownEvent {
+                button: MouseButton::Left,
+                position: click_point,
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            ed.handle_mouse_down(&event, window, cx);
+            assert_eq!(ed.buffer().cursor_pos().line, table_row);
+            assert!(
+                ed.scroll.current_scroll_top <= max_scroll_before + px(1.0),
+                "current_scroll_top overshot max_scroll (would flash blank frame): {:?} vs {:?}",
+                ed.scroll.current_scroll_top,
+                max_scroll_before
+            );
+            assert!(
+                (ed.scroll.current_scroll_top - scroll_before).abs() <= px(1.0),
+                "clicking visible lower half of tall table jumped current_scroll_top: {:?} -> {:?}",
+                scroll_before,
+                ed.scroll.current_scroll_top
+            );
+            assert!(
+                (ed.scroll.target_scroll_top - scroll_before).abs() <= px(1.0),
+                "clicking visible lower half of tall table scheduled jump to {:?} (from {:?})",
+                ed.scroll.target_scroll_top,
+                scroll_before
+            );
+            assert!(
+                !ed.scroll.is_animating(),
+                "clicking already-visible cell text must not start scroll animation"
+            );
+
+            // 3. Typing / keyboard scroll_to_cursor (56px margin) near the bottom of the tall row
+            //    must track the caret's visual line instead of jumping back to `line_top`.
+            let (row_top, _) = ed.line_scroll_y_range(table_row);
+            let (caret_top, caret_bottom) = ed.caret_scroll_y_range();
+            assert!(
+                caret_top > row_top + px(400.0),
+                "caret_scroll_y_range must reflect lower visual line ({:?}), not row top ({:?})",
+                caret_top,
+                row_top
+            );
+            assert!(caret_bottom - caret_top <= px(40.0));
+            ed.scroll_to_cursor();
+            assert!(
+                (ed.scroll.target_scroll_top - scroll_before).abs() <= px(1.0),
+                "scroll_to_cursor while caret is visible in lower cell must stay put, got {:?}",
+                ed.scroll.target_scroll_top
+            );
+        });
+    });
+
+    // 4. Tall soft-wrapped prose paragraph: scroll_to_cursor at EOF keeps bottom visible.
+    let long_para = "word ".repeat(900);
+    let (para_ed, para_cx) = cx.add_window_view(|_, cx| {
+        let mut ed =
+            super::Editor::new_with_buffer(TextBuffer::from_str(&long_para, None), cx);
+        ed.render_mode = super::RenderMode::LivePreview;
+        ed.has_explicit_render_mode = true;
+        ed
+    });
+    para_cx.simulate_resize(size(px(600.0), px(400.0)));
+    para_cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+        para_ed.update(cx, |ed, _| {
+            let end_col = ed.buffer().line_len(SourceLine::new(0));
+            ed.buffer_mut()
+                .set_cursor(Position::new(SourceLine::new(0), end_col));
+            ed.scroll_to_cursor();
+            let (caret_top, caret_bottom) = ed.caret_scroll_y_range();
+            let target = ed.scroll.target_scroll_top;
+            let vp_h = ed.viewport_height();
+            assert!(
+                caret_top >= target && caret_bottom <= target + vp_h + px(1.0),
+                "EOF caret ({:?}..{:?}) must stay inside target viewport ({:?}..{:?})",
+                caret_top,
+                caret_bottom,
+                target,
+                target + vp_h
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::buffer::{Position, SourceLine, TextBuffer};
+    use gpui::{EntityInputHandler as _, px, size};
+
+    cx.update(|cx| {
+        let config = crate::config::AppConfig::default();
+        cx.set_global(crate::theme::ThemeManager::from_config(&config));
+        cx.set_global(config);
+    });
+
+    let long_cell = format!("b{}", "a".repeat(3800));
+    let doc = format!(
+        "# Title\n\nIntro\n\n| 列 1 | 列 2 |\n| --- | --- |\n| a \\|| {long_cell} |\n\n> quote 1\n>\n> quote 2\n"
+    );
+    let table_row = SourceLine::new(6);
+
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let mut ed = super::Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
+        ed.render_mode = super::RenderMode::LivePreview;
+        ed.has_explicit_render_mode = true;
+        ed
+    });
+    cx.simulate_resize(size(px(800.0), px(600.0)));
+
+    // Position caret at the end of column 1 (`a \|`) and scroll so column 1 sits near
+    // the top of the viewport (comfortably visible, > 60px below top edge, with plenty
+    // of tall table row below and before max_scroll).
+    let scroll_before = cx.update(|window, cx| {
+        let col1_end = editor.update(cx, |ed, _| {
+            let layout = ed.layout_snapshot();
+            let row = layout.parsed_lines.row(table_row.index()).unwrap();
+            let crate::markdown::BlockKind::Table { cells, .. } = &row.kind else {
+                panic!("expected table row");
+            };
+            let end_col = cells[0].col_range.1;
+            ed.buffer_mut().set_cursor(Position::new(table_row, end_col));
+            window.focus(&ed.focus_handle);
+            end_col
+        });
+        assert!(col1_end > 0);
+        window.refresh();
+        window.draw(cx).clear();
+
+        let scroll_before = editor.update(cx, |ed, _| {
+            ed.prepare_viewport_layout();
+            let (caret_top, _) = ed.caret_scroll_y_range();
+            let max_scroll = ed.get_max_scroll_top();
+            let start_scroll = (caret_top - px(80.0)).clamp(px(0.0), max_scroll);
+            assert!(
+                max_scroll - start_scroll > px(50.0),
+                "start_scroll ({start_scroll:?}) must sit above max_scroll ({max_scroll:?}) to detect bottom-jump"
+            );
+            ed.scroll.set_direct(start_scroll, max_scroll);
+            ed.prepare_viewport_layout();
+            ed.scroll.current_scroll_top
+        });
+        window.refresh();
+        window.draw(cx).clear();
+        scroll_before
+    });
+
+    // 1. IME preedit inside column 1 -> paint -> scroll must NOT jump to bottom.
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.replace_and_mark_text_in_range(None, "ba", Some(2..2), window, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear();
+        editor.update(cx, |ed, _| {
+            assert!(
+                (ed.scroll.current_scroll_top - scroll_before).abs() <= px(1.0),
+                "IME preedit jumped scroll from {:?} to {:?}",
+                scroll_before,
+                ed.scroll.current_scroll_top
+            );
+            assert!(
+                (ed.scroll.target_scroll_top - scroll_before).abs() <= px(1.0),
+                "IME preedit jumped target scroll from {:?} to {:?}",
+                scroll_before,
+                ed.scroll.target_scroll_top
+            );
+        });
+    });
+
+    // 2. Commit 2 characters -> paint -> scroll must stay put.
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.replace_text_in_range(None, "哈哈", window, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear();
+        editor.update(cx, |ed, _| {
+            assert!(
+                (ed.scroll.current_scroll_top - scroll_before).abs() <= px(1.0),
+                "IME commit jumped scroll from {:?} to {:?}",
+                scroll_before,
+                ed.scroll.current_scroll_top
+            );
+        });
+    });
+
+    // 3. Delete both characters with Backspace -> paint -> scroll must stay put.
+    for step in 1..=2 {
+        cx.update(|window, cx| {
+            editor.update(cx, |ed, cx| {
+                ed.perform_edit(cx, |this| {
+                    let mut live = crate::markdown::LiveBuffer::new(&mut this.buffer);
+                    if !live.table_backspace() {
+                        live.backspace();
+                    }
+                });
+            });
+            window.refresh();
+            window.draw(cx).clear();
+            editor.update(cx, |ed, _| {
+                assert!(
+                    (ed.scroll.current_scroll_top - scroll_before).abs() <= px(1.0),
+                    "Backspace #{step} jumped scroll from {:?} to {:?}",
+                    scroll_before,
+                    ed.scroll.current_scroll_top
+                );
+                assert!(
+                    (ed.scroll.target_scroll_top - scroll_before).abs() <= px(1.0),
+                    "Backspace #{step} jumped target scroll from {:?} to {:?}",
+                    scroll_before,
+                    ed.scroll.target_scroll_top
+                );
+            });
+        });
+    }
+}
