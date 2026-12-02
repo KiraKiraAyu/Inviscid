@@ -399,7 +399,10 @@ fn render_body_html(
             }
             BlockKind::Paragraph => {
                 state.close_table();
-                let after_quote = strip_quote_prefix(&parsed.raw_text);
+                let quote_prefix_len = parsed.quote.map_or(0, |quote| {
+                    crate::markdown::quote_prefix_len_for_depth(&parsed.raw_text, quote.depth)
+                });
+                let after_quote = &parsed.raw_text[quote_prefix_len..];
                 if after_quote.trim().is_empty() {
                     state.close_paragraph();
                     if !state.list_stack.is_empty() {
@@ -1051,5 +1054,21 @@ mod tests {
         ));
         assert!(html.contains("<p><a href=\"https://x.com\">a</a><a href=\"https://x.com\">b</a></p>"));
         assert!(html.contains("alt=\"alt [1]\""));
+    }
+
+    #[test]
+    fn html_export_treats_contextual_bare_quote_as_paragraph_break() {
+        let md = "> first\n>\n> second";
+        let buffer = TextBuffer::from_str(md, None);
+        let options = ExportOptions {
+            title: "Quote",
+            doc_path: None,
+            theme: &DEFAULT_THEME,
+        };
+        let html = render_markdown_to_html(&buffer, &options);
+        assert!(
+            html.contains("<blockquote>\n<p>first</p>\n<p>second</p>\n</blockquote>"),
+            "unexpected html: {html}"
+        );
     }
 }

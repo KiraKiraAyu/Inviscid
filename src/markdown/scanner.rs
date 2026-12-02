@@ -1,4 +1,4 @@
-use super::indent::{leading_indent_len, quote_depth};
+use super::indent::leading_indent_len;
 use super::inline::{InlineSpan, parse_inline_spans_with_render, unescape_ascii_punctuation};
 use super::prefix::{
     BlockPrefix, fence_info, is_fence_line, is_thematic_break, parse_block_prefix,
@@ -602,6 +602,8 @@ mod window_tests {
             "$$",
             "x",
             "> text",
+            ">",
+            "> >",
             "> ```",
             "> $$",
             "| a | b |",
@@ -1163,7 +1165,7 @@ impl MarkdownScanner {
                 let source = source_lines.source_line(SourceLine::new(source_idx));
                 let prefix_chars = source[..prefix_bytes].chars().count();
                 parsed.quote = Some(QuoteContext {
-                    depth: quote_depth(&source),
+                    depth: source[..prefix_bytes].bytes().filter(|&b| b == b'>').count(),
                     content_indent: leading_indent_len(&lines[source_idx]),
                     is_start: source_idx == 0 || quote_prefixes[source_idx - 1].is_none(),
                     is_end: source_idx + 1 == source_lines.line_count()
@@ -1199,6 +1201,7 @@ fn step_separator_state(
     raw_line: &str,
     suppressed: bool,
     state: &mut crate::buffer::BlockState,
+    in_quote: &mut bool,
     active_open: &mut Option<usize>,
     previous_nonempty: &mut bool,
     previous_separator: &mut bool,
@@ -1211,8 +1214,18 @@ fn step_separator_state(
         projected.is_fence = false;
         projected.is_math_delim = false;
     }
+    let qp = if state.is_raw_code() || raw.is_fence {
+        0
+    } else if raw.bare_quote_prefix > 0 && *in_quote {
+        raw.bare_quote_prefix
+    } else {
+        raw.quote_prefix
+    };
+    *in_quote = qp > 0;
     let is_blank = if state.is_raw_code() {
         raw.is_blank
+    } else if raw.bare_quote_prefix > 0 && !raw.is_fence {
+        qp == raw.bare_quote_prefix
     } else {
         projected.is_blank
     };
@@ -1249,6 +1262,7 @@ pub fn compute_syntactic_separators(lines: &(impl LineSource + ?Sized)) -> Vec<b
     let mut suppressed = vec![false; lines.line_count()];
     loop {
         let mut state = crate::buffer::BlockState::Outside;
+        let mut in_quote = false;
         let mut active_open = None;
         let mut previous_nonempty = false;
         let mut prev_is_separator = false;
@@ -1260,6 +1274,7 @@ pub fn compute_syntactic_separators(lines: &(impl LineSource + ?Sized)) -> Vec<b
                 &raw_line,
                 suppressed[i],
                 &mut state,
+                &mut in_quote,
                 &mut active_open,
                 &mut previous_nonempty,
                 &mut prev_is_separator,
@@ -1285,10 +1300,30 @@ pub(crate) fn blank_run_before_ends_with_separator(
     let mut run_start = block_line.index();
     while run_start > 0 {
         let line = lines.source_line(SourceLine::new(run_start - 1));
-        if !super::indent::strip_quote_prefix(&line).trim().is_empty() {
-            break;
+        if super::indent::strip_quote_prefix(&line).trim().is_empty() {
+            run_start -= 1;
+            continue;
         }
-        run_start -= 1;
+        if super::indent::bare_quote_prefix_len(&line) > 0 {
+            let mut probe = run_start - 1;
+            let mut backed_by_quote = false;
+            while probe > 0 {
+                let prev = lines.source_line(SourceLine::new(probe - 1));
+                if super::indent::quote_prefix_len(&prev) > 0 {
+                    backed_by_quote = true;
+                    break;
+                }
+                if super::indent::bare_quote_prefix_len(&prev) == 0 {
+                    break;
+                }
+                probe -= 1;
+            }
+            if backed_by_quote {
+                run_start -= 1;
+                continue;
+            }
+        }
+        break;
     }
 
     let mut previous_nonempty = run_start > 0;

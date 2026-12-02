@@ -61,6 +61,55 @@ pub fn quote_prefix_len(line: &str) -> usize {
     quote_prefix_metrics(line).0
 }
 
+/// Byte length of a bare-quote-only line (one or more `>` markers with optional
+/// spaces/tabs, ending in a `>` with no trailing space or non-quote content),
+/// such as `>`, `  >`, `> >`, or `>>`.
+///
+/// Returns `0` for lines that already end with a spaced quote marker (`> `),
+/// contain non-quote content (`>text`), or are blank.
+pub fn bare_quote_prefix_len(line: &str) -> usize {
+    let base = quote_prefix_len(line);
+    let rest = &line[base..];
+    if rest.is_empty() {
+        return 0;
+    }
+    let mut saw_gt = false;
+    for b in rest.bytes() {
+        match b {
+            b'>' => saw_gt = true,
+            b' ' | b'\t' => {}
+            _ => return 0,
+        }
+    }
+    if saw_gt { line.len() } else { 0 }
+}
+
+/// Byte length of the leading blockquote prefix corresponding to `depth`
+/// quote markers on `line`, supporting both spaced (`> `) and contextual bare
+/// (`>`, `> >`, `>>`) quote lines.
+pub fn quote_prefix_len_for_depth(line: &str, depth: usize) -> usize {
+    if depth == 0 {
+        return 0;
+    }
+    let bytes = line.as_bytes();
+    let mut cursor = 0;
+    let mut seen = 0;
+    while cursor < bytes.len() && seen < depth {
+        while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t') {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'>' {
+            break;
+        }
+        cursor += 1;
+        seen += 1;
+        if cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t') {
+            cursor += 1;
+        }
+    }
+    if seen == depth { cursor } else { 0 }
+}
+
 /// Number of consecutive blockquote containers at the start of a line.
 #[inline]
 pub fn quote_depth(line: &str) -> usize {

@@ -7917,3 +7917,124 @@ fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::
         });
     });
 }
+
+#[gpui::test]
+fn typing_and_ime_on_contextual_bare_quote_auto_insert_separator_space(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::buffer::{Position, Selection, SourceLine, TextBuffer};
+    use gpui::EntityInputHandler as _;
+
+    cx.update(|cx| {
+        let config = crate::config::AppConfig::default();
+        cx.set_global(crate::theme::ThemeManager::from_config(&config));
+        cx.set_global(config);
+    });
+
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let mut ed =
+            super::Editor::new_with_buffer(TextBuffer::from_str("> first\n>\n> second", None), cx);
+        ed.render_mode = super::RenderMode::LivePreview;
+        ed.has_explicit_render_mode = true;
+        ed
+    });
+
+    // 1. Regular typing on contextual bare `>` auto-inserts a space -> `> hello`.
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.buffer_mut()
+                .set_cursor(Position::new(SourceLine::new(1), 1));
+            ed.replace_text_in_range(None, "hello", window, cx);
+            assert_eq!(
+                ed.buffer().line_text(SourceLine::new(1)).as_deref(),
+                Some("> hello")
+            );
+            assert_eq!(
+                ed.buffer().cursor_pos(),
+                Position::new(SourceLine::new(1), 7)
+            );
+        });
+    });
+
+    // 2. Typing space on contextual bare `>` inserts only a single space -> `> `.
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.buffer_mut().undo();
+            assert_eq!(
+                ed.buffer().line_text(SourceLine::new(1)).as_deref(),
+                Some(">")
+            );
+            ed.buffer_mut()
+                .set_cursor(Position::new(SourceLine::new(1), 1));
+            ed.replace_text_in_range(None, " ", window, cx);
+            assert_eq!(
+                ed.buffer().line_text(SourceLine::new(1)).as_deref(),
+                Some("> ")
+            );
+        });
+    });
+
+    // 3. IME preedit on contextual bare `>` auto-inserts space OUTSIDE marked_range,
+    //    so committing replaces only the preedit and keeps `> 你好`.
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.buffer_mut().undo();
+            ed.buffer_mut()
+                .set_cursor(Position::new(SourceLine::new(1), 1));
+            let line1_start_u16 = ed
+                .buffer()
+                .pos_to_utf16_offset(crate::buffer::SourcePosition::new(SourceLine::new(1), 0));
+            ed.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+            assert_eq!(
+                ed.buffer().line_text(SourceLine::new(1)).as_deref(),
+                Some("> ni")
+            );
+            assert_eq!(
+                ed.marked_text_range(window, cx),
+                Some((line1_start_u16 + 2)..(line1_start_u16 + 4))
+            );
+            ed.replace_text_in_range(None, "你好", window, cx);
+            assert_eq!(
+                ed.buffer().line_text(SourceLine::new(1)).as_deref(),
+                Some("> 你好")
+            );
+            assert_eq!(ed.marked_text_range(window, cx), None);
+        });
+    });
+
+    // 4. Standalone bare `>` does NOT auto-insert space, and Source mode stays literal.
+    let (solo_editor, solo_cx) = cx.add_window_view(|_, cx| {
+        let mut ed = super::Editor::new_with_buffer(TextBuffer::from_str(">", None), cx);
+        ed.render_mode = super::RenderMode::LivePreview;
+        ed.has_explicit_render_mode = true;
+        ed
+    });
+    solo_cx.update(|window, cx| {
+        solo_editor.update(cx, |ed, cx| {
+            ed.buffer_mut()
+                .set_cursor(Position::new(SourceLine::new(0), 1));
+            ed.replace_text_in_range(None, "a", window, cx);
+            assert_eq!(
+                ed.buffer().line_text(SourceLine::new(0)).as_deref(),
+                Some(">a")
+            );
+        });
+    });
+
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.render_mode = super::RenderMode::Source;
+            ed.buffer_mut().replace_line_range(
+                SourceLine::new(1),
+                1,
+                vec![">".into()],
+                Selection::cursor(Position::new(SourceLine::new(1), 1)),
+            );
+            ed.replace_text_in_range(None, "x", window, cx);
+            assert_eq!(
+                ed.buffer().line_text(SourceLine::new(1)).as_deref(),
+                Some(">x")
+            );
+        });
+    });
+}

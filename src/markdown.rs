@@ -13,7 +13,8 @@ pub(crate) mod types;
 mod tests;
 
 pub use editing::{
-    ImageInsertionTarget, LiveBuffer, insert_image_blocks, resolve_paste_image_target,
+    ImageInsertionTarget, LiveBuffer, insert_image_blocks, needs_quote_separator_space,
+    resolve_paste_image_target,
 };
 
 pub(crate) use indent::*;

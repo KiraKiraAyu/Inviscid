@@ -2014,3 +2014,125 @@ fn table_split_raw_cells_preserves_escaped_trailing_pipe() {
         .collect();
     assert_eq!(cell_visible, "b |");
 }
+
+#[test]
+fn contextual_bare_quote_continues_blockquote_without_triggering_standalone() {
+    // 1. Standalone bare `>` and blank-separated bare `>` must NOT become quotes.
+    let standalone: Vec<String> = [">", ">text", "", "> a", "", ">", "", "> b"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let parsed_standalone = MarkdownScanner::scan_source(&standalone);
+    assert!(parsed_standalone[0].quote.is_none());
+    assert!(parsed_standalone[1].quote.is_none());
+    assert!(parsed_standalone[3].quote.is_some());
+    assert!(parsed_standalone[5].quote.is_none());
+    assert!(parsed_standalone[7].quote.is_some());
+
+    // 2. Contextual bare `>` lines merge adjacent quote lines into a single continuous blockquote.
+    let doc = "> first\n>\n>\n> second";
+    let buffer = TextBuffer::from_str(doc, None);
+    let parsed = MarkdownScanner::scan_source(&buffer);
+    assert_eq!(parsed.len(), 4);
+    assert_eq!(
+        parsed[0].quote,
+        Some(QuoteContext {
+            depth: 1,
+            content_indent: 0,
+            is_start: true,
+            is_end: false,
+        })
+    );
+    for row in &parsed[1..3] {
+        assert_eq!(
+            row.quote,
+            Some(QuoteContext {
+                depth: 1,
+                content_indent: 0,
+                is_start: false,
+                is_end: false,
+            })
+        );
+        assert_eq!(row.syntax_prefix_len(), 1);
+        assert_eq!(row.visible_text(false, 0, false), "");
+        assert_eq!(row.visible_text(true, 1, false), "");
+    }
+    assert_eq!(
+        parsed[3].quote,
+        Some(QuoteContext {
+            depth: 1,
+            content_indent: 0,
+            is_start: false,
+            is_end: true,
+        })
+    );
+    // Windowed scans match full-document scan.
+    for row in 0..buffer.line_count() {
+        let (range, windowed) = MarkdownScanner::scan_window(&buffer, row..row + 1);
+        assert_eq!(windowed, parsed[range]);
+    }
+
+    // 3. Nested bare quote lines (`> >` and `>>`) inherit depth 2 in quote context,
+    //    while standalone `> >` keeps depth 1 with literal `>`.
+    let nested = "> > inner 1\n> >\n>>\n> > inner 2";
+    let nested_buf = TextBuffer::from_str(nested, None);
+    let parsed_nested = MarkdownScanner::scan_source(&nested_buf);
+    assert_eq!(parsed_nested[1].quote.map(|q| q.depth), Some(2));
+    assert_eq!(parsed_nested[1].syntax_prefix_len(), 3);
+    assert_eq!(parsed_nested[1].visible_text(false, 0, false), "");
+    assert_eq!(parsed_nested[2].quote.map(|q| q.depth), Some(2));
+    assert_eq!(parsed_nested[2].syntax_prefix_len(), 2);
+    assert_eq!(parsed_nested[2].visible_text(false, 0, false), "");
+
+    let standalone_nested = MarkdownScanner::scan_source(&["> >".to_string()]);
+    assert_eq!(standalone_nested[0].quote.map(|q| q.depth), Some(1));
+    assert_eq!(standalone_nested[0].syntax_prefix_len(), 2);
+    assert_eq!(standalone_nested[0].visible_text(false, 0, false), ">");
+
+    // 4. Quoted code fence containing bare `>` keeps it inside the quote as an empty code line.
+    let quoted_code = "> ```\n>\n> ```";
+    let quoted_code_buf = TextBuffer::from_str(quoted_code, None);
+    let parsed_code = MarkdownScanner::scan_source(&quoted_code_buf);
+    assert_eq!(parsed_code[1].kind, BlockKind::CodeBlockContent);
+    assert_eq!(parsed_code[1].quote.map(|q| q.depth), Some(1));
+    assert_eq!(parsed_code[1].visible_text(false, 0, false), "");
+}
+
+#[test]
+fn live_buffer_navigation_and_editing_on_contextual_bare_quote_line() {
+    let mut buffer = TextBuffer::from_str("> first\n>\n> second", None);
+    let block = block_at_buffer(&buffer, SourceLine::new(1)).expect("line 1 block");
+    assert_eq!(block.kind, ProjectedBlockKind::Quote);
+    assert_eq!(block.editable_min_col(&buffer, SourceLine::new(1)), 1);
+
+    // Moving right from end of line 0 lands after the hidden `>` (col 1).
+    buffer.set_cursor(Position::new(SourceLine::new(0), 7));
+    LiveBuffer::new(&mut buffer).move_right(false);
+    assert_eq!(buffer.cursor_pos(), Position::new(SourceLine::new(1), 1));
+    assert!(needs_quote_separator_space(&buffer, "a"));
+    assert!(!needs_quote_separator_space(&buffer, " "));
+
+    // Moving left from col 1 steps back to end of line 0 instead of before hidden `>`.
+    LiveBuffer::new(&mut buffer).move_left(false);
+    assert_eq!(buffer.cursor_pos(), Position::new(SourceLine::new(0), 7));
+
+    // Pressing Enter on contextual bare `>` exits the quote cleanly like `> `.
+    buffer.set_cursor(Position::new(SourceLine::new(1), 1));
+    LiveBuffer::new(&mut buffer).insert_newline();
+    assert_eq!(buffer.to_string_normalized(), "> first\n\n\n\n> second");
+    assert_eq!(buffer.cursor_pos(), Position::new(SourceLine::new(2), 0));
+
+    // Backspace on contextual bare `>` exits the quote cleanly like `> `.
+    let mut bs_buf = TextBuffer::from_str("> first\n>\n> second", None);
+    bs_buf.set_cursor(Position::new(SourceLine::new(1), 1));
+    LiveBuffer::new(&mut bs_buf).backspace();
+    assert_eq!(bs_buf.to_string_normalized(), "> first\n\n\n\n> second");
+    assert_eq!(bs_buf.cursor_pos(), Position::new(SourceLine::new(2), 0));
+
+    // Standalone bare `>` does NOT trigger quote separator space or empty-quote Enter exit.
+    let mut solo = TextBuffer::from_str(">", None);
+    solo.set_cursor(Position::new(SourceLine::new(0), 1));
+    assert!(!needs_quote_separator_space(&solo, "a"));
+    LiveBuffer::new(&mut solo).insert_newline();
+    assert_eq!(solo.to_string_normalized(), ">\n\n");
+}

@@ -87,11 +87,9 @@ pub struct ParsedLine {
 impl ParsedLine {
     #[inline]
     pub fn syntax_prefix_len(&self) -> usize {
-        let quote_prefix_len = if self.quote.is_some() {
-            crate::markdown::quote_prefix_len(&self.raw_text)
-        } else {
-            0
-        };
+        let quote_prefix_len = self.quote.map_or(0, |quote| {
+            crate::markdown::indent::quote_prefix_len_for_depth(&self.raw_text, quote.depth)
+        });
         let inner_prefix_len = if self.kind.has_syntax_prefix() {
             crate::markdown::get_block_prefix_len(&self.raw_text[quote_prefix_len..])
         } else {

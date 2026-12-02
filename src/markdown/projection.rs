@@ -1,4 +1,4 @@
-use super::indent::{quote_prefix_len, strip_quote_prefix};
+use super::indent::{bare_quote_prefix_len, quote_prefix_len, strip_quote_prefix};
 use super::prefix::{
     BlockPrefix, fence_info, is_thematic_break, parse_block_prefix, parse_fence_prefix,
 };
@@ -86,8 +86,39 @@ impl ProjectedBlock {
             return 0;
         }
         let raw = lines.source_line(line);
+        let quote_bytes = if bare_quote_prefix_len(&raw) > 0 {
+            lines
+                .source_snapshot()
+                .structure_index()
+                .quote_prefix(line)
+                .min(raw.len())
+        } else {
+            quote_prefix_len(&raw).min(raw.len())
+        };
+        self.editable_min_col_with_quote_bytes(&raw, line, quote_bytes)
+    }
+
+    pub(crate) fn editable_min_col_with_index(
+        &self,
+        lines: &(impl LineSource + ?Sized),
+        index: &StructureIndex,
+        line: SourceLine,
+    ) -> usize {
+        if !self.is_editable_line(line) {
+            return 0;
+        }
+        let raw = lines.source_line(line);
+        let quote_bytes = index.quote_prefix(line).min(raw.len());
+        self.editable_min_col_with_quote_bytes(&raw, line, quote_bytes)
+    }
+
+    fn editable_min_col_with_quote_bytes(
+        &self,
+        raw: &str,
+        line: SourceLine,
+        quote_bytes: usize,
+    ) -> usize {
         let raw_chars = raw.chars().count();
-        let quote_bytes = quote_prefix_len(&raw).min(raw.len());
         match self.kind {
             ProjectedBlockKind::CodeBlock { .. } => {
                 if line == self.source_range.start {
@@ -104,7 +135,7 @@ impl ProjectedBlock {
             }
             ProjectedBlockKind::MathBlock => raw[..quote_bytes].chars().count().min(raw_chars),
             ProjectedBlockKind::Table { .. } => {
-                let cells = parse_source_table_row_cells(&raw);
+                let cells = parse_source_table_row_cells(raw);
                 cells
                     .first()
                     .map_or(0, |cell| cell.col_range.0)
@@ -204,14 +235,20 @@ pub(crate) fn block_at(
         });
     }
 
-    Some(classify_single_line_block(line, &raw))
+    let quote_bytes = index.quote_prefix(line).min(raw.len());
+    Some(classify_single_line_block(line, &raw, quote_bytes))
 }
 
-fn classify_single_line_block(line: SourceLine, raw: &str) -> ProjectedBlock {
+fn classify_single_line_block(
+    line: SourceLine,
+    raw: &str,
+    quote_bytes: usize,
+) -> ProjectedBlock {
     let trimmed = raw.trim();
+    let inner = &raw[quote_bytes..];
     let kind = if is_thematic_break(trimmed) {
         ProjectedBlockKind::ThematicBreak
-    } else if let Some(prefix) = parse_block_prefix(strip_quote_prefix(raw)) {
+    } else if let Some(prefix) = parse_block_prefix(inner) {
         match prefix.kind {
             BlockPrefix::Heading { level } => ProjectedBlockKind::Heading { level },
             BlockPrefix::Task { .. } | BlockPrefix::Bullet { .. } | BlockPrefix::Ordered { .. } => {
@@ -220,7 +257,7 @@ fn classify_single_line_block(line: SourceLine, raw: &str) -> ProjectedBlock {
             BlockPrefix::Quote => ProjectedBlockKind::Quote,
             BlockPrefix::Fence { .. } => ProjectedBlockKind::Paragraph,
         }
-    } else if parse_block_prefix(raw).is_some_and(|p| matches!(p.kind, BlockPrefix::Quote)) {
+    } else if quote_bytes > 0 {
         ProjectedBlockKind::Quote
     } else {
         ProjectedBlockKind::Paragraph
@@ -353,7 +390,7 @@ pub(crate) fn normalize_live_cursor(
         };
         let target_block = block_at(lines, index, target_line).unwrap_or_else(|| block.clone());
         let col = if line == block.source_range.start {
-            target_block.editable_min_col(lines, target_line)
+            target_block.editable_min_col_with_index(lines, index, target_line)
         } else {
             lines.source_line(target_line).chars().count()
         };
@@ -374,7 +411,7 @@ pub(crate) fn normalize_live_cursor(
     };
 
     let target_block = block_at(lines, index, target_pos.line).unwrap_or(block);
-    let min_col = target_block.editable_min_col(lines, target_pos.line);
+    let min_col = target_block.editable_min_col_with_index(lines, index, target_pos.line);
     let max_col = lines.source_line(target_pos.line).chars().count();
     Position::new(target_pos.line, target_pos.col.max(min_col).min(max_col))
 }

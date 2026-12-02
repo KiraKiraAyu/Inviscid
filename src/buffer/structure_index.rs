@@ -35,12 +35,15 @@ impl StructureLine {
             let mut run = lines.next()?;
             while !run.is_boundary
                 && !run.projected.is_heading
+                && !(run.raw.quote_prefix > 0 && run.raw.bare_quote_prefix > 0)
                 && lines.peek().is_some_and(|next| {
                     !next.is_boundary
                         && !next.projected.is_heading
+                        && !(next.raw.quote_prefix > 0 && next.raw.bare_quote_prefix > 0)
                         && next.raw.is_blank == run.raw.is_blank
                         && next.projected.is_blank == run.projected.is_blank
                         && next.raw.quote_prefix == run.raw.quote_prefix
+                        && next.raw.bare_quote_prefix == run.raw.bare_quote_prefix
                 })
             {
                 run.count += lines.next().unwrap().count;
@@ -50,11 +53,70 @@ impl StructureLine {
     }
 }
 
+/// Finite-state transfer function `(BlockState, in_quote) -> out_quote`
+/// packed into 8 bits (`bit = state * 2 + usize::from(in_quote)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QuoteFlow(u8);
+
+impl QuoteFlow {
+    const IDENTITY: Self = Self(0b1010_1010);
+
+    #[inline]
+    const fn out(self, state: usize, in_quote: bool) -> bool {
+        (self.0 & (1 << (state * 2 + in_quote as usize))) != 0
+    }
+
+    #[inline]
+    fn line(raw: LineStructure) -> Self {
+        let mut bits = 0u8;
+        for state in 0..BlockState::COUNT {
+            let is_raw = BlockState::from_usize(state).is_raw_code();
+            for q in 0..2 {
+                let out_quote = if is_raw || raw.is_fence {
+                    false
+                } else if raw.quote_prefix > 0 {
+                    true
+                } else if raw.bare_quote_prefix > 0 {
+                    q != 0
+                } else {
+                    false
+                };
+                if out_quote {
+                    bits |= 1 << (state * 2 + q);
+                }
+            }
+        }
+        Self(bits)
+    }
+
+    #[inline]
+    fn compose(self, parser: &PrefixSummary, other: Self) -> Self {
+        let mut bits = 0u8;
+        for state in 0..BlockState::COUNT {
+            let mid_state = parser.0[state].exit as usize;
+            for q in 0..2 {
+                let mid_q = self.out(state, q != 0);
+                if other.out(mid_state, mid_q) {
+                    bits |= 1 << (state * 2 + q);
+                }
+            }
+        }
+        Self(bits)
+    }
+}
+
+impl Default for QuoteFlow {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct StructureSummary {
     lines: usize,
     parser: PrefixSummary,
-    last_non_blank: [usize; BlockState::COUNT],
+    quote_flow: QuoteFlow,
+    last_non_blank: [[usize; 2]; BlockState::COUNT],
     outline_markers: usize,
 }
 
@@ -68,17 +130,25 @@ impl Item for StructureLine {
         } else {
             PrefixSummary::neutral()
         };
-        let raw_non_blank = usize::from(!self.raw.is_blank) * self.count;
-        let projected_non_blank = usize::from(!self.projected.is_blank) * self.count;
-        let last_non_blank = [
-            projected_non_blank,
-            raw_non_blank,
-            projected_non_blank,
-            projected_non_blank,
-        ];
+        let quote_flow = QuoteFlow::line(self.raw);
+        let mut last_non_blank = [[0usize; 2]; BlockState::COUNT];
+        for (state, slots) in last_non_blank.iter_mut().enumerate() {
+            let is_raw = BlockState::from_usize(state).is_raw_code();
+            for (q, slot) in slots.iter_mut().enumerate() {
+                let is_blank = if is_raw {
+                    self.raw.is_blank
+                } else if self.raw.bare_quote_prefix > 0 && !self.raw.is_fence {
+                    q != 0
+                } else {
+                    self.projected.is_blank
+                };
+                *slot = usize::from(!is_blank) * self.count;
+            }
+        }
         StructureSummary {
             lines: self.count,
             parser,
+            quote_flow,
             last_non_blank,
             outline_markers: usize::from(is_outline_marker),
         }
@@ -91,13 +161,17 @@ impl ContextLessSummary for StructureSummary {
     }
 
     fn add_summary(&mut self, other: &Self) {
-        for (state, last) in self.last_non_blank.iter_mut().enumerate() {
-            let mid = self.parser.0[state].exit as usize;
-            let other_last = other.last_non_blank[mid];
-            if other_last > 0 {
-                *last = self.lines + other_last;
+        for state in 0..BlockState::COUNT {
+            let mid_state = self.parser.0[state].exit as usize;
+            for q in 0..2 {
+                let mid_q = usize::from(self.quote_flow.out(state, q != 0));
+                let other_last = other.last_non_blank[mid_state][mid_q];
+                if other_last > 0 {
+                    self.last_non_blank[state][q] = self.lines + other_last;
+                }
             }
         }
+        self.quote_flow = self.quote_flow.compose(&self.parser, other.quote_flow);
         self.lines += other.lines;
         self.parser.append(&other.parser);
         self.outline_markers += other.outline_markers;
@@ -116,7 +190,7 @@ struct NonBlank(usize);
 
 impl<'a> SeekTarget<'a, StructureSummary, StructureSummary> for NonBlank {
     fn cmp(&self, location: &StructureSummary, (): ()) -> Ordering {
-        Ord::cmp(&self.0, &location.last_non_blank[0])
+        Ord::cmp(&self.0, &location.last_non_blank[0][0])
     }
 }
 
@@ -454,12 +528,17 @@ impl StructureIndex {
         let mut cursor = self.active_tree().cursor::<StructureSummary>(());
         cursor.seek(&Lines(line.index()), Bias::Right);
         cursor.item().map_or(0, |item| {
-            if cursor.start().parser.0[BlockState::Outside as usize]
+            let before = cursor.start();
+            if before.parser.0[BlockState::Outside as usize]
                 .exit
                 .is_raw_code()
                 || item.raw.is_fence
             {
                 0
+            } else if item.raw.bare_quote_prefix > 0
+                && before.quote_flow.out(BlockState::Outside as usize, false)
+            {
+                item.raw.bare_quote_prefix
             } else {
                 item.raw.quote_prefix
             }
@@ -483,7 +562,7 @@ impl StructureIndex {
         }
         let mut cursor = self.active_tree().cursor::<StructureSummary>(());
         cursor.seek(&Lines(row), Bias::Right);
-        let start = cursor.end().last_non_blank[BlockState::Outside as usize];
+        let start = cursor.end().last_non_blank[BlockState::Outside as usize][0];
         if start > row {
             return None;
         }
@@ -557,6 +636,7 @@ pub(in crate::buffer) mod tests {
                 headings.clear();
                 let mut state = BlockState::Outside;
                 let mut active_open: Option<usize> = None;
+                let mut in_quote = false;
 
                 for (i, text) in lines.iter().enumerate() {
                     let mut raw = classify(text);
@@ -569,10 +649,13 @@ pub(in crate::buffer) mod tests {
                     }
                     let qp = if state.is_raw_code() || raw.is_fence {
                         0
+                    } else if raw.bare_quote_prefix > 0 && in_quote {
+                        raw.bare_quote_prefix
                     } else {
                         raw.quote_prefix
                     };
                     quote_prefixes[i] = qp;
+                    in_quote = qp > 0;
 
                     match state {
                         BlockState::Outside => {
@@ -772,6 +855,9 @@ pub(in crate::buffer) mod tests {
             " $$ ",
             "> $$",
             "> ",
+            ">",
+            "> >",
+            ">>",
             "> > $$",
             "``",
         ];

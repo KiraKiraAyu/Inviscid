@@ -1,7 +1,7 @@
-use super::indent::quote_prefix_len;
+use super::indent::{bare_quote_prefix_len, leading_indent_len, quote_prefix_len};
 use super::prefix::{
-    BlockPrefix, get_block_prefix_len, get_smart_continuation_prefix, is_thematic_break,
-    parse_block_prefix, parse_heading_prefix,
+    BlockPrefix, ParsedPrefix, get_block_prefix_len, get_smart_continuation_prefix,
+    is_thematic_break, parse_block_prefix, parse_heading_prefix,
 };
 use super::projection::{
     ProjectedBlock, ProjectedBlockKind, adjacent_buffer_live_editable_line, block_at_buffer,
@@ -40,6 +40,21 @@ impl<'a> LiveBuffer<'a> {
 
     fn block_at(&self, line: SourceLine) -> Option<ProjectedBlock> {
         block_at_buffer(self.buffer, line)
+    }
+
+    fn line_block_prefix_len(&self, line: SourceLine) -> usize {
+        let text = self.buffer.line_text(line).unwrap_or_default();
+        let prefix = get_block_prefix_len(&text);
+        if bare_quote_prefix_len(&text) > 0 {
+            let quote_bytes = self.buffer.line_index().structure().quote_prefix(line);
+            if quote_bytes > 0 {
+                return text[..quote_bytes.min(text.len())]
+                    .chars()
+                    .count()
+                    .max(prefix);
+            }
+        }
+        prefix
     }
 
     fn adjacent_editable(&self, from_line: SourceLine, forward: bool) -> Option<SourceLine> {
@@ -146,8 +161,7 @@ impl<'a> LiveBuffer<'a> {
                 pos
             }
         } else {
-            let line = self.buffer.line_text(pos.line).unwrap_or_default();
-            let prefix_len = get_block_prefix_len(&line);
+            let prefix_len = self.line_block_prefix_len(pos.line);
 
             if pos.col <= prefix_len {
                 if let Some(prev_line) = self.adjacent_editable(pos.line, false) {
@@ -187,24 +201,12 @@ impl<'a> LiveBuffer<'a> {
                     Position::new(start + 1, 0)
                 } else {
                     self.adjacent_editable(end, true)
-                        .map(|line| {
-                            Position::new(
-                                line,
-                                get_block_prefix_len(
-                                    &self.buffer.line_text(line).unwrap_or_default(),
-                                ),
-                            )
-                        })
+                        .map(|line| Position::new(line, self.line_block_prefix_len(line)))
                         .unwrap_or(Position::new(end, 0))
                 }
             } else {
                 self.adjacent_editable(end, true)
-                    .map(|line| {
-                        Position::new(
-                            line,
-                            get_block_prefix_len(&self.buffer.line_text(line).unwrap_or_default()),
-                        )
-                    })
+                    .map(|line| Position::new(line, self.line_block_prefix_len(line)))
                     .unwrap_or(Position::new(end, 0))
             };
             self.buffer.update_cursor(select, target);
@@ -247,10 +249,7 @@ impl<'a> LiveBuffer<'a> {
                     let col = next_cells.first().map(|c| c.col_range.0).unwrap_or(2);
                     Position::new(next_row, col)
                 } else if let Some(next_line) = self.adjacent_editable(meta.last_table_line, true) {
-                    Position::new(
-                        next_line,
-                        get_block_prefix_len(&self.buffer.line_text(next_line).unwrap_or_default()),
-                    )
+                    Position::new(next_line, self.line_block_prefix_len(next_line))
                 } else {
                     pos
                 }
@@ -258,8 +257,7 @@ impl<'a> LiveBuffer<'a> {
                 pos
             }
         } else {
-            let line = self.buffer.line_text(pos.line).unwrap_or_default();
-            let prefix_len = get_block_prefix_len(&line);
+            let prefix_len = self.line_block_prefix_len(pos.line);
 
             if pos.col < prefix_len {
                 // Step over hidden prefix directly to right of first visible character
@@ -267,8 +265,7 @@ impl<'a> LiveBuffer<'a> {
             } else if pos.col < line_len {
                 Position::new(pos.line, pos.col + 1)
             } else if let Some(next_line) = self.adjacent_editable(pos.line, true) {
-                let next_prefix =
-                    get_block_prefix_len(&self.buffer.line_text(next_line).unwrap_or_default());
+                let next_prefix = self.line_block_prefix_len(next_line);
                 Position::new(next_line, next_prefix.min(self.buffer.line_len(next_line)))
             } else if !select
                 && self.allow_trailing_fence_newline
@@ -299,7 +296,7 @@ impl<'a> LiveBuffer<'a> {
         let target_line = self.adjacent_editable(pos.line, is_down);
         let new_pos = if let Some(target) = target_line {
             let target_text = self.buffer.line_text(target).unwrap_or_default();
-            let prefix = get_block_prefix_len(&target_text);
+            let prefix = self.line_block_prefix_len(target);
             let col = if target_text.trim_start().starts_with("```") {
                 self.buffer.line_len(target)
             } else {
@@ -334,8 +331,7 @@ impl<'a> LiveBuffer<'a> {
     pub fn move_to_line_start(&mut self, select: bool) {
         self.buffer.set_column_goal(None);
         let pos = self.buffer.selection().head;
-        let line = self.buffer.line_text(pos.line).unwrap_or_default();
-        let new_col = get_block_prefix_len(&line);
+        let new_col = self.line_block_prefix_len(pos.line);
         self.buffer
             .update_cursor(select, Position::new(pos.line, new_col));
     }
@@ -531,7 +527,20 @@ impl<'a> LiveBuffer<'a> {
             return;
         }
 
-        if let Some(prefix) = parse_block_prefix(&line)
+        let block_prefix = parse_block_prefix(&line).or_else(|| {
+            if bare_quote_prefix_len(&line) > 0 {
+                let quote_bytes = self.buffer.line_index().structure().quote_prefix(pos.line);
+                if quote_bytes > 0 {
+                    return Some(ParsedPrefix {
+                        kind: BlockPrefix::Quote,
+                        total_len: line[..quote_bytes.min(line.len())].chars().count(),
+                        leading_spaces: leading_indent_len(&line),
+                    });
+                }
+            }
+            None
+        });
+        if let Some(prefix) = block_prefix
             && !matches!(prefix.kind, BlockPrefix::Fence { .. })
             && pos.col <= prefix.total_len
         {
@@ -931,6 +940,7 @@ struct FenceHint {
     fence_has_close: bool,
     in_math_body: bool,
     math_range: Option<(SourceLine, Option<SourceLine>)>,
+    is_contextual_bare_quote: bool,
 }
 
 impl FenceHint {
@@ -939,11 +949,15 @@ impl FenceHint {
         let structure = index.structure();
         let fence = structure.fence_range(line);
         let math_range = structure.math_range(line);
+        let is_contextual_bare_quote = buffer.line_text(line).is_some_and(|text| {
+            bare_quote_prefix_len(&text) > 0 && structure.quote_prefix(line) == text.len()
+        });
         Self {
             in_fence_body: fence.is_some_and(|(open, _)| line > open),
             fence_has_close: fence.is_some_and(|(_, close)| close.is_some()),
             in_math_body: math_range.is_some_and(|(open, _)| line > open),
             math_range,
+            is_contextual_bare_quote,
         }
     }
 
@@ -951,14 +965,16 @@ impl FenceHint {
         let target = line.index();
         let mut suppressed = Vec::new();
 
-        let (target_fence, math_range) = loop {
+        let (target_fence, math_range, is_contextual_bare_quote) = loop {
             let mut in_raw_code = false;
             let mut in_quoted_code = false;
             let mut in_math = false;
+            let mut in_quote = false;
             let mut active_fence: Option<usize> = None;
             let mut active_math: Option<usize> = None;
             let mut target_fence: Option<(usize, bool)> = None;
             let mut math_range: Option<(SourceLine, Option<SourceLine>)> = None;
+            let mut target_bare_quote = false;
 
             for idx in 0..lines.line_count() {
                 let text = lines.source_line(SourceLine::new(idx));
@@ -970,6 +986,18 @@ impl FenceHint {
                     projected.is_fence = false;
                     projected.is_math_delim = false;
                 }
+                let qp = if in_raw_code || raw.is_fence {
+                    0
+                } else if raw.bare_quote_prefix > 0 && in_quote {
+                    raw.bare_quote_prefix
+                } else {
+                    raw.quote_prefix
+                };
+                if idx == target {
+                    target_bare_quote =
+                        !in_raw_code && !raw.is_fence && raw.bare_quote_prefix > 0 && in_quote;
+                }
+                in_quote = qp > 0;
 
                 if in_raw_code {
                     if raw.is_fence {
@@ -1017,7 +1045,7 @@ impl FenceHint {
             if let Some(unclosed) = active_fence.or(active_math) {
                 suppressed.push(unclosed);
             } else {
-                break (target_fence, math_range);
+                break (target_fence, math_range, target_bare_quote);
             }
         };
 
@@ -1030,6 +1058,7 @@ impl FenceHint {
             fence_has_close,
             in_math_body,
             math_range,
+            is_contextual_bare_quote,
         }
     }
 }
@@ -1204,13 +1233,14 @@ fn newline_edit(
         };
     }
 
-    if let Some(prefix) = parse_block_prefix(&current_line)
-        && !matches!(
-            prefix.kind,
-            BlockPrefix::Heading { .. } | BlockPrefix::Fence { .. }
-        )
-        && current_chars_len <= prefix.total_len
-    {
+    let empty_block_prefix = fence_hint.is_contextual_bare_quote
+        || parse_block_prefix(&current_line).is_some_and(|prefix| {
+            !matches!(
+                prefix.kind,
+                BlockPrefix::Heading { .. } | BlockPrefix::Fence { .. }
+            ) && current_chars_len <= prefix.total_len
+        });
+    if empty_block_prefix {
         let next_is_blank =
             line.index() + 1 < line_count && lines.source_line(line + 1).trim().is_empty();
         let mut inserted = vec![String::new(), String::new()];
@@ -1323,6 +1353,28 @@ fn appended_block(lines: &(impl LineSource + ?Sized), line: SourceLine) -> Newli
         inserted: vec![String::new(); inserted_count],
         cursor: Position::new(line + 2, 0),
     }
+}
+
+/// Returns true when typing non-whitespace `text` at a collapsed caret at the
+/// end of a contextual bare quote line (`>`, `  >`, `> >`, `>>`) in Live Preview
+/// needs an automatic separating space so the line becomes `> <text>` rather than
+/// breaking out of the blockquote as `>text`.
+pub fn needs_quote_separator_space(buffer: &TextBuffer, text: &str) -> bool {
+    let Some(first) = text.chars().next() else {
+        return false;
+    };
+    if matches!(first, ' ' | '\t' | '\n' | '\r') || !buffer.selection().is_empty() {
+        return false;
+    }
+    let pos = buffer.cursor_pos();
+    let Some(line) = buffer.line_text(pos.line) else {
+        return false;
+    };
+    if bare_quote_prefix_len(&line) == 0 {
+        return false;
+    }
+    let quote_bytes = buffer.line_index().structure().quote_prefix(pos.line);
+    quote_bytes == line.len() && pos.col == line.chars().count()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
