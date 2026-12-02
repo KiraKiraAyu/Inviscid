@@ -7693,3 +7693,63 @@ fn nested_link_hover_underlines_entire_link_but_keeps_escape_marker_unstyled() {
     }
     assert!(saw_slash);
 }
+
+#[gpui::test]
+fn editor_restarts_cursor_blink_when_regaining_focus(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut config = crate::config::AppConfig::default();
+        config.cursor_blink = true;
+        config.cursor_breathing = false;
+        cx.set_global(crate::theme::ThemeManager::from_config(&config));
+        cx.set_global(config);
+    });
+
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        super::Editor::new_with_buffer(crate::buffer::TextBuffer::from_str("hello\n", None), cx)
+    });
+    cx.run_until_parked();
+
+    // Unfocused initial render pauses blink and hides the caret.
+    editor.read_with(cx, |ed, _| {
+        assert_eq!(ed.cursor_opacity(), 0.0);
+        assert!(!ed.has_blink_task());
+    });
+
+    // Regaining focus without clicking or typing restarts cursor visibility and blink.
+    cx.update(|window, cx| {
+        let handle = editor.read(cx).focus_handle.clone();
+        window.focus(&handle);
+    });
+    cx.run_until_parked();
+
+    editor.read_with(cx, |ed, _| {
+        assert_eq!(ed.cursor_opacity(), 1.0);
+        assert!(ed.has_blink_task());
+    });
+
+    // Losing focus stops blink again.
+    cx.update(|window, _| {
+        window.blur();
+    });
+    cx.run_until_parked();
+
+    editor.read_with(cx, |ed, _| {
+        assert_eq!(ed.cursor_opacity(), 0.0);
+        assert!(!ed.has_blink_task());
+    });
+
+    // With cursor_blink disabled, regaining focus still restores solid caret opacity.
+    cx.update(|window, cx| {
+        let mut config = cx.global::<crate::config::AppConfig>().clone();
+        config.cursor_blink = false;
+        cx.set_global(config);
+        let handle = editor.read(cx).focus_handle.clone();
+        window.focus(&handle);
+    });
+    cx.run_until_parked();
+
+    editor.read_with(cx, |ed, _| {
+        assert_eq!(ed.cursor_opacity(), 1.0);
+        assert!(!ed.has_blink_task());
+    });
+}

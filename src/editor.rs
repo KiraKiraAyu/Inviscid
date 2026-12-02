@@ -205,6 +205,7 @@ pub struct Editor {
     pub(crate) cursor_opacity: f32,
     pub(crate) blink_epoch: usize,
     pub(crate) blink_task: Option<Task<()>>,
+    _focus_subscriptions: Vec<Subscription>,
 
     pub(crate) scroll: ScrollState,
     pub(crate) scroll_task: Option<Task<()>>,
@@ -638,6 +639,7 @@ impl Editor {
             cursor_opacity: 1.0,
             blink_epoch: 0,
             blink_task: None,
+            _focus_subscriptions: Vec::new(),
             scroll: ScrollState::new(),
             scroll_task: None,
             scroll_frame_scheduled: false,
@@ -1637,6 +1639,26 @@ impl Render for Editor {
             }
         }
 
+        if self._focus_subscriptions.is_empty() {
+            let focus_sub = cx.on_focus(&self.focus_handle, window, |this, _, cx| {
+                this.on_focus(cx);
+            });
+            let blur_sub = cx.on_blur(&self.focus_handle, window, |this, _, cx| {
+                this.on_blur(cx);
+            });
+            self._focus_subscriptions.push(focus_sub);
+            self._focus_subscriptions.push(blur_sub);
+        }
+
+        let is_focused = self.focus_handle.is_focused(window);
+        if !is_focused && self.blink_task.is_some() {
+            self.cursor_opacity = 0.0;
+            self.blink_epoch = self.blink_epoch.wrapping_add(1);
+            self.blink_task = None;
+        } else if is_focused && self.cursor_opacity == 0.0 && self.blink_task.is_none() {
+            self.reset_cursor_blink(cx);
+        }
+
         let theme = cx.theme();
 
         if self.is_loading && self.buffer.is_empty() {
@@ -1655,13 +1677,6 @@ impl Render for Editor {
             return self
                 .render_unsupported_file_prompt(theme)
                 .into_any_element();
-        }
-
-        let is_focused = self.focus_handle.is_focused(window);
-        if !is_focused && self.blink_task.is_some() {
-            self.cursor_opacity = 0.0;
-            self.blink_epoch = self.blink_epoch.wrapping_add(1);
-            self.blink_task = None;
         }
 
         let cursor_style = if self.hovered_link.is_some() {

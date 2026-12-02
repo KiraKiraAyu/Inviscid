@@ -118,6 +118,7 @@ impl Element for EditorElement {
             }
             if !is_focused && editor.blink_task.is_some() {
                 editor.cursor_opacity = 0.0;
+                editor.blink_epoch = editor.blink_epoch.wrapping_add(1);
                 editor.blink_task = None;
             }
             if editor.scroll.is_animating() {
