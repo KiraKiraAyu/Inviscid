@@ -25,7 +25,7 @@ pub(crate) fn parse_heading_line(raw_line: &str, quote_prefix: usize) -> Option<
 
     if !content
         .bytes()
-        .any(|b| matches!(b, b'`' | b'$' | b'!' | b'[' | b'<' | b'*' | b'_' | b'~'))
+        .any(|b| matches!(b, b'\\' | b'`' | b'$' | b'!' | b'[' | b'<' | b'*' | b'_' | b'~'))
     {
         return Some((level, clean_heading_title(content)));
     }
@@ -198,6 +198,10 @@ mod tests {
         assert_eq!(
             super::parse_heading_line("# <https://example.com>", 0),
             Some((1, "https://example.com".to_string()))
+        );
+        assert_eq!(
+            super::parse_heading_line(r"# Section 1\.2 \[draft\] \& notes", 0),
+            Some((1, "Section 1.2 [draft] & notes".to_string()))
         );
         assert_eq!(
             super::parse_heading_line("# ", 0),

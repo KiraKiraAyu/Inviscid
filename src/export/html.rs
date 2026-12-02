@@ -6,8 +6,9 @@ use std::path::Path;
 
 use crate::buffer::LineSource;
 use crate::markdown::{
-    BlockKind, BlockPrefix, InlineSpan, MarkdownScanner, ParsedLine, SyntaxToken, TableAlignment,
-    collect_indexed_headings, parse_block_prefix, strip_quote_prefix,
+    BlockKind, BlockPrefix, InlineSpan, MarkdownScanner, MarkerKind, ParsedLine, SyntaxToken,
+    TableAlignment, collect_indexed_headings, parse_block_prefix, strip_quote_prefix,
+    unescape_ascii_punctuation,
 };
 use crate::math::MathSvg;
 
@@ -496,11 +497,7 @@ fn line_has_hard_break(parsed: &ParsedLine) -> bool {
         .take_while(|&b| b == b'\\')
         .count();
     if trailing_backslashes % 2 == 1 {
-        let last_non_marker = parsed
-            .spans
-            .iter()
-            .rev()
-            .find(|s| !s.is_marker && !s.is_always_hidden_in_live);
+        let last_non_marker = parsed.spans.iter().rev().find(|s| !s.is_marker());
         return last_non_marker.is_some_and(|s| !s.is_code && s.math.is_none());
     }
     false
@@ -602,7 +599,7 @@ fn push_list_item(
 fn standalone_display_math(parsed: &ParsedLine) -> Option<(&MathSvg, &str)> {
     let mut found = None;
     for span in &parsed.spans {
-        if span.is_marker || span.is_always_hidden_in_live {
+        if span.is_marker() {
             continue;
         }
         if let Some(math) = &span.math
@@ -639,7 +636,7 @@ fn extract_fence_language(raw_line: &str) -> &str {
 fn visible_plain_line_text(parsed: &ParsedLine) -> String {
     let mut out = String::new();
     for span in &parsed.spans {
-        if span.is_marker || span.is_always_hidden_in_live {
+        if span.is_marker() {
             continue;
         }
         out.push_str(&span.text);
@@ -671,7 +668,7 @@ fn write_code_block_html(out: &mut String, lang: &str, lines: &[&ParsedLine]) {
                 out.push('\n');
             }
             for span in &parsed.spans {
-                if span.is_marker || span.is_always_hidden_in_live {
+                if span.is_marker() {
                     continue;
                 }
                 if let Some(tok) = span.syntax_token {
@@ -762,18 +759,19 @@ fn render_inline_spans_html(
             let mut alt = String::new();
             let mut scan = idx;
             while scan < spans.len() && spans[scan].is_image && spans[scan].group_range == group {
-                if !spans[scan].is_marker {
+                if !spans[scan].is_marker() {
                     alt.push_str(&spans[scan].text);
                 }
                 scan += 1;
             }
+            let alt = unescape_ascii_punctuation(&alt);
             write_img_tag(&mut out, "inline-image", raw_url, &alt, doc_path, embedder);
             idx = scan;
             continue;
         }
 
-        if span.is_marker || span.is_always_hidden_in_live {
-            if span.is_marker && span.is_link {
+        if let Some(marker) = span.marker {
+            if marker == MarkerKind::Link {
                 close_active_link(&mut out, &mut active_link);
             }
             idx += 1;
@@ -1026,5 +1024,32 @@ mod tests {
         let html = render_markdown_to_html(&buffer, &options);
         assert!(!html.contains("javascript:"));
         assert!(html.contains("alt=\"alt\""));
+    }
+
+    #[test]
+    fn html_export_unescapes_punctuation_and_keeps_nested_links_single_anchor() {
+        let md = [
+            r"引用\[16,46] 与 \*星号\* 与 \\",
+            "",
+            r"[foo **bar** \[1\]](https://example.com/a\)b)",
+            "",
+            "[a](https://x.com)[b](https://x.com)",
+            "",
+            r"Text ![alt \[1\]](img\(1\).png) end",
+        ]
+        .join("\n");
+        let buffer = TextBuffer::from_str(&md, None);
+        let options = ExportOptions {
+            title: "Escapes",
+            doc_path: None,
+            theme: &DEFAULT_THEME,
+        };
+        let html = render_markdown_to_html(&buffer, &options);
+        assert!(html.contains(r"<p>引用[16,46] 与 *星号* 与 \</p>"));
+        assert!(html.contains(
+            "<p><a href=\"https://example.com/a)b\">foo <strong>bar</strong> [1]</a></p>"
+        ));
+        assert!(html.contains("<p><a href=\"https://x.com\">a</a><a href=\"https://x.com\">b</a></p>"));
+        assert!(html.contains("alt=\"alt [1]\""));
     }
 }

@@ -14,6 +14,18 @@ pub enum SyntaxToken {
     Attribute,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarkerKind {
+    /// Inline syntax delimiters (`*`, `**`, `~~`, `` ` ``, `![`, `](img)`, etc.).
+    Syntax,
+    /// Delimiters belonging to a link itself (`[`, `](url)`, `<`, `>`).
+    Link,
+    /// CommonMark backslash escape prefix (`\`) before ASCII punctuation.
+    Escape,
+    /// Block-level prefixes (`# `, `> `, `- `, `---`, etc.) hidden in live mode.
+    HiddenBlock,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct InlineSpan {
     pub text: String,
@@ -23,10 +35,10 @@ pub struct InlineSpan {
     pub is_strikethrough: bool,
     pub is_link: bool,
     pub link_url: Option<String>,
+    pub link_range: Option<(usize, usize)>,
     pub is_image: bool,
     pub image_url: Option<String>,
-    pub is_marker: bool,
-    pub is_always_hidden_in_live: bool,
+    pub marker: Option<MarkerKind>,
     pub syntax_token: Option<SyntaxToken>,
     pub group_range: (usize, usize),
     pub span_range: (usize, usize),
@@ -107,11 +119,33 @@ impl InlineSpan {
     ) -> Self {
         Self {
             text: text.into(),
-            is_marker: true,
-            is_always_hidden_in_live: true,
+            marker: Some(MarkerKind::HiddenBlock),
             group_range,
             span_range,
             ..Default::default()
+        }
+    }
+
+    pub const fn is_marker(&self) -> bool {
+        self.marker.is_some()
+    }
+
+    pub const fn is_escape_marker(&self) -> bool {
+        matches!(self.marker, Some(MarkerKind::Escape))
+    }
+
+    pub const fn is_hidden_in_live(&self) -> bool {
+        matches!(self.marker, Some(MarkerKind::HiddenBlock))
+    }
+
+    pub(crate) fn shift(&mut self, offset: usize) {
+        self.group_range.0 += offset;
+        self.group_range.1 += offset;
+        self.span_range.0 += offset;
+        self.span_range.1 += offset;
+        if let Some(range) = &mut self.link_range {
+            range.0 += offset;
+            range.1 += offset;
         }
     }
 
@@ -134,11 +168,11 @@ impl InlineSpan {
         if is_source_mode {
             return true;
         }
-        if self.is_always_hidden_in_live {
-            return false;
-        }
-        if !self.is_marker {
+        let Some(marker) = self.marker else {
             return true;
+        };
+        if marker == MarkerKind::HiddenBlock {
+            return false;
         }
         if self.is_image {
             return is_active_line;
@@ -197,6 +231,7 @@ struct InlineStyleContext<'a> {
     is_strikethrough: bool,
     is_link: bool,
     link_url: Option<&'a str>,
+    link_range: Option<(usize, usize)>,
     skip_uncached_math: bool,
 }
 
@@ -206,7 +241,7 @@ impl InlineStyleContext<'_> {
         text: impl Into<String>,
         group_range: (usize, usize),
         span_range: (usize, usize),
-        is_marker: bool,
+        marker: Option<MarkerKind>,
     ) -> InlineSpan {
         InlineSpan {
             text: text.into(),
@@ -215,7 +250,8 @@ impl InlineStyleContext<'_> {
             is_strikethrough: self.is_strikethrough,
             is_link: self.is_link,
             link_url: self.link_url.map(str::to_string),
-            is_marker,
+            link_range: self.link_range,
+            marker,
             group_range,
             span_range,
             ..Default::default()
@@ -227,9 +263,9 @@ impl InlineStyleContext<'_> {
         text: impl Into<String>,
         group_range: (usize, usize),
         span_range: (usize, usize),
-        is_marker: bool,
+        marker: Option<MarkerKind>,
     ) -> InlineSpan {
-        let mut span = self.make_span(text, group_range, span_range, is_marker);
+        let mut span = self.make_span(text, group_range, span_range, marker);
         span.is_code = true;
         span
     }
@@ -248,8 +284,81 @@ impl InlineStyleContext<'_> {
         span.is_strikethrough = self.is_strikethrough;
         span.is_link = self.is_link;
         span.link_url = self.link_url.map(str::to_string);
+        span.link_range = self.link_range;
         span
     }
+}
+
+/// Removes CommonMark 2.4 escape backslashes immediately preceding ASCII punctuation.
+pub(crate) fn unescape_ascii_punctuation(text: &str) -> String {
+    if !text.contains('\\') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && next.is_ascii_punctuation()
+        {
+            out.push(chars.next().unwrap());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn find_unescaped_close(
+    chars: &[char],
+    start: usize,
+    target: char,
+    skip_code: bool,
+) -> Option<usize> {
+    let len = chars.len();
+    let mut j = start;
+    while j < len {
+        if chars[j] == '\\' && j + 1 < len && chars[j + 1].is_ascii_punctuation() {
+            j += 2;
+            continue;
+        }
+        if skip_code
+            && chars[j] == '`'
+            && let Some(next_j) = find_matching_code_span(chars, j)
+        {
+            j = next_j;
+            continue;
+        }
+        if chars[j] == target {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
+fn find_link_destination_end(chars: &[char], start: usize) -> Option<usize> {
+    let len = chars.len();
+    let mut j = start;
+    let mut paren_depth = 1usize;
+    while j < len {
+        if chars[j] == '\\' && j + 1 < len && chars[j + 1].is_ascii_punctuation() {
+            j += 2;
+            continue;
+        }
+        match chars[j] {
+            '(' => paren_depth += 1,
+            ')' => {
+                paren_depth -= 1;
+                if paren_depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
 }
 
 fn find_matching_code_span(chars: &[char], start: usize) -> Option<usize> {
@@ -338,6 +447,11 @@ fn find_closing_delimiter(chars: &[char], start: usize, ch: char, m_len: usize) 
     let mut j = start;
 
     while j + m_len <= len {
+        if chars[j] == '\\' && j + 1 < len && chars[j + 1].is_ascii_punctuation() {
+            j += 2;
+            continue;
+        }
+
         if chars[j] == '`'
             && let Some(next_j) = find_matching_code_span(chars, j)
         {
@@ -346,10 +460,11 @@ fn find_closing_delimiter(chars: &[char], start: usize, ch: char, m_len: usize) 
         }
 
         if chars[j..j + m_len].iter().all(|&c| c == ch) {
+            let prev_is_same = j > 0 && chars[j - 1] == ch && !is_escaped(chars, j - 1);
             let is_isolated = match m_len {
-                1 => (j == 0 || chars[j - 1] != ch) && (j + 1 == len || chars[j + 1] != ch),
+                1 => !prev_is_same && (j + 1 == len || chars[j + 1] != ch),
                 2 if ch == '*' || ch == '_' => {
-                    (j == 0 || chars[j - 1] != ch) && (j + 2 == len || chars[j + 2] != ch)
+                    !prev_is_same && (j + 2 == len || chars[j + 2] != ch)
                 }
                 _ => true,
             };
@@ -371,6 +486,7 @@ struct DelimitedSpan<'a> {
     inner_start: usize,
     inner_end: usize,
     end_idx: usize,
+    marker_kind: MarkerKind,
 }
 
 fn push_delimited_with_nesting<'a, F>(
@@ -381,12 +497,12 @@ fn push_delimited_with_nesting<'a, F>(
     style_update: F,
     depth: usize,
 ) where
-    F: FnOnce(&mut InlineStyleContext<'a>),
+    F: FnOnce(&mut InlineStyleContext<'a>, (usize, usize)),
 {
     let group_start = base_offset + delim.start_idx;
     let group_end = base_offset + delim.end_idx;
     let mut inner_ctx = ctx;
-    style_update(&mut inner_ctx);
+    style_update(&mut inner_ctx, (group_start, group_end));
 
     spans.push(inner_ctx.make_span(
         delim.open_marker,
@@ -395,7 +511,7 @@ fn push_delimited_with_nesting<'a, F>(
             base_offset + delim.start_idx,
             base_offset + delim.inner_start,
         ),
-        true,
+        Some(delim.marker_kind),
     ));
 
     if !delim.inner_text.is_empty() {
@@ -407,12 +523,12 @@ fn push_delimited_with_nesting<'a, F>(
                 depth + 1,
             );
             if let Some(first) = inner_spans.first_mut()
-                && !first.is_marker
+                && !first.is_marker()
             {
                 first.group_range.0 = group_start;
             }
             if let Some(last) = inner_spans.last_mut()
-                && !last.is_marker
+                && !last.is_marker()
             {
                 last.group_range.1 = group_end;
             }
@@ -425,7 +541,7 @@ fn push_delimited_with_nesting<'a, F>(
                     base_offset + delim.inner_start,
                     base_offset + delim.inner_end,
                 ),
-                false,
+                None,
             ));
         }
     }
@@ -434,7 +550,7 @@ fn push_delimited_with_nesting<'a, F>(
         delim.close_marker,
         (group_start, group_end),
         (base_offset + delim.inner_end, base_offset + delim.end_idx),
-        true,
+        Some(delim.marker_kind),
     ));
 }
 
@@ -510,11 +626,33 @@ fn parse_inline_spans_internal(
     let flush_normal = |buf: &mut String, start: usize, end: usize, spans: &mut Vec<InlineSpan>| {
         if !buf.is_empty() {
             let range = (base_offset + start, base_offset + end);
-            spans.push(ctx.make_span(std::mem::take(buf), range, range, false));
+            spans.push(ctx.make_span(std::mem::take(buf), range, range, None));
         }
     };
 
     while i < len {
+        // CommonMark 2.4 backslash escape (`\` + ASCII punctuation).
+        if chars[i] == '\\' && i + 1 < len && chars[i + 1].is_ascii_punctuation() {
+            flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
+            let group_start = base_offset + i;
+            let group_end = base_offset + i + 2;
+            spans.push(ctx.make_span(
+                "\\",
+                (group_start, group_end),
+                (group_start, base_offset + i + 1),
+                Some(MarkerKind::Escape),
+            ));
+            spans.push(ctx.make_span(
+                chars[i + 1].to_string(),
+                (group_start, group_end),
+                (base_offset + i + 1, group_end),
+                None,
+            ));
+            i += 2;
+            normal_start = i;
+            continue;
+        }
+
         // Inline code (`code` or ``code``)
         if chars[i] == '`' {
             let tick_count = chars[i..].iter().take_while(|&&c| c == '`').count();
@@ -538,19 +676,19 @@ fn parse_inline_spans_internal(
                         marker_str.clone(),
                         (group_start, group_end),
                         (group_start, base_offset + i + tick_count),
-                        true,
+                        Some(MarkerKind::Syntax),
                     ));
                     spans.push(ctx.make_code_span(
                         code_text,
                         (group_start, group_end),
                         (base_offset + i + tick_count, base_offset + end_idx),
-                        false,
+                        None,
                     ));
                     spans.push(ctx.make_code_span(
                         marker_str,
                         (group_start, group_end),
                         (base_offset + end_idx, group_end),
-                        true,
+                        Some(MarkerKind::Syntax),
                     ));
 
                     i = close_end;
@@ -582,7 +720,7 @@ fn parse_inline_spans_internal(
                 if let Some(rendered) = rendered {
                     spans.push(ctx.make_math_span(source, tex, range, rendered, is_display));
                 } else {
-                    spans.push(ctx.make_span(source, range, range, false));
+                    spans.push(ctx.make_span(source, range, range, None));
                 }
                 i = end_idx;
                 normal_start = i;
@@ -594,21 +732,16 @@ fn parse_inline_spans_internal(
         if i + 1 < len
             && chars[i] == '!'
             && chars[i + 1] == '['
-            && let Some(close_bracket) = chars[(i + 2)..]
-                .iter()
-                .position(|&c| c == ']')
-                .map(|p| p + i + 2)
+            && let Some(close_bracket) = find_unescaped_close(&chars, i + 2, ']', true)
             && close_bracket + 1 < len
             && chars[close_bracket + 1] == '('
-            && let Some(close_paren) = chars[(close_bracket + 2)..]
-                .iter()
-                .position(|&c| c == ')')
-                .map(|p| p + close_bracket + 2)
+            && let Some(close_paren) = find_link_destination_end(&chars, close_bracket + 2)
         {
             flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
 
             let alt_text: String = chars[(i + 2)..close_bracket].iter().collect();
-            let url: String = chars[(close_bracket + 2)..close_paren].iter().collect();
+            let raw_url: String = chars[(close_bracket + 2)..close_paren].iter().collect();
+            let url = unescape_ascii_punctuation(&raw_url);
             let close_str: String = chars[close_bracket..=close_paren].iter().collect();
             let group_start = base_offset + i;
             let group_end = base_offset + close_paren + 1;
@@ -617,7 +750,7 @@ fn parse_inline_spans_internal(
                 text: "![".to_string(),
                 is_image: true,
                 image_url: Some(url.clone()),
-                is_marker: true,
+                marker: Some(MarkerKind::Syntax),
                 group_range: (group_start, group_end),
                 span_range: (group_start, base_offset + i + 2),
                 ..Default::default()
@@ -638,7 +771,7 @@ fn parse_inline_spans_internal(
                 text: close_str,
                 is_image: true,
                 image_url: Some(url),
-                is_marker: true,
+                marker: Some(MarkerKind::Syntax),
                 group_range: (group_start, group_end),
                 span_range: (base_offset + close_bracket, group_end),
                 ..Default::default()
@@ -650,61 +783,45 @@ fn parse_inline_spans_internal(
         }
 
         // Links [text](url)
-        if !ctx.is_link && chars[i] == '[' {
-            let mut close_bracket = None;
-            let mut j = i + 1;
-            while j < len {
-                if chars[j] == '`'
-                    && let Some(next_j) = find_matching_code_span(&chars, j)
-                {
-                    j = next_j;
-                    continue;
-                }
-                if chars[j] == ']' {
-                    close_bracket = Some(j);
-                    break;
-                }
-                j += 1;
-            }
+        if !ctx.is_link
+            && chars[i] == '['
+            && let Some(close_bracket) = find_unescaped_close(&chars, i + 1, ']', true)
+            && close_bracket + 1 < len
+            && chars[close_bracket + 1] == '('
+            && let Some(close_paren) = find_link_destination_end(&chars, close_bracket + 2)
+        {
+            flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
 
-            if let Some(close_bracket) = close_bracket
-                && close_bracket + 1 < len
-                && chars[close_bracket + 1] == '('
-                && let Some(close_paren) = chars[(close_bracket + 2)..]
-                    .iter()
-                    .position(|&c| c == ')')
-                    .map(|p| p + close_bracket + 2)
-            {
-                flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
+            let link_text: String = chars[(i + 1)..close_bracket].iter().collect();
+            let raw_url: String = chars[(close_bracket + 2)..close_paren].iter().collect();
+            let url = unescape_ascii_punctuation(&raw_url);
+            let close_str: String = chars[close_bracket..=close_paren].iter().collect();
 
-                let link_text: String = chars[(i + 1)..close_bracket].iter().collect();
-                let url: String = chars[(close_bracket + 2)..close_paren].iter().collect();
-                let close_str: String = chars[close_bracket..=close_paren].iter().collect();
+            push_delimited_with_nesting(
+                &mut spans,
+                DelimitedSpan {
+                    open_marker: "[",
+                    close_marker: &close_str,
+                    inner_text: &link_text,
+                    start_idx: i,
+                    inner_start: i + 1,
+                    inner_end: close_bracket,
+                    end_idx: close_paren + 1,
+                    marker_kind: MarkerKind::Link,
+                },
+                base_offset,
+                ctx,
+                |c, link_range| {
+                    c.is_link = true;
+                    c.link_url = Some(&url);
+                    c.link_range = Some(link_range);
+                },
+                depth,
+            );
 
-                push_delimited_with_nesting(
-                    &mut spans,
-                    DelimitedSpan {
-                        open_marker: "[",
-                        close_marker: &close_str,
-                        inner_text: &link_text,
-                        start_idx: i,
-                        inner_start: i + 1,
-                        inner_end: close_bracket,
-                        end_idx: close_paren + 1,
-                    },
-                    base_offset,
-                    ctx,
-                    |c| {
-                        c.is_link = true;
-                        c.link_url = Some(&url);
-                    },
-                    depth,
-                );
-
-                i = close_paren + 1;
-                normal_start = i;
-                continue;
-            }
+            i = close_paren + 1;
+            normal_start = i;
+            continue;
         }
 
         // Autolinks <http://...> or <https://...>
@@ -727,24 +844,25 @@ fn parse_inline_spans_internal(
                 let mut link_ctx = ctx;
                 link_ctx.is_link = true;
                 link_ctx.link_url = Some(&inner);
+                link_ctx.link_range = Some((group_start, group_end));
 
                 spans.push(link_ctx.make_span(
                     "<",
                     (group_start, group_end),
                     (group_start, base_offset + i + 1),
-                    true,
+                    Some(MarkerKind::Link),
                 ));
                 spans.push(link_ctx.make_span(
                     inner.clone(),
                     (group_start, group_end),
                     (base_offset + i + 1, base_offset + close_bracket),
-                    false,
+                    None,
                 ));
                 spans.push(link_ctx.make_span(
                     ">",
                     (group_start, group_end),
                     (base_offset + close_bracket, group_end),
-                    true,
+                    Some(MarkerKind::Link),
                 ));
 
                 i = close_bracket + 1;
@@ -793,10 +911,11 @@ fn parse_inline_spans_internal(
                         inner_start,
                         inner_end: end_idx,
                         end_idx: end_idx + m_len,
+                        marker_kind: MarkerKind::Syntax,
                     },
                     base_offset,
                     ctx,
-                    |c| match style {
+                    |c, _| match style {
                         DelimiterStyle::BoldItalic => {
                             c.is_bold = true;
                             c.is_italic = true;

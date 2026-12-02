@@ -1,6 +1,6 @@
 use gpui::*;
 
-use crate::markdown::InlineSpan;
+use crate::markdown::{InlineSpan, MarkerKind};
 use crate::theme::Theme;
 
 #[cfg(test)]
@@ -276,19 +276,14 @@ pub fn build_line_runs(
             }
         }
 
-        if span.is_code {
-            if span.is_marker {
-                color = scx.theme.heading_marker;
-            } else {
-                color = scx.theme.inline_code_fg;
-                background_color = Some(scx.theme.inline_code_bg);
+        match span.marker {
+            Some(MarkerKind::Escape) => {
+                color = scx.theme.escape_marker;
             }
-        }
-
-        if span.is_link {
-            let is_link_hovered = hovered_link_range
-                .is_some_and(|range| span.group_range == range || span.span_range == range);
-            if span.is_marker {
+            Some(MarkerKind::Link) => {
+                let link_group = span.link_range.unwrap_or(span.group_range);
+                let is_link_hovered = hovered_link_range
+                    .is_some_and(|range| link_group == range || span.span_range == range);
                 if is_link_hovered {
                     color = scx.theme.link_fg;
                     underline = Some(UnderlineStyle {
@@ -299,26 +294,38 @@ pub fn build_line_runs(
                 } else {
                     color = scx.theme.heading_marker;
                 }
-            } else {
-                if !span.is_code {
-                    color = scx.theme.link_fg;
+            }
+            Some(MarkerKind::Syntax | MarkerKind::HiddenBlock) => {
+                color = scx.theme.heading_marker;
+            }
+            None => {
+                if span.is_code {
+                    color = scx.theme.inline_code_fg;
+                    background_color = Some(scx.theme.inline_code_bg);
                 }
-                if is_link_hovered {
-                    underline = Some(UnderlineStyle {
-                        thickness: px(1.0),
-                        color: Some(scx.theme.link_fg),
-                        wavy: false,
-                    });
+                if span.is_link {
+                    let link_group = span.link_range.unwrap_or(span.group_range);
+                    let is_link_hovered = hovered_link_range
+                        .is_some_and(|range| link_group == range || span.span_range == range);
+                    if !span.is_code {
+                        color = scx.theme.link_fg;
+                    }
+                    if is_link_hovered {
+                        underline = Some(UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(scx.theme.link_fg),
+                            wavy: false,
+                        });
+                    }
                 }
             }
         }
 
-        if (span.is_marker && !span.is_code && !span.is_link)
-            || (scx.is_source
-                && span
-                    .math
-                    .as_ref()
-                    .is_some_and(|math| math.is_display && math.source == "$$"))
+        if scx.is_source
+            && span
+                .math
+                .as_ref()
+                .is_some_and(|math| math.is_display && math.source == "$$")
         {
             color = scx.theme.heading_marker;
         }
@@ -329,7 +336,7 @@ pub fn build_line_runs(
         if span.is_italic {
             font.style = FontStyle::Italic;
         }
-        if span.is_strikethrough {
+        if span.is_strikethrough && !span.is_escape_marker() {
             strikethrough = Some(StrikethroughStyle {
                 thickness: px(1.0),
                 color: Some(color),

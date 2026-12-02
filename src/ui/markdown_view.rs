@@ -32,7 +32,7 @@ pub fn build_inline_styled_text(
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
 
     for span in spans {
-        if span.is_marker || span.is_always_hidden_in_live || span.text.is_empty() {
+        if span.is_marker() || span.text.is_empty() {
             continue;
         }
 

@@ -1,5 +1,5 @@
 use super::indent::{leading_indent_len, quote_depth};
-use super::inline::{InlineSpan, parse_inline_spans_with_render};
+use super::inline::{InlineSpan, parse_inline_spans_with_render, unescape_ascii_punctuation};
 use super::prefix::{
     BlockPrefix, fence_info, is_fence_line, is_thematic_break, parse_block_prefix,
 };
@@ -343,10 +343,7 @@ thread_local! {
 
 fn shift_spans(spans: &mut [InlineSpan], offset: usize) {
     for span in spans {
-        span.group_range.0 += offset;
-        span.group_range.1 += offset;
-        span.span_range.0 += offset;
-        span.span_range.1 += offset;
+        span.shift(offset);
     }
 }
 
@@ -372,7 +369,7 @@ fn parse_standalone_image(trimmed: &str) -> Option<(String, String)> {
     if !after_bracket.starts_with('(') {
         return None;
     }
-    let alt = rest[..close_bracket].to_string();
+    let alt = unescape_ascii_punctuation(&rest[..close_bracket]);
     let url_body = &after_bracket[1..];
     let mut paren_depth = 1usize;
     let mut url_chars = url_body.char_indices().peekable();
@@ -389,7 +386,7 @@ fn parse_standalone_image(trimmed: &str) -> Option<(String, String)> {
                     if byte_idx + 1 != url_body.len() {
                         return None;
                     }
-                    return Some((alt, url_body[..byte_idx].to_string()));
+                    return Some((alt, unescape_ascii_punctuation(&url_body[..byte_idx])));
                 }
             }
             _ => {}

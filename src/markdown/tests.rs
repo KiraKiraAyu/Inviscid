@@ -10,7 +10,7 @@ fn test_inline_focus_disclosure() {
 
     let spans = &parsed[0].spans;
     for span in spans {
-        if span.is_marker {
+        if span.is_marker() {
             assert!(!span.is_visible(false, 0, false));
         }
     }
@@ -80,7 +80,7 @@ fn quoted_fenced_code_is_parsed_as_a_code_block() {
         parsed[1]
             .spans
             .iter()
-            .filter(|span| !span.is_marker)
+            .filter(|span| !span.is_marker())
             .map(|span| span.text.as_str())
             .collect::<String>(),
         "fn example() {}"
@@ -123,13 +123,13 @@ fn quoted_markdown_uses_the_same_block_parsing_as_unquoted_markdown() {
         parsed[0]
             .spans
             .iter()
-            .any(|span| span.is_marker && span.text == "# ")
+            .any(|span| span.is_marker() && span.text == "# ")
     );
     assert!(
         parsed[1]
             .spans
             .iter()
-            .any(|span| span.is_marker && span.text == "- ")
+            .any(|span| span.is_marker() && span.text == "- ")
     );
     assert!(
         parsed[2]
@@ -154,7 +154,7 @@ fn nested_quote_uses_the_same_inner_block_parser() {
         parsed[0]
             .spans
             .iter()
-            .any(|span| span.is_marker && span.text == "> > ")
+            .any(|span| span.is_marker() && span.text == "> > ")
     );
     assert!(
         parsed[1]
@@ -274,18 +274,18 @@ fn test_hyperlink_parsing_and_focus_disclosure() {
     assert!(!spans[0].is_link);
 
     assert_eq!(spans[1].text, "[");
-    assert!(spans[1].is_marker);
+    assert!(spans[1].is_marker());
     assert!(spans[1].is_link);
     assert_eq!(spans[1].link_url, Some("https://github.com".to_string()));
     assert!(!spans[1].is_visible(false, 0, false));
 
     assert_eq!(spans[2].text, "GitHub");
-    assert!(!spans[2].is_marker);
+    assert!(!spans[2].is_marker());
     assert!(spans[2].is_link);
     assert!(spans[2].is_visible(false, 0, false));
 
     assert_eq!(spans[3].text, "](https://github.com)");
-    assert!(spans[3].is_marker);
+    assert!(spans[3].is_marker());
     assert!(spans[3].is_link);
     assert!(!spans[3].is_visible(false, 0, false));
 
@@ -394,11 +394,11 @@ fn test_gfm_table_scanning_and_alignments() {
             assert!(bold_span.is_some());
             assert!(bold_span.unwrap().is_bold);
 
-            let code_span = cells[1].spans.iter().find(|s| s.is_code && !s.is_marker);
+            let code_span = cells[1].spans.iter().find(|s| s.is_code && !s.is_marker());
             assert!(code_span.is_some());
             assert_eq!(code_span.unwrap().text, "Code");
 
-            let link_span = cells[2].spans.iter().find(|s| s.is_link && !s.is_marker);
+            let link_span = cells[2].spans.iter().find(|s| s.is_link && !s.is_marker());
             assert!(link_span.is_some());
             assert_eq!(
                 link_span.unwrap().link_url,
@@ -417,17 +417,17 @@ fn test_bold_italic_parsing_and_combinations() {
     let spans1 = &parsed1[0].spans;
     assert_eq!(spans1.len(), 5);
     assert_eq!(spans1[1].text, "***");
-    assert!(spans1[1].is_marker);
+    assert!(spans1[1].is_marker());
     assert!(spans1[1].is_bold);
     assert!(spans1[1].is_italic);
 
     assert_eq!(spans1[2].text, "Bold Italic");
-    assert!(!spans1[2].is_marker);
+    assert!(!spans1[2].is_marker());
     assert!(spans1[2].is_bold);
     assert!(spans1[2].is_italic);
 
     assert_eq!(spans1[3].text, "***");
-    assert!(spans1[3].is_marker);
+    assert!(spans1[3].is_marker());
 
     assert!(!spans1[1].is_visible(false, 0, false));
     assert!(spans1[2].is_visible(false, 0, false));
@@ -440,15 +440,15 @@ fn test_bold_italic_parsing_and_combinations() {
         .iter()
         .find(|s| s.text == "Underscore Bold Italic")
         .unwrap();
-    assert!(bi2.is_bold && bi2.is_italic && !bi2.is_marker);
+    assert!(bi2.is_bold && bi2.is_italic && !bi2.is_marker());
 
     let lines3 = vec!["Combined **_Asterisk Under_** and _**Under Asterisk**_.".to_string()];
     let parsed3 = MarkdownScanner::scan_source(&lines3);
     let spans3 = &parsed3[0].spans;
     let bi3_1 = spans3.iter().find(|s| s.text == "Asterisk Under").unwrap();
-    assert!(bi3_1.is_bold && bi3_1.is_italic && !bi3_1.is_marker);
+    assert!(bi3_1.is_bold && bi3_1.is_italic && !bi3_1.is_marker());
     let bi3_2 = spans3.iter().find(|s| s.text == "Under Asterisk").unwrap();
-    assert!(bi3_2.is_bold && bi3_2.is_italic && !bi3_2.is_marker);
+    assert!(bi3_2.is_bold && bi3_2.is_italic && !bi3_2.is_marker());
 
     let lines4 = vec!["**Bold** and *Italic* and ***Bold Italic*** together.".to_string()];
     let parsed4 = MarkdownScanner::scan_source(&lines4);
@@ -622,7 +622,7 @@ fn display_math_block_spans_keep_the_full_tex_source() {
         parsed[2]
             .spans
             .iter()
-            .any(|span| span.is_marker && span.text == "$$")
+            .any(|span| span.is_marker() && span.text == "$$")
     );
 
     let empty_block = vec!["$$".to_string(), "".to_string(), "$$".to_string()];
@@ -631,13 +631,13 @@ fn display_math_block_spans_keep_the_full_tex_source() {
         empty_parsed[0]
             .spans
             .iter()
-            .any(|span| span.is_marker && span.text == "$$")
+            .any(|span| span.is_marker() && span.text == "$$")
     );
     assert!(
         empty_parsed[2]
             .spans
             .iter()
-            .any(|span| span.is_marker && span.text == "$$")
+            .any(|span| span.is_marker() && span.text == "$$")
     );
 }
 
@@ -696,14 +696,14 @@ fn test_nested_inline_code_inside_bold() {
     assert_eq!(parsed.len(), 1);
 
     let spans = &parsed[0].spans;
-    let code_span = spans.iter().find(|s| s.is_code && !s.is_marker);
+    let code_span = spans.iter().find(|s| s.is_code && !s.is_marker());
     assert!(code_span.is_some());
     let code = code_span.unwrap();
     assert_eq!(code.text, "app.js");
     assert!(code.is_bold);
 
     let code_markers: Vec<&InlineSpan> =
-        spans.iter().filter(|s| s.is_code && s.is_marker).collect();
+        spans.iter().filter(|s| s.is_code && s.is_marker()).collect();
     assert_eq!(code_markers.len(), 2);
 }
 
@@ -714,7 +714,7 @@ fn test_nested_formatting_combinations() {
     let code1 = p1[0]
         .spans
         .iter()
-        .find(|s| s.is_code && !s.is_marker)
+        .find(|s| s.is_code && !s.is_marker())
         .unwrap();
     assert_eq!(code1.text, "app.js");
     assert!(code1.is_italic);
@@ -724,7 +724,7 @@ fn test_nested_formatting_combinations() {
     let code2 = p2[0]
         .spans
         .iter()
-        .find(|s| s.is_code && !s.is_marker)
+        .find(|s| s.is_code && !s.is_marker())
         .unwrap();
     assert_eq!(code2.text, "temp.js");
     assert!(code2.is_strikethrough);
@@ -734,7 +734,7 @@ fn test_nested_formatting_combinations() {
     let code3 = p3[0]
         .spans
         .iter()
-        .find(|s| s.is_code && !s.is_marker)
+        .find(|s| s.is_code && !s.is_marker())
         .unwrap();
     assert_eq!(code3.text, "README.md");
     assert!(code3.is_link);
@@ -745,7 +745,7 @@ fn test_nested_formatting_combinations() {
     let code4 = p4[0]
         .spans
         .iter()
-        .find(|s| s.is_code && !s.is_marker)
+        .find(|s| s.is_code && !s.is_marker())
         .unwrap();
     assert_eq!(code4.text, "foo * bar");
     assert!(code4.is_bold);
@@ -1807,4 +1807,191 @@ fn insert_image_blocks_inserts_independent_paragraphs_and_supports_undo() {
         blank_mid.to_string_normalized(),
         "Above\n\n![a](assets/a.png)\n\nBelow"
     );
+}
+
+#[test]
+fn backslash_escapes_all_commonmark_ascii_punctuation() {
+    let puncts = r##"!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"##;
+    assert_eq!(puncts.len(), 32);
+
+    for ch in puncts.chars() {
+        let input = format!("\\{ch}");
+        let spans = parse_inline_spans(&input, 0);
+        assert_eq!(spans.len(), 2, "expected 2 spans for {input:?}: {spans:?}");
+        assert_eq!(spans[0].text, "\\");
+        assert_eq!(spans[0].marker, Some(MarkerKind::Escape));
+        assert_eq!(spans[0].group_range, (0, 2));
+        assert_eq!(spans[0].span_range, (0, 1));
+
+        assert_eq!(spans[1].text, ch.to_string());
+        assert_eq!(spans[1].marker, None);
+        assert_eq!(spans[1].group_range, (0, 2));
+        assert_eq!(spans[1].span_range, (1, 2));
+    }
+}
+
+#[test]
+fn backslash_escapes_citations_and_preserves_non_punctuation() {
+    let citation = r"图谱\[16,46]、图谱\[47\]";
+    let spans = parse_inline_spans(citation, 0);
+    let visible: String = spans
+        .iter()
+        .filter(|s| !s.is_marker())
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(visible, "图谱[16,46]、图谱[47]");
+
+    let literal = r"\a 和 \中 和 \ ";
+    let literal_spans = parse_inline_spans(literal, 0);
+    assert!(literal_spans.iter().all(|s| !s.is_marker()));
+    let literal_text: String = literal_spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(literal_text, literal);
+
+    let trailing = r"end\";
+    let trailing_spans = parse_inline_spans(trailing, 0);
+    assert!(trailing_spans.iter().all(|s| !s.is_marker()));
+    let trailing_text: String = trailing_spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(trailing_text, trailing);
+}
+
+#[test]
+fn backslash_escapes_interact_cleanly_with_code_math_emphasis_links_and_blocks() {
+    let visible_text = |input: &str| -> String {
+        parse_inline_spans(input, 0)
+            .into_iter()
+            .filter(|s| !s.is_marker())
+            .map(|s| s.text)
+            .collect()
+    };
+
+    // Escaped backticks do not open code spans; inside code spans backslashes are literal.
+    let escaped_ticks = parse_inline_spans(r"\`not code\`", 0);
+    assert!(escaped_ticks.iter().all(|s| !s.is_code));
+    assert_eq!(visible_text(r"\`not code\`"), "`not code`");
+
+    let code_with_slash = parse_inline_spans(r"`\[raw\`", 0);
+    let code_span = code_with_slash
+        .iter()
+        .find(|s| s.is_code && !s.is_marker())
+        .expect("code span should preserve literal backslashes");
+    assert_eq!(code_span.text, r"\[raw\");
+
+    let slash_before_code = parse_inline_spans(r"\\`code`", 0);
+    assert!(slash_before_code.iter().any(|s| s.is_code && s.text == "code"));
+    assert_eq!(visible_text(r"\\`code`"), r"\code");
+
+    // Escaped dollars do not open math; even backslashes before `$` still allow math.
+    let escaped_dollars = parse_inline_spans(r"\$100 + \$200", 0);
+    assert!(escaped_dollars.iter().all(|s| s.math.is_none()));
+    assert_eq!(visible_text(r"\$100 + \$200"), "$100 + $200");
+
+    let slash_before_math = parse_inline_spans(r"\\$x$", 0);
+    assert!(slash_before_math.iter().any(|s| s.math.is_some()));
+
+    let math_with_tex = parse_inline_spans(r"$\alpha + \beta$", 0);
+    assert!(math_with_tex.iter().all(|s| !s.is_escape_marker()));
+
+    // Escaped emphasis markers do not open/close emphasis.
+    let no_italic = parse_inline_spans(r"\*not italic\*", 0);
+    assert!(no_italic.iter().all(|s| !s.is_italic));
+    assert_eq!(visible_text(r"\*not italic\*"), "*not italic*");
+
+    let italic_inner = parse_inline_spans(r"*foo \*bar\* baz*", 0);
+    assert!(italic_inner.iter().filter(|s| !s.is_marker()).all(|s| s.is_italic));
+    assert_eq!(visible_text(r"*foo \*bar\* baz*"), "foo *bar* baz");
+
+    let italic_trailing_escaped = parse_inline_spans(r"*foo \**", 0);
+    assert!(
+        italic_trailing_escaped
+            .iter()
+            .filter(|s| !s.is_marker())
+            .all(|s| s.is_italic)
+    );
+    assert_eq!(visible_text(r"*foo \**"), "foo *");
+
+    let bold_trailing_escaped = parse_inline_spans(r"**foo \***", 0);
+    assert!(
+        bold_trailing_escaped
+            .iter()
+            .filter(|s| !s.is_marker())
+            .all(|s| s.is_bold)
+    );
+    assert_eq!(visible_text(r"**foo \***"), "foo *");
+
+    let italic_escaped_slash = parse_inline_spans(r"*foo \\*", 0);
+    assert!(
+        italic_escaped_slash
+            .iter()
+            .filter(|s| !s.is_marker())
+            .all(|s| s.is_italic)
+    );
+    assert_eq!(visible_text(r"*foo \\*"), r"foo \");
+
+    // Links with escaped brackets in text and escaped parens in destination.
+    let link_input = r"[ref \[1\]](https://example.com/a\)b)";
+    let link_spans = parse_inline_spans(link_input, 0);
+    let total_chars = link_input.chars().count();
+    assert!(link_spans.iter().any(|s| s.marker == Some(MarkerKind::Link)));
+    assert!(link_spans.iter().any(|s| s.marker == Some(MarkerKind::Escape)));
+    for span in &link_spans {
+        assert!(span.is_link);
+        assert_eq!(span.link_url.as_deref(), Some("https://example.com/a)b"));
+        assert_eq!(span.link_range, Some((0, total_chars)));
+    }
+    assert_eq!(visible_text(link_input), "ref [1]");
+
+    // Escaped image prefix vs escaped bracket after `!`.
+    let escaped_bang = parse_inline_spans(r"\![alt](https://example.com)", 0);
+    assert!(escaped_bang.iter().any(|s| s.is_link && !s.is_image));
+    assert_eq!(visible_text(r"\![alt](https://example.com)"), "!alt");
+
+    let escaped_img_bracket = parse_inline_spans(r"!\[alt](https://example.com)", 0);
+    assert!(escaped_img_bracket.iter().all(|s| !s.is_image && !s.is_link));
+    assert_eq!(
+        visible_text(r"!\[alt](https://example.com)"),
+        "![alt](https://example.com)"
+    );
+
+    // Escaped autolink `<` stays plain text.
+    let escaped_auto = parse_inline_spans(r"\<https://example.com>", 0);
+    assert!(escaped_auto.iter().all(|s| !s.is_link));
+    assert_eq!(visible_text(r"\<https://example.com>"), "<https://example.com>");
+
+    // Block-level markers preceded by backslash become ordinary paragraphs with unescaped text.
+    let blocks: Vec<String> = [r"\# Heading", r"\> Quote", r"\- Bullet", r"1\. Item", r"\---"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let parsed = MarkdownScanner::scan_source(&blocks);
+    for (line, expected) in parsed
+        .iter()
+        .zip(["# Heading", "> Quote", "- Bullet", "1. Item", "---"])
+    {
+        assert_eq!(line.kind, BlockKind::Paragraph);
+        assert_eq!(line.visible_text(false, 0, false), expected);
+    }
+}
+
+#[test]
+fn backslash_escape_disclosure_and_selection_boundary() {
+    // Raw: 图(0) 谱(1) \(2) [(3) 1(4) 6(5) ](6)
+    let spans = parse_inline_spans(r"图谱\[16]", 0);
+    let slash = spans
+        .iter()
+        .find(|s| s.marker == Some(MarkerKind::Escape))
+        .expect("escape marker span must exist");
+    assert_eq!(slash.span_range, (2, 3));
+    assert_eq!(slash.group_range, (2, 4));
+
+    assert!(!slash.is_visible(false, 2, false));
+    assert!(!slash.is_visible(true, 1, false));
+    assert!(slash.is_visible(true, 2, false));
+    assert!(slash.is_visible(true, 3, false));
+    assert!(slash.is_visible(true, 4, false));
+    assert!(!slash.is_visible(true, 5, false));
+
+    // Selection disclosure uses half-open [2, 4) so dragging rightward from col 4 doesn't pop open `\`.
+    assert!(!slash.is_visible_for_selection(true, 4, false, true));
+    assert!(slash.is_visible_for_selection(true, 3, false, true));
+    assert!(slash.is_visible(false, 0, true));
 }

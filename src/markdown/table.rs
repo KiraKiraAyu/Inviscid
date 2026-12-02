@@ -154,10 +154,7 @@ pub(crate) fn parse_source_table_row_cells(raw_line: &str) -> Vec<TableCell> {
         cell.col_range.0 += quote_chars;
         cell.col_range.1 += quote_chars;
         for span in &mut cell.spans {
-            span.group_range.0 += quote_chars;
-            span.group_range.1 += quote_chars;
-            span.span_range.0 += quote_chars;
-            span.span_range.1 += quote_chars;
+            span.shift(quote_chars);
         }
     }
     cells

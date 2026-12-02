@@ -958,7 +958,7 @@ fn test_multiline_selection_does_not_disclose_inactive_line_inline_markers() {
 
     let spans_line_1 = &parsed_doc[1].spans;
     for span in spans_line_1 {
-        if span.is_marker {
+        if span.is_marker() {
             assert!(!span.is_visible(is_active_line_1, drag_head_col, false));
         } else if span.is_bold || span.is_italic {
             assert!(span.is_visible(is_active_line_1, drag_head_col, false));
@@ -7578,4 +7578,118 @@ fn test_read_only_editor_allows_cursor_navigation_and_selection_without_mutating
         initial
     );
     assert!(!editor.read_with(cx, |ed, _| ed.is_dirty()));
+}
+
+#[test]
+fn escape_backslash_uses_escape_marker_color_without_background_and_discloses_near_cursor() {
+    use super::shaping::{LineShapingContext, build_line_runs};
+    use super::shaping::runs::{
+        raw_col_to_visible_byte_with_selection, visible_byte_to_raw_col_with_selection,
+    };
+
+    let raw = r"图谱\[16,46]";
+    let spans = crate::markdown::parse_inline_spans(raw, 0);
+    let theme = &crate::theme::DEFAULT_THEME;
+    let base_style = gpui::TextStyle::default();
+
+    // Inactive line hides backslash and renders `[` in normal text color with no background.
+    let inactive_scx = LineShapingContext::new(theme, None, false, false, 0);
+    let (inactive_text, inactive_runs) = build_line_runs(&spans, inactive_scx, None, &base_style);
+    assert_eq!(inactive_text, "图谱[16,46]");
+    assert!(inactive_runs.iter().all(|r| r.color == theme.text_primary));
+    assert!(inactive_runs.iter().all(|r| r.background_color.is_none()));
+
+    // Cursor adjacent to `\[` (cols 2, 3, 4) discloses `\` with `escape_marker` color and no background.
+    for cursor_col in [2, 3, 4] {
+        let active_scx = LineShapingContext::new(theme, None, false, true, cursor_col);
+        let (active_text, active_runs) = build_line_runs(&spans, active_scx, None, &base_style);
+        assert_eq!(active_text, raw);
+
+        let mut byte_offset = 0;
+        let mut slash_run = None;
+        let mut bracket_run = None;
+        for run in &active_runs {
+            let slice = &active_text[byte_offset..byte_offset + run.len];
+            if slice == "\\" {
+                slash_run = Some(run);
+            } else if slice == "[" {
+                bracket_run = Some(run);
+            }
+            byte_offset += run.len;
+        }
+        let slash_run = slash_run.expect("disclosed backslash run must exist");
+        let bracket_run = bracket_run.expect("escaped bracket run must exist");
+        assert_eq!(slash_run.color, theme.escape_marker);
+        assert_eq!(slash_run.background_color, None);
+        assert_eq!(bracket_run.color, theme.text_primary);
+        assert_eq!(bracket_run.background_color, None);
+    }
+
+    // Source mode always shows `\` colored with `escape_marker` and no background.
+    let source_scx = LineShapingContext::new(theme, None, true, false, 0);
+    let (source_text, source_runs) = build_line_runs(&spans, source_scx, None, &base_style);
+    assert_eq!(source_text, raw);
+    let mut byte_offset = 0;
+    let mut saw_slash = false;
+    for run in &source_runs {
+        let slice = &source_text[byte_offset..byte_offset + run.len];
+        if slice == "\\" {
+            assert_eq!(run.color, theme.escape_marker);
+            assert_eq!(run.background_color, None);
+            saw_slash = true;
+        }
+        byte_offset += run.len;
+    }
+    assert!(saw_slash);
+
+    // Round-trip raw_col <-> visible_byte when cursor is disclosed at col 3.
+    let total_chars = raw.chars().count();
+    for col in 0..=total_chars {
+        let byte = raw_col_to_visible_byte_with_selection(col, &spans, true, 3, false, false);
+        let mapped = visible_byte_to_raw_col_with_selection(
+            byte,
+            &spans,
+            true,
+            3,
+            false,
+            total_chars,
+            false,
+        );
+        assert_eq!(mapped, col, "round-trip failed for col {col}");
+    }
+}
+
+#[test]
+fn nested_link_hover_underlines_entire_link_but_keeps_escape_marker_unstyled() {
+    use super::shaping::{LineShapingContext, build_line_runs};
+
+    let raw = r"[foo **bar** \[1\]](https://example.com)";
+    let spans = crate::markdown::parse_inline_spans(raw, 0);
+    let theme = &crate::theme::DEFAULT_THEME;
+    let link_range = (0, raw.chars().count());
+
+    // Active cursor inside `\[` so both link markers and first escape `\` are visible.
+    let scx = LineShapingContext::new(theme, None, false, true, 14);
+    let (text, runs) = build_line_runs(&spans, scx, Some(link_range), &gpui::TextStyle::default());
+    assert_eq!(text, r"[foo bar \[1]](https://example.com)");
+
+    let mut byte_offset = 0;
+    let mut saw_slash = false;
+    for run in &runs {
+        let slice = &text[byte_offset..byte_offset + run.len];
+        if slice == "\\" {
+            assert_eq!(run.color, theme.escape_marker);
+            assert_eq!(run.background_color, None);
+            assert!(run.underline.is_none(), "escape backslash should not inherit link underline");
+            saw_slash = true;
+        } else {
+            assert_eq!(run.color, theme.link_fg, "slice {slice:?} should use link color");
+            assert!(
+                run.underline.is_some(),
+                "slice {slice:?} should be underlined when any part of nested link is hovered"
+            );
+        }
+        byte_offset += run.len;
+    }
+    assert!(saw_slash);
 }

@@ -467,7 +467,7 @@ pub fn find_link_in_wrapped_line(
             return Some(crate::editor::HoveredLink {
                 url: url.clone(),
                 line: source_line,
-                col_range: span.group_range,
+                col_range: span.link_range.unwrap_or(span.group_range),
             });
         }
 
