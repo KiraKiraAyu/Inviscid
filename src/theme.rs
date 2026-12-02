@@ -164,6 +164,7 @@ define_theme! {
     heading_h3,
     heading_h4,
     heading_marker,
+    escape_marker,
 
     inline_code_bg,
     inline_code_fg,
@@ -257,6 +258,7 @@ bg_editor = "#ff0000"
         // Unset colors fall back to the embedded default palette
         assert_eq!(theme.bg_app, DEFAULT_THEME.bg_app);
         assert_eq!(theme.text_primary, DEFAULT_THEME.text_primary);
+        assert_eq!(theme.escape_marker, DEFAULT_THEME.escape_marker);
         assert_eq!(theme.line_highlight, DEFAULT_THEME.line_highlight);
     }
 

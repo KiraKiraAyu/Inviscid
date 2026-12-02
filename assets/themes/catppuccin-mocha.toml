@@ -18,6 +18,7 @@ heading_h2 = "#fab387"
 heading_h3 = "#f9e2af"
 heading_h4 = "#a6e3a1"
 heading_marker = "#6c7086"
+escape_marker = "#f5c2e7"
 
 inline_code_bg = "#31324488"
 inline_code_fg = "#f38ba8"
