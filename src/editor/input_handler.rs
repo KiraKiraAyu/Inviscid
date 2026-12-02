@@ -177,6 +177,193 @@ impl EntityInputHandler for Editor {
                 .filter(|pos| pos.line == start_pos.line)
                 .unwrap_or(start_pos);
 
+            if self.render_mode == RenderMode::LivePreview
+                && let crate::markdown::BlockKind::Table {
+                    is_header,
+                    is_delimiter: false,
+                    alignments,
+                    cells,
+                } = &parsed.kind
+                && !cells.is_empty()
+            {
+                let cell_idx =
+                    crate::markdown::table::get_cell_index_for_col(cells, anchor_pos.col);
+                let cell = &cells[cell_idx];
+                let disclosure_pos = self.disclosure_position();
+                let is_disclosure_cell = disclosure_pos.line == start_pos.line
+                    && crate::markdown::table::get_cell_index_for_col(cells, disclosure_pos.col)
+                        == cell_idx;
+
+                let painted_cell = if element_bounds == self.viewport_bounds {
+                    self.painted_cell_geometry(start_pos.line, cell_idx, is_disclosure_cell)
+                } else {
+                    None
+                };
+
+                let (text_bounds, origin, line_height, text_align, wrapped_line, disc_active, disc_col, sel_disc) =
+                    if let Some(painted) = painted_cell {
+                        (
+                            painted.text_bounds,
+                            painted.origin,
+                            painted.line_height,
+                            painted.text_align,
+                            painted.wrapped_line,
+                            painted.is_disclosure_cell,
+                            painted.disclosure_col,
+                            painted.is_selection_disclosure,
+                        )
+                    } else {
+                        let theme = cx
+                            .try_global::<crate::theme::ThemeManager>()
+                            .map(|m| m.theme())
+                            .unwrap_or(&crate::theme::DEFAULT_THEME);
+                        let (font_size, fallback_line_height) =
+                            crate::editor::shaping::table_cell_font_metrics_for(
+                                *is_header,
+                                self.font_size,
+                                self.line_height,
+                            );
+                        let fallback_align = match alignments
+                            .get(cell_idx)
+                            .copied()
+                            .unwrap_or(crate::markdown::TableAlignment::None)
+                        {
+                            crate::markdown::TableAlignment::Center => TextAlign::Center,
+                            crate::markdown::TableAlignment::Right => TextAlign::Right,
+                            _ => TextAlign::Left,
+                        };
+                        let (cell_bounds, text_align, line_height) = if element_bounds
+                            == self.viewport_bounds
+                            && let Some(hint) = self
+                                .painted_lines
+                                .borrow()
+                                .cell_bounds_hint(start_pos.line, cell_idx)
+                        {
+                            hint
+                        } else {
+                            let row_bounds = self.line_screen_bounds(start_pos.line, element_bounds);
+                            let col_w = row_bounds.size.width / (cells.len() as f32);
+                            let pad_x = px(12.0);
+                            let pad_y = px(6.0);
+                            let cell_x = row_bounds.origin.x + col_w * (cell_idx as f32) + pad_x;
+                            let cell_w = (col_w - pad_x * 2.0).max(px(1.0));
+                            let cell_h = (row_bounds.size.height - pad_y * 2.0)
+                                .max(fallback_line_height);
+                            (
+                                Bounds::new(
+                                    point(cell_x, row_bounds.origin.y + pad_y),
+                                    size(cell_w, cell_h),
+                                ),
+                                fallback_align,
+                                fallback_line_height,
+                            )
+                        };
+                        let disc_col = self.disclosure_col();
+                        let sel_disc = self.is_selection_disclosure();
+                        let scx = crate::editor::shaping::LineShapingContext::new(
+                            theme,
+                            None,
+                            false,
+                            is_disclosure_cell,
+                            disc_col,
+                        )
+                        .with_selection_disclosure(sel_disc)
+                        .with_ime_preedit(self.ime_preedit_on_line(start_pos.line));
+                        let (line_str, runs) = crate::editor::shaping::build_line_runs(
+                            &cell.spans,
+                            scx,
+                            None,
+                            &window.text_style(),
+                        );
+                        let wrapped = if line_str.is_empty() {
+                            None
+                        } else {
+                            window
+                                .text_system()
+                                .shape_text(
+                                    SharedString::from(line_str),
+                                    font_size,
+                                    &runs,
+                                    Some(cell_bounds.size.width),
+                                    None,
+                                )
+                                .ok()
+                                .and_then(|mut lines| lines.pop())
+                                .map(std::sync::Arc::new)
+                        };
+                        let visual_lines = wrapped
+                            .as_ref()
+                            .map_or(1, |wl| wl.wrap_boundaries.len() + 1);
+                        let total_text_h = line_height * (visual_lines as f32);
+                        let origin_y = cell_bounds.origin.y
+                            + (cell_bounds.size.height - total_text_h).max(px(0.0)) / 2.0;
+                        (
+                            cell_bounds,
+                            point(cell_bounds.origin.x, origin_y),
+                            line_height,
+                            text_align,
+                            wrapped,
+                            is_disclosure_cell,
+                            disc_col,
+                            sel_disc,
+                        )
+                    };
+
+                let pos_for_col = |col: usize| {
+                    if let Some(wl) = wrapped_line.as_ref() {
+                        let target_byte =
+                            crate::editor::shaping::raw_col_to_visible_byte_with_selection(
+                                col,
+                                &cell.spans,
+                                disc_active,
+                                disc_col,
+                                false,
+                                sel_disc,
+                            );
+                        crate::editor::shaping::aligned_position_in_wrapped_line(
+                            wl,
+                            target_byte,
+                            line_height,
+                            origin,
+                            text_bounds.size.width,
+                            text_align,
+                        )
+                        .unwrap_or(origin)
+                    } else {
+                        point(
+                            crate::editor::shaping::align_quad_origin_x(
+                                origin.x,
+                                text_bounds.size.width,
+                                px(0.0),
+                                text_align,
+                            ),
+                            origin.y,
+                        )
+                    }
+                };
+                let start_cursor_pos = pos_for_col(start_pos.col);
+                let width = if !range_utf16.is_empty() {
+                    let end_pos = self.buffer.utf16_offset_to_pos(range_utf16.end);
+                    if end_pos.line == start_pos.line && end_pos.col >= start_pos.col {
+                        let end_cursor_pos = pos_for_col(end_pos.col);
+                        if (end_cursor_pos.y - start_cursor_pos.y).abs() < px(1.0) {
+                            (end_cursor_pos.x - start_cursor_pos.x).abs().max(px(1.5))
+                        } else {
+                            px(1.5)
+                        }
+                    } else {
+                        px(1.5)
+                    }
+                } else {
+                    px(1.5)
+                };
+                let anchor = pos_for_col(anchor_pos.col);
+                return Some(Bounds {
+                    origin: anchor,
+                    size: size(width, line_height),
+                });
+            }
+
             if element_bounds == self.viewport_bounds
                 && let Some(painted) = self.painted_line_geometry(start_pos.line, is_active_caret)
             {

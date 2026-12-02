@@ -388,6 +388,23 @@ impl Editor {
         )
     }
 
+    pub(crate) fn painted_cell_geometry(
+        &self,
+        source_line: crate::buffer::SourceLine,
+        cell_idx: usize,
+        is_disclosure_cell: bool,
+    ) -> Option<geometry::PaintedCellGeometry> {
+        let key = self.current_painted_frame_key();
+        self.painted_lines.borrow().get_cell(
+            source_line,
+            cell_idx,
+            key,
+            is_disclosure_cell,
+            self.disclosure_col(),
+            self.is_selection_disclosure(),
+        )
+    }
+
     #[inline]
     pub fn file_path(&self) -> Option<&Path> {
         self.buffer.file_path()

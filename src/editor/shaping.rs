@@ -21,7 +21,10 @@ pub(crate) use hit_test::{
     find_link_in_table_row, find_link_in_wrapped_line, get_visual_line_info,
 };
 
-pub(crate) use painter::{TableCellRenderContext, render_shaped_cell_canvas, render_shaped_line};
+pub(crate) use painter::{
+    TableCellRenderContext, align_quad_origin_x, aligned_position_in_wrapped_line,
+    render_shaped_cell_canvas, render_shaped_line,
+};
 #[cfg(test)]
 pub(crate) use painter::{compute_highlight_quads, compute_selection_quads};
 

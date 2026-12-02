@@ -5,7 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::editor::geometry::{
-    PaintedLineGeometry, TextShapingMode, resolve_inner_available_width_scaled,
+    PaintedCellGeometry, PaintedLineGeometry, PaintedLineGeometryCache, TextShapingMode,
+    resolve_inner_available_width_scaled,
 };
 use crate::markdown::{BlockKind, InlineSpan, MathSpan, ParsedLine};
 use crate::theme::{ActiveTheme, Theme};
@@ -24,7 +25,7 @@ enum RangeTail {
     Continues,
 }
 
-fn align_quad_origin_x(
+pub(crate) fn align_quad_origin_x(
     origin_x: Pixels,
     align_bounds_width: Pixels,
     row_width: Pixels,
@@ -36,6 +37,35 @@ fn align_quad_origin_x(
             TextAlign::Center => ((align_bounds_width - row_width) / 2.0).max(px(0.0)),
             TextAlign::Right => (align_bounds_width - row_width).max(px(0.0)),
         }
+}
+
+pub(crate) fn aligned_position_in_wrapped_line(
+    wrapped_line: &WrappedLine,
+    target_byte: usize,
+    line_height: Pixels,
+    origin: Point<Pixels>,
+    bounds_width: Pixels,
+    text_align: TextAlign,
+) -> Option<Point<Pixels>> {
+    let pos = wrapped_line.position_for_index(target_byte, line_height)?;
+    let row_idx = ((f32::from(pos.y) / f32::from(line_height))
+        .floor()
+        .max(0.0) as usize)
+        .min(wrapped_line.wrap_boundaries.len());
+    let layout = &wrapped_line.unwrapped_layout;
+    let row_start = if row_idx == 0 {
+        0
+    } else {
+        let b = wrapped_line.wrap_boundaries[row_idx - 1];
+        layout.runs[b.run_ix].glyphs[b.glyph_ix].index
+    };
+    let row_end = match wrapped_line.wrap_boundaries.get(row_idx) {
+        Some(b) => layout.runs[b.run_ix].glyphs[b.glyph_ix].index,
+        None => layout.len,
+    };
+    let row_w = layout.x_for_index(row_end) - layout.x_for_index(row_start);
+    let row_origin_x = align_quad_origin_x(origin.x, bounds_width, row_w, text_align);
+    Some(point(row_origin_x + pos.x, origin.y + pos.y))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -764,6 +794,7 @@ pub struct TableCellRenderContext<'a> {
     pub hovered_link_range: Option<(usize, usize)>,
     pub highlights: &'a [LineHighlight],
     pub buffer_revision: u64,
+    pub(crate) painted_lines: Option<&'a Rc<RefCell<PaintedLineGeometryCache>>>,
     pub(crate) shaped_rows: Option<&'a Rc<RefCell<ShapedRowCache>>>,
 }
 
@@ -791,6 +822,7 @@ pub fn render_shaped_cell_canvas(
     let hovered_link_range = tcx.hovered_link_range;
     let highlights = tcx.highlights.to_vec();
     let buffer_revision = tcx.buffer_revision;
+    let painted_lines = tcx.painted_lines.cloned();
     let shaped_rows = tcx.shaped_rows.cloned();
     let math_runs = collect_math_runs(
         &spans,
@@ -841,6 +873,24 @@ pub fn render_shaped_cell_canvas(
             };
 
             let Some(wrapped_line) = cached.wrapped_line else {
+                let empty_origin_y =
+                    bounds.origin.y + (bounds.size.height - line_height).max(px(0.0)) / 2.0;
+                if let Some(cache) = &painted_lines {
+                    cache.borrow_mut().record_cell(
+                        source_line,
+                        cell_idx,
+                        PaintedCellGeometry {
+                            text_bounds: bounds,
+                            origin: point(bounds.origin.x, empty_origin_y),
+                            line_height,
+                            text_align,
+                            wrapped_line: None,
+                            is_disclosure_cell,
+                            disclosure_col,
+                            is_selection_disclosure,
+                        },
+                    );
+                }
                 let caret_bounds = if is_active_cell
                     && is_focused
                     && selection.is_empty()
@@ -935,6 +985,23 @@ pub fn render_shaped_cell_canvas(
                 theme,
             );
 
+            if let Some(cache) = &painted_lines {
+                cache.borrow_mut().record_cell(
+                    source_line,
+                    cell_idx,
+                    PaintedCellGeometry {
+                        text_bounds: bounds,
+                        origin,
+                        line_height,
+                        text_align,
+                        wrapped_line: Some(Arc::clone(&wrapped_line)),
+                        is_disclosure_cell,
+                        disclosure_col,
+                        is_selection_disclosure,
+                    },
+                );
+            }
+
             let caret_bounds = if is_active_cell
                 && is_focused
                 && selection.is_empty()
@@ -949,35 +1016,23 @@ pub fn render_shaped_cell_canvas(
                     false,
                     is_selection_disclosure,
                 );
-                if let Some(caret_pos) = wrapped_line.position_for_index(target_byte, line_height) {
+                aligned_position_in_wrapped_line(
+                    &wrapped_line,
+                    target_byte,
+                    line_height,
+                    origin,
+                    bounds.size.width,
+                    text_align,
+                )
+                .map(|caret_pos| {
                     let (caret_w, caret_h) = calculate_caret_size(font_size, line_height);
-                    let row_idx = ((f32::from(caret_pos.y) / f32::from(line_height))
-                        .floor()
-                        .max(0.0) as usize)
-                        .min(wrapped_line.wrap_boundaries.len());
-                    let layout = &wrapped_line.unwrapped_layout;
-                    let row_start = if row_idx == 0 {
-                        0
-                    } else {
-                        let b = wrapped_line.wrap_boundaries[row_idx - 1];
-                        layout.runs[b.run_ix].glyphs[b.glyph_ix].index
-                    };
-                    let row_end = match wrapped_line.wrap_boundaries.get(row_idx) {
-                        Some(b) => layout.runs[b.run_ix].glyphs[b.glyph_ix].index,
-                        None => layout.len,
-                    };
-                    let row_w = layout.x_for_index(row_end) - layout.x_for_index(row_start);
-                    let row_origin_x =
-                        align_quad_origin_x(origin.x, bounds.size.width, row_w, text_align);
-                    let caret_x = (row_origin_x + caret_pos.x).round();
-                    let caret_y = (origin.y + caret_pos.y + (line_height - caret_h) / 2.0).round();
-                    Some(Bounds::new(
+                    let caret_x = caret_pos.x.round();
+                    let caret_y = (caret_pos.y + (line_height - caret_h) / 2.0).round();
+                    Bounds::new(
                         point(caret_x, caret_y),
                         size(caret_w, caret_h.round()),
-                    ))
-                } else {
-                    None
-                }
+                    )
+                })
             } else {
                 None
             };

@@ -527,21 +527,36 @@ pub struct PaintedLineGeometry {
     pub is_selection_disclosure: bool,
 }
 
+#[derive(Clone)]
+pub struct PaintedCellGeometry {
+    pub text_bounds: Bounds<Pixels>,
+    pub origin: Point<Pixels>,
+    pub line_height: Pixels,
+    pub text_align: TextAlign,
+    pub wrapped_line: Option<Arc<WrappedLine>>,
+    pub is_disclosure_cell: bool,
+    pub disclosure_col: usize,
+    pub is_selection_disclosure: bool,
+}
+
 #[derive(Default)]
 pub struct PaintedLineGeometryCache {
     frame_key: Option<PaintedFrameKey>,
     lines: HashMap<SourceLine, PaintedLineGeometry>,
+    cells: HashMap<(SourceLine, usize), PaintedCellGeometry>,
 }
 
 impl PaintedLineGeometryCache {
     pub fn begin_frame(&mut self, key: PaintedFrameKey) {
         self.frame_key = Some(key);
         self.lines.clear();
+        self.cells.clear();
     }
 
     pub fn clear(&mut self) {
         self.frame_key = None;
         self.lines.clear();
+        self.cells.clear();
     }
 
     pub fn record(&mut self, line: SourceLine, entry: PaintedLineGeometry) {
@@ -549,6 +564,13 @@ impl PaintedLineGeometryCache {
             return;
         }
         self.lines.insert(line, entry);
+    }
+
+    pub fn record_cell(&mut self, line: SourceLine, cell_idx: usize, entry: PaintedCellGeometry) {
+        if entry.text_bounds.size.height <= px(0.0) {
+            return;
+        }
+        self.cells.insert((line, cell_idx), entry);
     }
 
     pub fn get(
@@ -571,6 +593,40 @@ impl PaintedLineGeometryCache {
             return None;
         }
         Some(entry.clone())
+    }
+
+    pub fn get_cell(
+        &self,
+        line: SourceLine,
+        cell_idx: usize,
+        expected_key: PaintedFrameKey,
+        is_disclosure_cell: bool,
+        disclosure_col: usize,
+        is_selection_disclosure: bool,
+    ) -> Option<PaintedCellGeometry> {
+        if self.frame_key != Some(expected_key) {
+            return None;
+        }
+        let entry = self.cells.get(&(line, cell_idx))?;
+        if entry.is_disclosure_cell != is_disclosure_cell
+            || entry.is_selection_disclosure != is_selection_disclosure
+            || (is_disclosure_cell && entry.disclosure_col != disclosure_col)
+        {
+            return None;
+        }
+        Some(entry.clone())
+    }
+
+    /// Returns the most recently painted cell canvas bounds, alignment, and line height
+    /// regardless of buffer revision or IME marked-range changes, so synchronous IME
+    /// queries right after `setMarkedText` stay anchored to the cell before the next draw.
+    pub fn cell_bounds_hint(
+        &self,
+        line: SourceLine,
+        cell_idx: usize,
+    ) -> Option<(Bounds<Pixels>, TextAlign, Pixels)> {
+        let entry = self.cells.get(&(line, cell_idx))?;
+        Some((entry.text_bounds, entry.text_align, entry.line_height))
     }
 
     #[cfg(test)]

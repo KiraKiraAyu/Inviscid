@@ -7753,3 +7753,167 @@ fn editor_restarts_cursor_blink_when_regaining_focus(cx: &mut gpui::TestAppConte
         assert!(!ed.has_blink_task());
     });
 }
+
+#[gpui::test]
+fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::TestAppContext) {
+    use crate::buffer::Position;
+    use gpui::{EntityInputHandler as _, size};
+
+    cx.update(|cx| {
+        let config = crate::config::AppConfig::default();
+        cx.set_global(crate::theme::ThemeManager::from_config(&config));
+        cx.set_global(config);
+    });
+
+    let long_cell = "这是一段比较长的表格单元格内容用来触发多行自动换行以验证输入法候选框定位";
+    let doc = format!(
+        "| 左列 | 中列 | 右列 |\n| :--- | :---: | ---: |\n| alpha | {long_cell} | right |\n|  | mid | end |\n"
+    );
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        super::Editor::new_with_buffer(crate::buffer::TextBuffer::from_str(&doc, None), cx)
+    });
+    cx.simulate_resize(size(px(720.0), px(500.0)));
+
+    let row2 = SourceLine::new(2);
+    let row3 = SourceLine::new(3);
+
+    // 1. Focus row 2 cell 1 (multi-line wrapped center-aligned cell) at the end of the text.
+    let (cell1_end_col, cell2_end_col, empty_cell0_col) = editor.read_with(cx, |ed, _| {
+        let layout = ed.layout_snapshot();
+        let r2 = layout.parsed_lines.row(row2.index()).unwrap();
+        let crate::markdown::BlockKind::Table { cells, .. } = &r2.kind else {
+            panic!("row 2 must be a table row");
+        };
+        let c1_end = cells[1].col_range.1;
+        let c2_end = cells[2].col_range.1;
+        let r3 = layout.parsed_lines.row(row3.index()).unwrap();
+        let crate::markdown::BlockKind::Table { cells: r3_cells, .. } = &r3.kind else {
+            panic!("row 3 must be a table row");
+        };
+        (c1_end, c2_end, r3_cells[0].col_range.0)
+    });
+
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            ed.render_mode = super::RenderMode::LivePreview;
+            ed.has_explicit_render_mode = true;
+            ed.buffer_mut()
+                .set_cursor(Position::new(row2, cell1_end_col));
+            window.focus(&ed.focus_handle);
+        });
+        window.refresh();
+        window.draw(cx).clear();
+    });
+
+    // Verify painted cell geometry is recorded for every cell (including wrapped & empty cells)
+    // and that bounds_for_range lands inside cell 1 on a lower wrapped visual line.
+    let (cell0_bounds, cell1_painted, cell2_painted, row2_bounds) = cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            let vp = ed.viewport_bounds_val();
+            let c0 = ed.painted_cell_geometry(row2, 0, false).expect("cell 0 painted");
+            let c1 = ed.painted_cell_geometry(row2, 1, true).expect("cell 1 painted");
+            let c2 = ed.painted_cell_geometry(row2, 2, false).expect("cell 2 painted");
+            let utf16 = ed
+                .buffer()
+                .pos_to_utf16_offset(crate::buffer::SourcePosition::new(row2, cell1_end_col));
+            let ime_bounds = ed
+                .bounds_for_range(utf16..utf16, vp, window, cx)
+                .expect("bounds_for_range must resolve for table cell");
+            assert!(
+                ime_bounds.origin.x >= c1.text_bounds.origin.x - px(1.0)
+                    && ime_bounds.origin.x <= c1.text_bounds.right() + px(1.0),
+                "cell 1 IME x ({:?}) must stay within cell 1 bounds ({:?})",
+                ime_bounds.origin.x,
+                c1.text_bounds
+            );
+            assert!(
+                ime_bounds.origin.y >= c1.origin.y + c1.line_height * 0.5,
+                "wrapped cell 1 end IME y ({:?}) must be below the first visual line ({:?})",
+                ime_bounds.origin.y,
+                c1.origin.y
+            );
+            (c0.text_bounds, c1, c2, ime_bounds)
+        })
+    });
+
+    assert!(cell1_painted.text_bounds.origin.x > cell0_bounds.right());
+    assert!(cell2_painted.text_bounds.origin.x > cell1_painted.text_bounds.right());
+
+    // 2. Synchronous IME preedit before next paint must stay inside cell 1 (no jump to left/top!).
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            let vp = ed.viewport_bounds_val();
+            ed.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+            let marked = ed.marked_range.clone().expect("marked_range must be active");
+            let preedit_bounds = ed
+                .bounds_for_range(marked, vp, window, cx)
+                .expect("bounds_for_range must resolve synchronously during IME preedit");
+            assert!(
+                preedit_bounds.origin.x >= cell1_painted.text_bounds.origin.x - px(1.0)
+                    && preedit_bounds.origin.x <= cell1_painted.text_bounds.right() + px(1.0),
+                "preedit IME x ({:?}) jumped outside cell 1 ({:?})",
+                preedit_bounds.origin.x,
+                cell1_painted.text_bounds
+            );
+            assert!(
+                (preedit_bounds.origin.y - row2_bounds.origin.y).abs()
+                    <= cell1_painted.line_height * 1.5,
+                "preedit IME y ({:?}) jumped away from wrapped line ({:?})",
+                preedit_bounds.origin.y,
+                row2_bounds.origin.y
+            );
+            // Cancel preedit cleanly before testing other cells.
+            ed.replace_text_in_range(None, "", window, cx);
+        });
+    });
+
+    // 3. Right-aligned cell 2 places IME bounds near the right edge of cell 2.
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            ed.buffer_mut()
+                .set_cursor(Position::new(row2, cell2_end_col));
+        });
+        window.refresh();
+        window.draw(cx).clear();
+        editor.update(cx, |ed, cx| {
+            let vp = ed.viewport_bounds_val();
+            let c2 = ed.painted_cell_geometry(row2, 2, true).expect("cell 2 painted");
+            let utf16 = ed
+                .buffer()
+                .pos_to_utf16_offset(crate::buffer::SourcePosition::new(row2, cell2_end_col));
+            let ime_bounds = ed
+                .bounds_for_range(utf16..utf16, vp, window, cx)
+                .expect("cell 2 bounds");
+            assert!(
+                ime_bounds.origin.x > c2.text_bounds.origin.x + c2.text_bounds.size.width * 0.5,
+                "right-aligned cell 2 IME x ({:?}) must be near right side of {:?}",
+                ime_bounds.origin.x,
+                c2.text_bounds
+            );
+        });
+    });
+
+    // 4. Empty cell on row 3 records geometry and anchors IME bounds inside that empty cell.
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            ed.buffer_mut()
+                .set_cursor(Position::new(row3, empty_cell0_col));
+        });
+        window.refresh();
+        window.draw(cx).clear();
+        editor.update(cx, |ed, cx| {
+            let vp = ed.viewport_bounds_val();
+            let c0 = ed
+                .painted_cell_geometry(row3, 0, true)
+                .expect("empty cell 0 must record painted geometry");
+            let utf16 = ed
+                .buffer()
+                .pos_to_utf16_offset(crate::buffer::SourcePosition::new(row3, empty_cell0_col));
+            let ime_bounds = ed
+                .bounds_for_range(utf16..utf16, vp, window, cx)
+                .expect("empty cell bounds");
+            assert_eq!(ime_bounds.origin, c0.origin);
+            assert_eq!(ime_bounds.size.height, c0.line_height);
+        });
+    });
+}

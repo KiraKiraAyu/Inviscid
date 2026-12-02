@@ -140,6 +140,7 @@ pub(super) fn render_table_row(
             hovered_link_range,
             highlights: lrc.highlights,
             buffer_revision: lrc.buffer_revision,
+            painted_lines: lrc.painted_lines,
             shaped_rows: lrc.shaped_rows,
         };
         row_elem = row_elem.child(render_table_cell(cell, is_last, tcx));
