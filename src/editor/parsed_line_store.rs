@@ -661,7 +661,7 @@ mod tests {
             }
         }
         let buffer = crate::buffer::TextBuffer::from_str(&text, None);
-        let session = crate::editor::loading::DocumentSession::new();
+        let session = crate::editor::loading::DocumentSession::new(false);
         let (range, rows) = MarkdownScanner::scan_window(&buffer, 0..WINDOW_ROWS);
         let snapshot = Arc::new(crate::editor::loading::PreparedSnapshot {
             revision: buffer.revision(),

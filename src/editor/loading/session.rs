@@ -95,11 +95,7 @@ fn clamp_request(requested: &Range<usize>, line_count: usize) -> Range<usize> {
 }
 
 impl DocumentSession {
-    pub fn new() -> Arc<Self> {
-        Self::new_with_theme(crate::theme::DEFAULT_THEME.is_dark())
-    }
-
-    pub fn new_with_theme(is_dark_theme: bool) -> Arc<Self> {
+    pub fn new(is_dark_theme: bool) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(SessionState {
                 latest: None,
@@ -589,7 +585,7 @@ mod tests {
             crate::editor::Editor::new_loading("publication-order.md".into(), cx)
         });
         editor.update(cx, |editor, cx| {
-            let session = DocumentSession::new();
+            let session = DocumentSession::new(false);
             let mut stream = StreamingBuffer::new(Some("publication-order.md".into()));
             for scenario in 0..3 {
                 stream.push(b"# heading\nbody\n", false).unwrap();
@@ -656,7 +652,7 @@ mod tests {
             cx.set_global(config);
         });
         let path = PathBuf::from("progressive.md");
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let mut stream = StreamingBuffer::new(Some(path.clone()));
         stream.push(b"```rust\n# code\n", false).unwrap();
         let source_snapshot = stream.buffer.source_snapshot();
@@ -731,7 +727,7 @@ mod tests {
             cx.set_global(crate::theme::ThemeManager::from_config(&config));
             cx.set_global(config);
         });
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let (entered, entered_rx) = mpsc::channel();
         let (resume, resume_rx) = mpsc::channel();
         let worker_session = session.clone();
@@ -790,7 +786,7 @@ mod tests {
 
     #[test]
     fn publishes_before_second_read_finishes_and_cancels_without_eof() {
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let (entered, entered_rx) = mpsc::channel();
         let (resume, resume_rx) = mpsc::channel();
         let worker_session = session.clone();
@@ -822,7 +818,7 @@ mod tests {
 
     #[test]
     fn publication_mailbox_retains_only_latest_snapshot() {
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let mut stream = StreamingBuffer::new(None);
         for _ in 0..100 {
             stream.push(b"line\n", false).unwrap();
@@ -851,7 +847,7 @@ mod tests {
 
     #[test]
     fn completed_session_prepares_requested_windows_and_bounds_retention() {
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let worker_session = session.clone();
         let worker = std::thread::spawn(move || {
             futures::executor::block_on(worker_session.read_and_prepare(
@@ -889,7 +885,7 @@ mod tests {
 
     #[test]
     fn invalid_final_utf8_is_reported_after_partial_publication() {
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let bytes = b"hello\n\xf0\x9f";
         let error = futures::executor::block_on(
             session.read_and_prepare(io::Cursor::new(bytes), "invalid.md".into()),
@@ -939,7 +935,7 @@ mod tests {
             }
         }
 
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         session.request(0..256);
         let (first_done, first_done_rx) = mpsc::channel();
         let (resume, resume_rx) = mpsc::channel();
@@ -988,7 +984,7 @@ mod tests {
 
     #[test]
     fn background_worker_remains_active_for_edits_after_loading() {
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let worker_session = session.clone();
         let worker = std::thread::spawn(move || {
             futures::executor::block_on(
@@ -1066,7 +1062,7 @@ mod tests {
             cx.set_global(crate::theme::ThemeManager::from_config(&config));
             cx.set_global(config);
         });
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let (step_done, step_done_rx) = mpsc::channel();
         let (resume, resume_rx) = mpsc::channel();
         let worker_session = session.clone();
@@ -1195,7 +1191,7 @@ mod tests {
     fn incremental_edit_shifts_windows_and_adopts_donated_patch() {
         let mut doc = String::from("# Head\n\nBody\n\n");
         doc.push_str(&"paragraph\n".repeat(1600));
-        let session = DocumentSession::new();
+        let session = DocumentSession::new(false);
         let worker_session = session.clone();
         let worker = std::thread::spawn(move || {
             futures::executor::block_on(

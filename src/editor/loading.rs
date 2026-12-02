@@ -11,6 +11,11 @@ impl Editor {
         self.is_loading
     }
 
+    #[cfg(test)]
+    pub(crate) fn prepared_snapshot_is_dark(&self) -> Option<bool> {
+        self.prepared_document.as_ref().map(|s| s.is_dark_theme)
+    }
+
     pub(crate) fn new_loading(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut editor = Self::new(cx);
         editor.begin_loading(path);
@@ -259,7 +264,7 @@ pub(crate) fn spawn_editor_load(
     path: PathBuf,
     cx: &mut Context<Editor>,
 ) -> (Arc<DocumentSession>, gpui::Task<()>) {
-    let session = DocumentSession::new_with_theme(cx.theme().is_dark());
+    let session = DocumentSession::new(cx.theme().is_dark());
     let session_work = spawn_session(&session, path, cx.background_executor());
     let task = listen_to_session(session.clone(), session_work, cx);
     (session, task)
@@ -269,7 +274,7 @@ pub(crate) fn spawn_editor_worker(
     doc_path: Option<PathBuf>,
     cx: &mut Context<Editor>,
 ) -> (Arc<DocumentSession>, gpui::Task<()>) {
-    let session = DocumentSession::new_with_theme(cx.theme().is_dark());
+    let session = DocumentSession::new(cx.theme().is_dark());
     let worker_session = session.clone();
     let prepare_work = cx
         .background_executor()

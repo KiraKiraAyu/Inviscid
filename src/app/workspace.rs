@@ -18,7 +18,7 @@ use crate::buffer::{Position, SourceLine};
 use crate::config::{AppConfig, WorkspaceState};
 use crate::editor::Editor;
 use crate::editor::find_bar::FindBar;
-use crate::theme::{DEFAULT_THEME, ThemeManager};
+use crate::theme::{ActiveTheme, DEFAULT_THEME, ThemeManager};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelResizeTarget {
@@ -582,7 +582,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Task<()> {
         let requested_path = path.clone();
-        let session = crate::editor::loading::DocumentSession::new();
+        let session = crate::editor::loading::DocumentSession::new(cx.theme().is_dark());
         let mut updates = session.updates.subscribe();
         let session_work =
             crate::editor::loading::spawn_session(&session, path, cx.background_executor());
@@ -2872,6 +2872,32 @@ mod tests {
         ws.read_with(cx, |ws, cx| {
             let tabs_meta = ws.get_tabs_meta(cx);
             assert!(!tabs_meta[1].is_loading);
+        });
+    }
+
+    #[gpui::test]
+    fn test_spawn_file_load_initializes_session_with_active_dark_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut config = AppConfig::default();
+            config.theme = "Catppuccin Mocha".to_string();
+            let theme_manager = ThemeManager::from_config(&config);
+            assert!(theme_manager.theme().is_dark());
+            cx.set_global(theme_manager);
+            cx.set_global(config);
+        });
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("dark.md");
+        std::fs::write(&path, "# Dark\n\nbody\n").unwrap();
+
+        let (ws, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(path.clone()), cx));
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            let editor = ws.tabs[0].editor.read(cx);
+            assert!(!editor.is_loading());
+            assert_eq!(editor.prepared_snapshot_is_dark(), Some(true));
         });
     }
 }
