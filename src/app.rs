@@ -8,6 +8,7 @@ pub(crate) mod image_cache;
 pub mod lifecycle;
 pub(crate) mod menu;
 pub mod message_history;
+pub mod open_urls;
 pub(crate) mod outline_panel;
 pub mod project_panel;
 pub(crate) mod search_panel;
