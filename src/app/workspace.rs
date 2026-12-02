@@ -610,10 +610,23 @@ impl Workspace {
                             }
                             return false;
                         }
+                        let (was_loading, was_read_only, was_editable) = {
+                            let ed = editor.read(cx);
+                            (ed.is_loading(), ed.is_read_only(), ed.is_editable())
+                        };
                         editor.update(cx, |editor, cx| {
                             editor.install_publication(&session, result, cx)
                         });
-                        workspace.sync_active_editor_state(cx);
+                        let (is_loading, is_read_only, is_editable) = {
+                            let ed = editor.read(cx);
+                            (ed.is_loading(), ed.is_read_only(), ed.is_editable())
+                        };
+                        if was_loading != is_loading
+                            || was_read_only != is_read_only
+                            || was_editable != is_editable
+                        {
+                            workspace.sync_tab_bar(cx);
+                        }
                         true
                     })
                     .unwrap_or(false);
@@ -2809,6 +2822,56 @@ mod tests {
         ws.read_with(cx, |ws, cx| {
             assert!(!ws.project_panel.read(cx).has_filter_index_activity());
             assert!(!ws.file_index.is_populated());
+        });
+    }
+
+    #[gpui::test]
+    fn test_background_tab_load_does_not_reset_active_editor_cursor_blink(
+        cx: &mut TestAppContext,
+    ) {
+        init_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path().to_path_buf();
+        let active_path = root.join("active.md");
+        let bg_path = root.join("background.md");
+        std::fs::write(&active_path, "# Active\n\nhello\n").unwrap();
+        // Large enough (> 64 KiB) to stream multiple chunks through DocumentSession.
+        std::fs::write(&bg_path, "background line\n".repeat(12_000)).unwrap();
+
+        let (ws, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(active_path.clone()), cx));
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        // Open background file (spawns load task) and immediately switch back to tab 0 before it runs.
+        ws.update(cx, |ws, cx| {
+            ws.open_file(bg_path.clone(), cx);
+            ws.switch_tab(0, cx);
+        });
+        cx.run_until_parked();
+
+        let (active_editor, bg_editor, epoch_before) = ws.read_with(cx, |ws, cx| {
+            let active = ws.tabs[0].editor.clone();
+            let bg = ws.tabs[1].editor.clone();
+            let epoch = active.read(cx).blink_epoch;
+            (active, bg, epoch)
+        });
+
+        // Drive background streaming and publication to completion.
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        bg_editor.read_with(cx, |ed, _| {
+            assert!(!ed.is_loading(), "background tab should finish loading");
+        });
+        active_editor.read_with(cx, |ed, _| {
+            assert_eq!(
+                ed.blink_epoch, epoch_before,
+                "background tab publications must not reset active editor cursor blink"
+            );
+        });
+        ws.read_with(cx, |ws, cx| {
+            let tabs_meta = ws.get_tabs_meta(cx);
+            assert!(!tabs_meta[1].is_loading);
         });
     }
 }
