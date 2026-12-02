@@ -1995,3 +1995,22 @@ fn backslash_escape_disclosure_and_selection_boundary() {
     assert!(slash.is_visible_for_selection(true, 3, false, true));
     assert!(slash.is_visible(false, 0, true));
 }
+
+#[test]
+fn table_split_raw_cells_preserves_escaped_trailing_pipe() {
+    use super::table::{parse_table_row_cells, split_raw_cells};
+
+    assert_eq!(split_raw_cells(r"| a | b \|"), vec![" a ", r" b \|"]);
+    assert_eq!(split_raw_cells(r"| a | b \\|"), vec![" a ", r" b \\"]);
+    assert_eq!(split_raw_cells(r"| a \| b | c |"), vec![r" a \| b ", " c "]);
+
+    let cells = parse_table_row_cells(r"| a | b \|");
+    assert_eq!(cells.len(), 2);
+    let cell_visible: String = cells[1]
+        .spans
+        .iter()
+        .filter(|s| !s.is_marker())
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(cell_visible, "b |");
+}

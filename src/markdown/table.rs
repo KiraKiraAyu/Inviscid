@@ -59,10 +59,26 @@ fn find_matching_backtick_span_end(content: &str, start: usize) -> Option<usize>
     None
 }
 
+fn strip_unescaped_trailing_pipe(s: &str) -> &str {
+    let Some(without_pipe) = s.strip_suffix('|') else {
+        return s;
+    };
+    let slash_count = without_pipe
+        .bytes()
+        .rev()
+        .take_while(|&b| b == b'\\')
+        .count();
+    if slash_count % 2 == 1 {
+        s
+    } else {
+        without_pipe
+    }
+}
+
 pub fn split_raw_cells(line: &str) -> Vec<&str> {
     let trimmed = line.trim();
     let content = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let content = content.strip_suffix('|').unwrap_or(content);
+    let content = strip_unescaped_trailing_pipe(content);
 
     let mut cells = Vec::new();
     let mut last_idx = 0;
