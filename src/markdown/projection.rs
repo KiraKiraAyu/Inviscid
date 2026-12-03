@@ -7,14 +7,16 @@ use super::table::{get_table_metadata, is_table_delimiter_row, parse_source_tabl
 use crate::buffer::{LineSource, Position, SourceLine, StructureIndex, TextBuffer};
 use std::ops::Range;
 
-/// Logical block abstraction shared by Live Preview layout, cursor navigation,
+/// Logical inner block abstraction shared by Live Preview layout, cursor navigation,
 /// hit-testing, and structural editing.
+///
+/// Blockquote containers are represented orthogonally via [`ProjectedBlock::quote_depth`]
+/// rather than as a mutually-exclusive block kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectedBlockKind {
     Paragraph,
     Heading { level: u8 },
     ListItem,
-    Quote,
     ThematicBreak,
     CodeBlock { is_mermaid: bool },
     MathBlock,
@@ -26,6 +28,8 @@ pub enum ProjectedBlockKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedBlock {
     pub kind: ProjectedBlockKind,
+    /// Outer blockquote nesting depth (`0` at top level, `1` inside `> `, etc.).
+    pub quote_depth: usize,
     /// Full source line range (exclusive end), including structural delimiters.
     pub source_range: Range<SourceLine>,
     /// Line range (exclusive end) allowed to host editable content in Live Preview.
@@ -119,6 +123,7 @@ impl ProjectedBlock {
         quote_bytes: usize,
     ) -> usize {
         let raw_chars = raw.chars().count();
+        let quote_chars = raw[..quote_bytes].chars().count().min(raw_chars);
         match self.kind {
             ProjectedBlockKind::CodeBlock { .. } => {
                 if line == self.source_range.start {
@@ -131,14 +136,14 @@ impl ProjectedBlock {
                             .min(raw_chars);
                     }
                 }
-                0
+                quote_chars
             }
-            ProjectedBlockKind::MathBlock => raw[..quote_bytes].chars().count().min(raw_chars),
+            ProjectedBlockKind::MathBlock => quote_chars,
             ProjectedBlockKind::Table { .. } => {
                 let cells = parse_source_table_row_cells(raw);
                 cells
                     .first()
-                    .map_or(0, |cell| cell.col_range.0)
+                    .map_or(quote_chars, |cell| cell.col_range.0)
                     .min(raw_chars)
             }
             ProjectedBlockKind::Heading { .. } | ProjectedBlockKind::ListItem => {
@@ -147,10 +152,8 @@ impl ProjectedBlock {
                 let total_bytes = (quote_bytes + inner_prefix).min(raw.len());
                 raw[..total_bytes].chars().count().min(raw_chars)
             }
-            ProjectedBlockKind::Quote => raw[..quote_bytes].chars().count().min(raw_chars),
-            ProjectedBlockKind::Paragraph
-            | ProjectedBlockKind::ThematicBreak
-            | ProjectedBlockKind::BlankSeparator => 0,
+            ProjectedBlockKind::Paragraph | ProjectedBlockKind::ThematicBreak => quote_chars,
+            ProjectedBlockKind::BlankSeparator => 0,
         }
     }
 }
@@ -185,6 +188,7 @@ pub(crate) fn block_at(
             kind: ProjectedBlockKind::CodeBlock {
                 is_mermaid: is_mermaid_language(&opener),
             },
+            quote_depth: index.quote_depth(line),
             source_range,
             editable_lines,
             is_enclosed_container,
@@ -200,6 +204,7 @@ pub(crate) fn block_at(
         };
         return Some(ProjectedBlock {
             kind: ProjectedBlockKind::MathBlock,
+            quote_depth: index.quote_depth(line),
             source_range,
             editable_lines,
             is_enclosed_container,
@@ -207,10 +212,15 @@ pub(crate) fn block_at(
     }
 
     let raw = lines.source_line(line);
-    if raw.trim().is_empty() {
+    let quote_bytes = index.quote_prefix(line).min(raw.len());
+    let quote_depth = index.quote_depth(line);
+    let inner = &raw[quote_bytes..];
+
+    if inner.trim().is_empty() {
         if local_separator(lines, index, line.index()) {
             return Some(ProjectedBlock {
                 kind: ProjectedBlockKind::BlankSeparator,
+                quote_depth,
                 source_range: line..(line + 1),
                 editable_lines: line..line,
                 is_enclosed_container: false,
@@ -218,6 +228,7 @@ pub(crate) fn block_at(
         }
         return Some(ProjectedBlock {
             kind: ProjectedBlockKind::Paragraph,
+            quote_depth,
             source_range: line..(line + 1),
             editable_lines: line..(line + 1),
             is_enclosed_container: false,
@@ -229,24 +240,22 @@ pub(crate) fn block_at(
             kind: ProjectedBlockKind::Table {
                 delimiter_line: meta.delimiter_line,
             },
+            quote_depth,
             source_range: meta.header_line..(meta.last_table_line + 1),
             editable_lines: meta.header_line..(meta.last_table_line + 1),
             is_enclosed_container: true,
         });
     }
 
-    let quote_bytes = index.quote_prefix(line).min(raw.len());
-    Some(classify_single_line_block(line, &raw, quote_bytes))
+    Some(classify_single_line_block(line, inner, quote_depth))
 }
 
 fn classify_single_line_block(
     line: SourceLine,
-    raw: &str,
-    quote_bytes: usize,
+    inner: &str,
+    quote_depth: usize,
 ) -> ProjectedBlock {
-    let trimmed = raw.trim();
-    let inner = &raw[quote_bytes..];
-    let kind = if is_thematic_break(trimmed) {
+    let kind = if is_thematic_break(inner.trim()) {
         ProjectedBlockKind::ThematicBreak
     } else if let Some(prefix) = parse_block_prefix(inner) {
         match prefix.kind {
@@ -254,17 +263,15 @@ fn classify_single_line_block(
             BlockPrefix::Task { .. } | BlockPrefix::Bullet { .. } | BlockPrefix::Ordered { .. } => {
                 ProjectedBlockKind::ListItem
             }
-            BlockPrefix::Quote => ProjectedBlockKind::Quote,
-            BlockPrefix::Fence { .. } => ProjectedBlockKind::Paragraph,
+            BlockPrefix::Quote | BlockPrefix::Fence { .. } => ProjectedBlockKind::Paragraph,
         }
-    } else if quote_bytes > 0 {
-        ProjectedBlockKind::Quote
     } else {
         ProjectedBlockKind::Paragraph
     };
 
     ProjectedBlock {
         kind,
+        quote_depth,
         source_range: line..(line + 1),
         editable_lines: line..(line + 1),
         is_enclosed_container: false,

@@ -1132,7 +1132,7 @@ impl Editor {
             let (start, end) = buffer.selection().range();
             if start.line == end.line {
                 if let Some(line) = buffer.line(start.line) {
-                    let prefix_len = crate::markdown::get_block_prefix_len(&line);
+                    let prefix_len = crate::markdown::live_line_prefix_len(buffer, start.line);
                     let char_count = line.chars().count();
                     if start.col <= prefix_len && end.col == char_count {
                         let end_col = end.col.min(char_count);
@@ -1142,9 +1142,11 @@ impl Editor {
             } else {
                 let mut res = Vec::with_capacity(end.line - start.line + 1);
                 for line_idx in start.line.index()..=end.line.index() {
-                    if let Some(line) = buffer.line(crate::buffer::SourceLine::new(line_idx)) {
+                    let source_line = crate::buffer::SourceLine::new(line_idx);
+                    if let Some(line) = buffer.line(source_line) {
                         if line_idx == start.line.index() {
-                            let prefix_len = crate::markdown::get_block_prefix_len(&line);
+                            let prefix_len =
+                                crate::markdown::live_line_prefix_len(buffer, source_line);
                             let actual_start_col = if start.col <= prefix_len {
                                 0
                             } else {

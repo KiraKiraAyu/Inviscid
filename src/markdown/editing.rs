@@ -1,7 +1,10 @@
-use super::indent::{bare_quote_prefix_len, leading_indent_len, quote_prefix_len};
+use super::indent::{
+    bare_quote_prefix_len, canonical_quote_prefix, canonical_quote_prefix_with_depth,
+    quote_prefix_len, quote_prefix_len_for_depth,
+};
 use super::prefix::{
-    BlockPrefix, ParsedPrefix, get_block_prefix_len, get_smart_continuation_prefix,
-    is_thematic_break, parse_block_prefix, parse_heading_prefix,
+    BlockPrefix, get_block_prefix_len, get_smart_continuation_prefix, is_thematic_break,
+    parse_block_prefix, parse_heading_prefix,
 };
 use super::projection::{
     ProjectedBlock, ProjectedBlockKind, adjacent_buffer_live_editable_line, block_at_buffer,
@@ -14,6 +17,35 @@ use crate::buffer::{
     LineSource, Position, Selection, SourceLine, TextBuffer, char_col_to_byte_offset,
     remove_char_at_col,
 };
+
+fn buffer_line_quote_prefix_bytes(buffer: &TextBuffer, line: SourceLine, text: &str) -> usize {
+    if quote_prefix_len(text) == 0 && bare_quote_prefix_len(text) == 0 {
+        return 0;
+    }
+    buffer
+        .line_index()
+        .structure()
+        .quote_prefix(line)
+        .min(text.len())
+}
+
+/// Returns the character column where editable content begins on `line` in Live Preview,
+/// combining any active outer blockquote prefix with the inner block prefix.
+pub(crate) fn live_line_prefix_len(buffer: &TextBuffer, line: SourceLine) -> usize {
+    let text = buffer.line_text(line).unwrap_or_default();
+    let quote_bytes = buffer_line_quote_prefix_bytes(buffer, line, &text);
+    let in_code_body = buffer
+        .line_index()
+        .fence_range(line)
+        .is_some_and(|(open, _)| line > open);
+    let inner_prefix = if in_code_body {
+        0
+    } else {
+        get_block_prefix_len(&text[quote_bytes..])
+    };
+    let total_bytes = (quote_bytes + inner_prefix).min(text.len());
+    text[..total_bytes].chars().count()
+}
 
 /// Live Preview editing and structural cursor policy over a [`TextBuffer`].
 ///
@@ -43,18 +75,34 @@ impl<'a> LiveBuffer<'a> {
     }
 
     fn line_block_prefix_len(&self, line: SourceLine) -> usize {
-        let text = self.buffer.line_text(line).unwrap_or_default();
-        let prefix = get_block_prefix_len(&text);
-        if bare_quote_prefix_len(&text) > 0 {
-            let quote_bytes = self.buffer.line_index().structure().quote_prefix(line);
-            if quote_bytes > 0 {
-                return text[..quote_bytes.min(text.len())]
-                    .chars()
-                    .count()
-                    .max(prefix);
-            }
+        live_line_prefix_len(self.buffer, line)
+    }
+
+    fn line_quote_prefix_bytes(&self, line: SourceLine, text: &str) -> usize {
+        buffer_line_quote_prefix_bytes(self.buffer, line, text)
+    }
+
+    fn is_blank_at_depth(&self, line: SourceLine, depth: usize) -> bool {
+        if line.index() >= self.buffer.line_count() {
+            return false;
         }
-        prefix
+        let index = self.buffer.line_index();
+        let structure = index.structure();
+        if structure.quote_depth(line) != depth {
+            return false;
+        }
+        let text = self.buffer.source_line(line);
+        let quote_bytes = structure.quote_prefix(line).min(text.len());
+        text[quote_bytes..].trim().is_empty()
+    }
+
+    fn is_separator_at_depth(&self, line: SourceLine, depth: usize) -> bool {
+        if line.index() >= self.buffer.line_count() {
+            return false;
+        }
+        self.block_at(line).is_some_and(|b| {
+            matches!(b.kind, ProjectedBlockKind::BlankSeparator) && b.quote_depth == depth
+        })
     }
 
     fn adjacent_editable(&self, from_line: SourceLine, forward: bool) -> Option<SourceLine> {
@@ -295,9 +343,13 @@ impl<'a> LiveBuffer<'a> {
 
         let target_line = self.adjacent_editable(pos.line, is_down);
         let new_pos = if let Some(target) = target_line {
-            let target_text = self.buffer.line_text(target).unwrap_or_default();
             let prefix = self.line_block_prefix_len(target);
-            let col = if target_text.trim_start().starts_with("```") {
+            let is_opening_fence = self
+                .buffer
+                .line_index()
+                .fence_range(target)
+                .is_some_and(|(open, _)| target == open);
+            let col = if is_opening_fence {
                 self.buffer.line_len(target)
             } else {
                 goal.max(prefix).min(self.buffer.line_len(target))
@@ -340,7 +392,7 @@ impl<'a> LiveBuffer<'a> {
         if self.buffer.selection().is_empty() {
             let pos = self.buffer.selection().head;
             let fence_hint = FenceHint::from_buffer(self.buffer, pos.line);
-            let edit = newline_edit(self.buffer, fence_hint, pos.line, pos.col);
+            let edit = newline_edit_in_container(self.buffer, fence_hint, pos.line, pos.col);
             self.buffer.replace_line_range(
                 edit.start,
                 edit.remove_count,
@@ -358,7 +410,7 @@ impl<'a> LiveBuffer<'a> {
         );
         let overlay = SelectionDeleted::new(self.buffer, start, end);
         let fence_hint = FenceHint::scan(&overlay, start.line);
-        let edit = newline_edit(&overlay, fence_hint, start.line, start.col);
+        let edit = newline_edit_in_container(&overlay, fence_hint, start.line, start.col);
         let (from, remove_count, inserted) =
             overlay.compose(edit.start, edit.remove_count, edit.inserted);
         self.buffer.replace_line_range(
@@ -427,9 +479,13 @@ impl<'a> LiveBuffer<'a> {
             return None;
         }
 
-        let pos = Position::new(end, 0);
+        let opener = self.buffer.line_text(start).unwrap_or_default();
+        let quote_bytes = self.line_quote_prefix_bytes(start, &opener);
+        let prefix = canonical_quote_prefix(&opener[..quote_bytes]);
+        let col = prefix.chars().count();
+        let pos = Position::new(end, col);
         self.buffer
-            .replace_line_range(end, 0, vec![String::new()], Selection::cursor(pos));
+            .replace_line_range(end, 0, vec![prefix], Selection::cursor(pos));
         Some(pos)
     }
 
@@ -453,30 +509,48 @@ impl<'a> LiveBuffer<'a> {
         {
             return;
         }
-        if pos.col == 0 && self.is_prev_math_boundary(pos.line) {
+
+        let line = self.buffer.line_text(pos.line).unwrap_or_default();
+        let quote_bytes = self.line_quote_prefix_bytes(pos.line, &line);
+        let quote_depth = self.buffer.line_index().structure().quote_depth(pos.line);
+        let quote_chars = line[..quote_bytes].chars().count();
+        let inner = &line[quote_bytes..];
+        let inner_col = pos.col.saturating_sub(quote_chars);
+
+        if quote_depth == 0 && pos.col == 0 && self.is_prev_math_boundary(pos.line) {
             return;
         }
 
-        let line = self.buffer.line_text(pos.line).unwrap_or_default();
         if block
             .as_ref()
             .is_some_and(|b| matches!(b.kind, ProjectedBlockKind::ThematicBreak))
         {
-            let blank_after = (pos.line + 1).index() < self.buffer.line_count()
-                && self.buffer.source_line(pos.line + 1).trim().is_empty();
-            if pos.line.index() > 0 && self.buffer.source_line(pos.line - 1).trim().is_empty() {
-                self.buffer.replace_line_range(
-                    pos.line,
-                    1 + usize::from(blank_after),
-                    vec![],
-                    Selection::cursor(Position::new(pos.line - 1, 0)),
-                );
+            if quote_depth == 0 {
+                let blank_after = (pos.line + 1).index() < self.buffer.line_count()
+                    && self.buffer.source_line(pos.line + 1).trim().is_empty();
+                if pos.line.index() > 0 && self.buffer.source_line(pos.line - 1).trim().is_empty() {
+                    self.buffer.replace_line_range(
+                        pos.line,
+                        1 + usize::from(blank_after),
+                        vec![],
+                        Selection::cursor(Position::new(pos.line - 1, 0)),
+                    );
+                } else {
+                    self.buffer.replace_line_range(
+                        pos.line,
+                        1 + usize::from(blank_after),
+                        vec![String::new()],
+                        Selection::cursor(Position::new(pos.line, 0)),
+                    );
+                }
             } else {
+                let canonical = canonical_quote_prefix(&line[..quote_bytes]);
+                let canonical_chars = canonical.chars().count();
                 self.buffer.replace_line_range(
                     pos.line,
-                    1 + usize::from(blank_after),
-                    vec![String::new()],
-                    Selection::cursor(Position::new(pos.line, 0)),
+                    1,
+                    vec![canonical],
+                    Selection::cursor(Position::new(pos.line, canonical_chars)),
                 );
             }
             return;
@@ -495,74 +569,114 @@ impl<'a> LiveBuffer<'a> {
             return;
         }
 
-        let leading_spaces = line.chars().take_while(|c| *c == ' ').count();
-        if pos.col >= 4 && pos.col <= leading_spaces {
-            let spaces = if pos.col % 4 == 0 { 4 } else { pos.col % 4 };
-            self.buffer
-                .replace_range((Position::new(pos.line, pos.col - spaces), pos), "");
-            return;
-        }
-
         if let Some(ref b) = block
             && matches!(b.kind, ProjectedBlockKind::CodeBlock { .. })
             && b.is_enclosed_container
             && b.source_range.end.index() - b.source_range.start.index() == 3
             && pos.line == b.source_range.start + 1
-            && line.is_empty()
+            && inner.is_empty()
         {
             let start = pos.line - 1;
-            let blank_after = (pos.line + 2).index() < self.buffer.line_count()
-                && self.buffer.source_line(pos.line + 2).trim().is_empty();
+            let canonical = canonical_quote_prefix(&line[..quote_bytes]);
+            let canonical_chars = canonical.chars().count();
+            let blank_after = self.is_blank_at_depth(pos.line + 2, quote_depth);
             let blank_before =
-                start.index() > 0 && self.buffer.source_line(start - 1).trim().is_empty();
+                start.index() > 0 && self.is_blank_at_depth(start - 1, quote_depth);
+            let target_line = if blank_before { start - 1 } else { start };
+            let target_col = if blank_before {
+                let prev = self.buffer.source_line(target_line);
+                let prev_qb = self.line_quote_prefix_bytes(target_line, &prev);
+                prev[..prev_qb].chars().count()
+            } else {
+                canonical_chars
+            };
             self.buffer.replace_line_range(
                 start,
                 3 + usize::from(blank_after),
-                vec![String::new(); if blank_before { 1 } else { 2 }],
-                Selection::cursor(Position::new(
-                    if blank_before { start - 1 } else { start },
-                    0,
-                )),
+                vec![canonical; if blank_before { 1 } else { 2 }],
+                Selection::cursor(Position::new(target_line, target_col)),
             );
             return;
         }
 
-        let block_prefix = parse_block_prefix(&line).or_else(|| {
-            if bare_quote_prefix_len(&line) > 0 {
-                let quote_bytes = self.buffer.line_index().structure().quote_prefix(pos.line);
-                if quote_bytes > 0 {
-                    return Some(ParsedPrefix {
-                        kind: BlockPrefix::Quote,
-                        total_len: line[..quote_bytes.min(line.len())].chars().count(),
-                        leading_spaces: leading_indent_len(&line),
-                    });
-                }
-            }
-            None
+        let in_code_body = block.as_ref().is_some_and(|b| {
+            matches!(b.kind, ProjectedBlockKind::CodeBlock { .. })
+                && pos.line > b.source_range.start
         });
-        if let Some(prefix) = block_prefix
-            && !matches!(prefix.kind, BlockPrefix::Fence { .. })
-            && pos.col <= prefix.total_len
+        let in_math_body = block.as_ref().is_some_and(|b| {
+            matches!(b.kind, ProjectedBlockKind::MathBlock) && !b.is_math_delimiter(pos.line)
+        });
+
+        // Inside a quoted code or math body, Backspace at the start of the inner
+        // content merges into the previous body line (or stops at the opening
+        // delimiter) rather than stripping the outer blockquote marker.
+        if quote_depth > 0 && pos.col <= quote_chars && (in_code_body || in_math_body) {
+            let first_body = block
+                .as_ref()
+                .map_or(pos.line, |b| b.source_range.start + 1);
+            if pos.line > first_body {
+                let prev = pos.line - 1;
+                self.buffer.replace_range(
+                    (
+                        Position::new(prev, self.buffer.line_len(prev)),
+                        Position::new(pos.line, quote_chars),
+                    ),
+                    "",
+                );
+            }
+            return;
+        }
+
+        let inner_leading_spaces = inner.chars().take_while(|c| *c == ' ').count();
+        if inner_col >= 4 && inner_col <= inner_leading_spaces {
+            let spaces = if inner_col % 4 == 0 { 4 } else { inner_col % 4 };
+            self.buffer
+                .replace_range((Position::new(pos.line, pos.col - spaces), pos), "");
+            return;
+        }
+
+        // Layer 1: strip an inner block prefix (heading / list) while preserving
+        // any outer blockquote prefix.
+        if !in_code_body
+            && !in_math_body
+            && let Some(inner_prefix) = parse_block_prefix(inner)
+            && !matches!(
+                inner_prefix.kind,
+                BlockPrefix::Fence { .. } | BlockPrefix::Quote
+            )
+            && inner_col <= inner_prefix.total_len
         {
-            let split = char_col_to_byte_offset(&line, prefix.total_len);
-            let leading = char_col_to_byte_offset(&line, prefix.leading_spaces);
-            let content = format!("{}{}", &line[..leading], &line[split..]);
-            let is_list_or_quote = matches!(
-                prefix.kind,
-                BlockPrefix::Task { .. }
-                    | BlockPrefix::Bullet { .. }
-                    | BlockPrefix::Ordered { .. }
-                    | BlockPrefix::Quote
+            let split = char_col_to_byte_offset(inner, inner_prefix.total_len);
+            let leading = char_col_to_byte_offset(inner, inner_prefix.leading_spaces);
+            let orig_quote = &line[..quote_bytes];
+            let content = format!("{orig_quote}{}{}", &inner[..leading], &inner[split..]);
+            let is_list = matches!(
+                inner_prefix.kind,
+                BlockPrefix::Task { .. } | BlockPrefix::Bullet { .. } | BlockPrefix::Ordered { .. }
             );
-            let (inserted, cursor_line) = if is_list_or_quote
-                && pos.line.index() > 0
-                && !self.buffer.source_line(pos.line - 1).trim().is_empty()
-            {
-                let mut inserted = vec![String::new(), content];
-                if (pos.line + 1).index() >= self.buffer.line_count()
-                    || !self.buffer.source_line(pos.line + 1).trim().is_empty()
-                {
-                    inserted.push(String::new());
+            let sep = canonical_quote_prefix(orig_quote);
+            let prev_has_same_container_content = pos.line.index() > 0 && {
+                let prev = pos.line - 1;
+                if quote_depth == 0 {
+                    !self.buffer.source_line(prev).trim().is_empty()
+                } else {
+                    self.buffer.line_index().structure().quote_depth(prev) >= quote_depth
+                        && !self.is_blank_at_depth(prev, quote_depth)
+                }
+            };
+            let next_needs_sep = (pos.line + 1).index() >= self.buffer.line_count() || {
+                let next = pos.line + 1;
+                if quote_depth == 0 {
+                    !self.buffer.source_line(next).trim().is_empty()
+                } else {
+                    self.buffer.line_index().structure().quote_depth(next) >= quote_depth
+                        && !self.is_blank_at_depth(next, quote_depth)
+                }
+            };
+            let (inserted, cursor_line) = if is_list && prev_has_same_container_content {
+                let mut inserted = vec![sep.clone(), content];
+                if next_needs_sep {
+                    inserted.push(sep);
                 }
                 (inserted, pos.line + 1)
             } else {
@@ -572,7 +686,61 @@ impl<'a> LiveBuffer<'a> {
                 pos.line,
                 1,
                 inserted,
-                Selection::cursor(Position::new(cursor_line, prefix.leading_spaces)),
+                Selection::cursor(Position::new(
+                    cursor_line,
+                    quote_chars + inner_prefix.leading_spaces,
+                )),
+            );
+            return;
+        }
+
+        // Layer 2: strip one outer blockquote layer (`> > ` -> `> `, `> ` -> ``),
+        // absorbing adjacent same-depth BlankSeparators so no dangling `> ` lines remain.
+        if quote_depth > 0 && pos.col <= quote_chars {
+            let parent_depth = quote_depth - 1;
+            let parent_prefix =
+                canonical_quote_prefix_with_depth(&line[..quote_bytes], parent_depth);
+            let parent_prefix_chars = parent_prefix.chars().count();
+            let content = format!("{parent_prefix}{inner}");
+
+            let prev_is_same_depth_sep =
+                pos.line.index() > 0 && self.is_separator_at_depth(pos.line - 1, quote_depth);
+            let next_is_same_depth_sep = (pos.line + 1).index() < self.buffer.line_count()
+                && self.is_separator_at_depth(pos.line + 1, quote_depth);
+
+            let replace_start = if prev_is_same_depth_sep {
+                pos.line - 1
+            } else {
+                pos.line
+            };
+            let remove_count =
+                1 + usize::from(prev_is_same_depth_sep) + usize::from(next_is_same_depth_sep);
+            let after_idx = pos.line.index() + 1 + usize::from(next_is_same_depth_sep);
+
+            let need_leading_sep = if prev_is_same_depth_sep {
+                replace_start.index() > 0
+                    && !self.is_blank_at_depth(replace_start - 1, parent_depth)
+            } else {
+                pos.line.index() > 0 && !self.is_blank_at_depth(pos.line - 1, parent_depth)
+            };
+            let need_trailing_sep = after_idx < self.buffer.line_count()
+                && !self.is_blank_at_depth(SourceLine::new(after_idx), parent_depth);
+
+            let mut inserted = Vec::with_capacity(3);
+            if need_leading_sep {
+                inserted.push(parent_prefix.clone());
+            }
+            let cursor_line = replace_start + inserted.len();
+            inserted.push(content);
+            if need_trailing_sep {
+                inserted.push(parent_prefix);
+            }
+
+            self.buffer.replace_line_range(
+                replace_start,
+                remove_count,
+                inserted,
+                Selection::cursor(Position::new(cursor_line, parent_prefix_chars)),
             );
             return;
         }
@@ -644,11 +812,15 @@ impl<'a> LiveBuffer<'a> {
         }
 
         if matches!(block.kind, ProjectedBlockKind::ThematicBreak) {
+            let line = self.buffer.line_text(pos.line).unwrap_or_default();
+            let quote_bytes = self.line_quote_prefix_bytes(pos.line, &line);
+            let replacement = canonical_quote_prefix(&line[..quote_bytes]);
+            let col = replacement.chars().count();
             self.buffer.replace_line_range(
                 pos.line,
                 1,
-                vec![String::new()],
-                Selection::cursor(Position::new(pos.line, 0)),
+                vec![replacement],
+                Selection::cursor(Position::new(pos.line, col)),
             );
             return;
         }
@@ -670,8 +842,26 @@ impl<'a> LiveBuffer<'a> {
             !self.is_next_math_boundary(pos.line)
         };
         if allow_merge {
+            let next_line = pos.line + 1;
+            if block.quote_depth > 0 {
+                if self.is_separator_at_depth(next_line, block.quote_depth) {
+                    self.buffer
+                        .replace_line_range(next_line, 1, vec![], Selection::cursor(pos));
+                    return;
+                }
+                if self.buffer.line_index().structure().quote_depth(next_line) >= block.quote_depth
+                {
+                    let next_text = self.buffer.source_line(next_line);
+                    let strip =
+                        quote_prefix_len_for_depth(&next_text, block.quote_depth).min(next_text.len());
+                    let next_col = next_text[..strip].chars().count();
+                    self.buffer
+                        .replace_range((pos, Position::new(next_line, next_col)), "");
+                    return;
+                }
+            }
             self.buffer
-                .replace_range((pos, Position::new(pos.line + 1, 0)), "");
+                .replace_range((pos, Position::new(next_line, 0)), "");
         }
     }
 
@@ -934,13 +1124,40 @@ struct NewlineEdit {
     cursor: Position,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MathDelimiterState {
+    Unclosed,
+    OpenerEmpty,
+    OpenerNonEmpty,
+    Closer,
+}
+
+fn math_delimiter_state(
+    line: SourceLine,
+    math_range: Option<(SourceLine, Option<SourceLine>)>,
+) -> MathDelimiterState {
+    let Some((start, Some(end))) = math_range else {
+        return MathDelimiterState::Unclosed;
+    };
+    if start != line {
+        MathDelimiterState::Closer
+    } else if end.index() == start.index() + 1 {
+        MathDelimiterState::OpenerEmpty
+    } else {
+        MathDelimiterState::OpenerNonEmpty
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FenceHint {
     in_fence_body: bool,
     fence_has_close: bool,
     in_math_body: bool,
-    math_range: Option<(SourceLine, Option<SourceLine>)>,
-    is_contextual_bare_quote: bool,
+    math_delimiter: MathDelimiterState,
+    quote_bytes: usize,
+    quote_depth: usize,
+    container_start: SourceLine,
+    container_end: SourceLine,
 }
 
 impl FenceHint {
@@ -949,23 +1166,56 @@ impl FenceHint {
         let structure = index.structure();
         let fence = structure.fence_range(line);
         let math_range = structure.math_range(line);
-        let is_contextual_bare_quote = buffer.line_text(line).is_some_and(|text| {
-            bare_quote_prefix_len(&text) > 0 && structure.quote_prefix(line) == text.len()
-        });
+        let text = buffer.line_text(line).unwrap_or_default();
+        let quote_bytes = structure.quote_prefix(line).min(text.len());
+        let quote_depth = structure.quote_depth(line);
+        let line_count = buffer.line_count();
+
+        let (container_start, container_end) = if quote_depth == 0 {
+            (SourceLine::new(0), SourceLine::new(line_count))
+        } else {
+            let start = if line.index() == 0 {
+                0
+            } else if let Some((blank_range, preceded_by_content)) =
+                structure.container_blank_range(line.index() - 1)
+                && structure.quote_depth(line - 1) == quote_depth
+            {
+                if preceded_by_content {
+                    blank_range.start - 1
+                } else {
+                    blank_range.start
+                }
+            } else if structure.quote_depth(line - 1) >= quote_depth {
+                line.index() - 1
+            } else {
+                line.index()
+            };
+            let mut end = (line.index() + 1).min(line_count);
+            let limit = (line.index() + 3).min(line_count);
+            while end < limit && structure.quote_depth(SourceLine::new(end)) >= quote_depth {
+                end += 1;
+            }
+            (SourceLine::new(start), SourceLine::new(end))
+        };
+
         Self {
             in_fence_body: fence.is_some_and(|(open, _)| line > open),
             fence_has_close: fence.is_some_and(|(_, close)| close.is_some()),
             in_math_body: math_range.is_some_and(|(open, _)| line > open),
-            math_range,
-            is_contextual_bare_quote,
+            math_delimiter: math_delimiter_state(line, math_range),
+            quote_bytes,
+            quote_depth,
+            container_start,
+            container_end,
         }
     }
 
     fn scan(lines: &(impl LineSource + ?Sized), line: SourceLine) -> Self {
         let target = line.index();
+        let line_count = lines.line_count();
         let mut suppressed = Vec::new();
 
-        let (target_fence, math_range, is_contextual_bare_quote) = loop {
+        let (target_fence, math_range, quote_bytes, quote_depth, container_start, container_end) = loop {
             let mut in_raw_code = false;
             let mut in_quoted_code = false;
             let mut in_math = false;
@@ -974,9 +1224,16 @@ impl FenceHint {
             let mut active_math: Option<usize> = None;
             let mut target_fence: Option<(usize, bool)> = None;
             let mut math_range: Option<(SourceLine, Option<SourceLine>)> = None;
-            let mut target_bare_quote = false;
+            let mut target_qp = 0usize;
+            let mut target_depth = 0usize;
+            let mut container_start = 0usize;
+            let mut container_end = line_count;
+            let mut prev_depth = 0usize;
+            let mut prev_is_blank = false;
+            let mut blank_run_start = 0usize;
+            let mut blank_run_preceded = false;
 
-            for idx in 0..lines.line_count() {
+            for idx in 0..line_count {
                 let text = lines.source_line(SourceLine::new(idx));
                 let mut raw = super::structure::classify(&text);
                 let mut projected = super::structure::classify(&text[raw.quote_prefix..]);
@@ -986,17 +1243,57 @@ impl FenceHint {
                     projected.is_fence = false;
                     projected.is_math_delim = false;
                 }
-                let qp = if in_raw_code || raw.is_fence {
-                    0
+                let (qp, depth) = if in_raw_code || raw.is_fence {
+                    (0, 0)
                 } else if raw.bare_quote_prefix > 0 && in_quote {
-                    raw.bare_quote_prefix
+                    (raw.bare_quote_prefix, raw.bare_quote_depth)
                 } else {
-                    raw.quote_prefix
+                    (raw.quote_prefix, raw.quote_depth)
                 };
+                let is_blank = if in_raw_code {
+                    raw.is_blank
+                } else if raw.bare_quote_prefix > 0 && !raw.is_fence {
+                    qp == raw.bare_quote_prefix
+                } else {
+                    projected.is_blank
+                };
+
                 if idx == target {
-                    target_bare_quote =
-                        !in_raw_code && !raw.is_fence && raw.bare_quote_prefix > 0 && in_quote;
+                    target_qp = qp;
+                    target_depth = depth;
+                    if depth > 0 {
+                        container_start = if target == 0 {
+                            0
+                        } else if prev_is_blank && prev_depth == depth {
+                            if blank_run_preceded {
+                                blank_run_start - 1
+                            } else {
+                                blank_run_start
+                            }
+                        } else if prev_depth >= depth {
+                            target - 1
+                        } else {
+                            target
+                        };
+                        container_end = (target + 1).min(line_count);
+                    }
+                } else if idx > target
+                    && idx < target + 3
+                    && target_depth > 0
+                    && container_end == idx
+                    && depth >= target_depth
+                {
+                    container_end = idx + 1;
                 }
+
+                if is_blank {
+                    if idx == 0 || !prev_is_blank || depth != prev_depth {
+                        blank_run_start = idx;
+                        blank_run_preceded = idx > 0 && prev_depth >= depth;
+                    }
+                }
+                prev_depth = depth;
+                prev_is_blank = is_blank;
                 in_quote = qp > 0;
 
                 if in_raw_code {
@@ -1037,7 +1334,7 @@ impl FenceHint {
                     active_math = Some(idx);
                 }
 
-                if idx > target && active_fence.is_none() && active_math.is_none() {
+                if idx >= target + 2 && active_fence.is_none() && active_math.is_none() {
                     break;
                 }
             }
@@ -1045,7 +1342,14 @@ impl FenceHint {
             if let Some(unclosed) = active_fence.or(active_math) {
                 suppressed.push(unclosed);
             } else {
-                break (target_fence, math_range, target_bare_quote);
+                break (
+                    target_fence,
+                    math_range,
+                    target_qp,
+                    target_depth,
+                    SourceLine::new(container_start),
+                    SourceLine::new(container_end),
+                );
             }
         };
 
@@ -1057,9 +1361,118 @@ impl FenceHint {
             in_fence_body,
             fence_has_close,
             in_math_body,
-            math_range,
-            is_contextual_bare_quote,
+            math_delimiter: math_delimiter_state(line, math_range),
+            quote_bytes,
+            quote_depth,
+            container_start,
+            container_end,
         }
+    }
+}
+
+/// View over a contiguous blockquote container slice `[start, end)` with the
+/// outer `depth` blockquote markers stripped from every line, allowing inner
+/// Markdown newline rules to execute identically to top-level Markdown.
+struct QuotedContainerSlice<'a, L: LineSource + ?Sized> {
+    lines: &'a L,
+    start: SourceLine,
+    end: SourceLine,
+    depth: usize,
+}
+
+impl<L: LineSource + ?Sized> LineSource for QuotedContainerSlice<'_, L> {
+    fn line_count(&self) -> usize {
+        self.end.index().saturating_sub(self.start.index())
+    }
+
+    fn source_line(&self, line: SourceLine) -> std::borrow::Cow<'_, str> {
+        let orig_line = self.start + line.index();
+        let raw = self.lines.source_line(orig_line);
+        let strip = quote_prefix_len_for_depth(&raw, self.depth).min(raw.len());
+        match raw {
+            std::borrow::Cow::Borrowed(text) => std::borrow::Cow::Borrowed(&text[strip..]),
+            std::borrow::Cow::Owned(text) if strip == 0 => std::borrow::Cow::Owned(text),
+            std::borrow::Cow::Owned(text) => std::borrow::Cow::Owned(text[strip..].to_owned()),
+        }
+    }
+}
+
+fn newline_edit_in_container(
+    lines: &(impl LineSource + ?Sized),
+    fence_hint: FenceHint,
+    line: SourceLine,
+    col: usize,
+) -> NewlineEdit {
+    if fence_hint.quote_depth == 0 {
+        return newline_edit(lines, fence_hint, line, col);
+    }
+
+    let raw_line = lines.source_line(line).into_owned();
+    let quote_bytes = fence_hint.quote_bytes.min(raw_line.len());
+    let quote_chars = raw_line[..quote_bytes].chars().count();
+    let orig_prefix = &raw_line[..quote_bytes];
+    let canonical = canonical_quote_prefix(orig_prefix);
+    let preserve_orig_prefix = orig_prefix.ends_with([' ', '\t']);
+
+    let slice = QuotedContainerSlice {
+        lines,
+        start: fence_hint.container_start,
+        end: fence_hint.container_end,
+        depth: fence_hint.quote_depth,
+    };
+    let inner_line = SourceLine::new(line.index() - fence_hint.container_start.index());
+    let inner_col = col.saturating_sub(quote_chars);
+    let inner_edit = newline_edit(&slice, fence_hint, inner_line, inner_col);
+
+    let prefix_for = |idx: usize, inner_text: &str| -> &str {
+        if preserve_orig_prefix
+            && idx == 0
+            && inner_edit.start == inner_line
+            && inner_edit.remove_count > 0
+            && !inner_text.is_empty()
+        {
+            orig_prefix
+        } else {
+            &canonical
+        }
+    };
+
+    let inserted: Vec<String> = inner_edit
+        .inserted
+        .iter()
+        .enumerate()
+        .map(|(idx, inner_text)| format!("{}{inner_text}", prefix_for(idx, inner_text)))
+        .collect();
+
+    let edit_start_idx = inner_edit.start.index();
+    let cursor_inner_idx = inner_edit.cursor.line.index();
+    let cursor_quote_chars =
+        if cursor_inner_idx >= edit_start_idx && cursor_inner_idx < edit_start_idx + inserted.len()
+        {
+            let inserted_idx = cursor_inner_idx - edit_start_idx;
+            prefix_for(inserted_idx, &inner_edit.inserted[inserted_idx])
+                .chars()
+                .count()
+        } else {
+            let orig_idx = if cursor_inner_idx < edit_start_idx {
+                fence_hint.container_start.index() + cursor_inner_idx
+            } else {
+                fence_hint.container_start.index() + cursor_inner_idx + inner_edit.remove_count
+                    - inserted.len()
+            };
+            let orig = lines.source_line(SourceLine::new(orig_idx));
+            let strip = quote_prefix_len_for_depth(&orig, fence_hint.quote_depth).min(orig.len());
+            orig[..strip].chars().count()
+        };
+
+    NewlineEdit {
+        start: fence_hint.container_start + edit_start_idx,
+        remove_count: inner_edit.remove_count,
+        inserted,
+        cursor: Position::new(
+            fence_hint.container_start + cursor_inner_idx,
+            cursor_quote_chars + inner_edit.cursor.col,
+        ),
     }
 }
 
@@ -1211,7 +1624,7 @@ fn newline_edit(
     }
 
     if trimmed == "$$" && col == current_chars_len {
-        return math_delimiter_edit(lines, line, fence_hint.math_range);
+        return math_delimiter_edit(lines, line, fence_hint.math_delimiter);
     }
     if is_thematic_break(trimmed) {
         return appended_block(lines, line);
@@ -1233,13 +1646,12 @@ fn newline_edit(
         };
     }
 
-    let empty_block_prefix = fence_hint.is_contextual_bare_quote
-        || parse_block_prefix(&current_line).is_some_and(|prefix| {
-            !matches!(
-                prefix.kind,
-                BlockPrefix::Heading { .. } | BlockPrefix::Fence { .. }
-            ) && current_chars_len <= prefix.total_len
-        });
+    let empty_block_prefix = parse_block_prefix(&current_line).is_some_and(|prefix| {
+        !matches!(
+            prefix.kind,
+            BlockPrefix::Heading { .. } | BlockPrefix::Fence { .. } | BlockPrefix::Quote
+        ) && current_chars_len <= prefix.total_len
+    });
     if empty_block_prefix {
         let next_is_blank =
             line.index() + 1 < line_count && lines.source_line(line + 1).trim().is_empty();
@@ -1286,7 +1698,7 @@ fn newline_edit(
 fn math_delimiter_edit(
     lines: &(impl LineSource + ?Sized),
     line: SourceLine,
-    math_range: Option<(SourceLine, Option<SourceLine>)>,
+    state: MathDelimiterState,
 ) -> NewlineEdit {
     let cursor_below = || NewlineEdit {
         start: line + 1,
@@ -1294,32 +1706,26 @@ fn math_delimiter_edit(
         inserted: vec![String::new()],
         cursor: Position::new(line + 1, 0),
     };
-    let Some((start, Some(end))) = math_range else {
-        return NewlineEdit {
+    match state {
+        MathDelimiterState::Unclosed => NewlineEdit {
             start: line + 1,
             remove_count: 0,
             inserted: vec![String::new(), "$$".to_string(), String::new()],
             cursor: Position::new(line + 1, 0),
-        };
-    };
-    if start != line {
-        // This `$$` closes a block opened above it.
-        return NewlineEdit {
+        },
+        MathDelimiterState::Closer => NewlineEdit {
             start: line,
             remove_count: 1,
             inserted: vec![lines.source_line(line).into_owned(), String::new()],
             cursor: Position::new(line + 1, 0),
-        };
-    }
-    if end.index() == start.index() + 1 {
-        cursor_below()
-    } else {
-        NewlineEdit {
+        },
+        MathDelimiterState::OpenerEmpty => cursor_below(),
+        MathDelimiterState::OpenerNonEmpty => NewlineEdit {
             start: line,
             remove_count: 0,
             inserted: Vec::new(),
             cursor: Position::new(line + 1, 0),
-        }
+        },
     }
 }
 

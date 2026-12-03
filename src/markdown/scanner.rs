@@ -1202,6 +1202,7 @@ fn step_separator_state(
     suppressed: bool,
     state: &mut crate::buffer::BlockState,
     in_quote: &mut bool,
+    prev_quote_depth: &mut usize,
     active_open: &mut Option<usize>,
     previous_nonempty: &mut bool,
     previous_separator: &mut bool,
@@ -1214,12 +1215,12 @@ fn step_separator_state(
         projected.is_fence = false;
         projected.is_math_delim = false;
     }
-    let qp = if state.is_raw_code() || raw.is_fence {
-        0
+    let (qp, depth) = if state.is_raw_code() || raw.is_fence {
+        (0, 0)
     } else if raw.bare_quote_prefix > 0 && *in_quote {
-        raw.bare_quote_prefix
+        (raw.bare_quote_prefix, raw.bare_quote_depth)
     } else {
-        raw.quote_prefix
+        (raw.quote_prefix, raw.quote_depth)
     };
     *in_quote = qp > 0;
     let is_blank = if state.is_raw_code() {
@@ -1240,13 +1241,24 @@ fn step_separator_state(
         *active_open = None;
     }
     *state = next_state;
-    let is_sep = is_separator_line(
-        index,
-        is_blank,
-        state.is_code(),
-        *previous_nonempty,
-        *previous_separator,
-    );
+    let container_start = index == 0 || depth > *prev_quote_depth;
+    let effective_prev_nonempty = if container_start {
+        false
+    } else if depth < *prev_quote_depth {
+        true
+    } else {
+        *previous_nonempty
+    };
+    let effective_prev_separator = if depth != *prev_quote_depth {
+        false
+    } else {
+        *previous_separator
+    };
+    let is_sep = !container_start
+        && is_blank
+        && !state.is_code()
+        && (effective_prev_nonempty || !effective_prev_separator);
+    *prev_quote_depth = depth;
     *previous_separator = is_sep;
     *previous_nonempty = !is_blank;
     is_sep
@@ -1263,6 +1275,7 @@ pub fn compute_syntactic_separators(lines: &(impl LineSource + ?Sized)) -> Vec<b
     loop {
         let mut state = crate::buffer::BlockState::Outside;
         let mut in_quote = false;
+        let mut prev_quote_depth = 0;
         let mut active_open = None;
         let mut previous_nonempty = false;
         let mut prev_is_separator = false;
@@ -1275,6 +1288,7 @@ pub fn compute_syntactic_separators(lines: &(impl LineSource + ?Sized)) -> Vec<b
                 suppressed[i],
                 &mut state,
                 &mut in_quote,
+                &mut prev_quote_depth,
                 &mut active_open,
                 &mut previous_nonempty,
                 &mut prev_is_separator,
@@ -1293,6 +1307,9 @@ pub fn compute_syntactic_separators(lines: &(impl LineSource + ?Sized)) -> Vec<b
 
 /// Returns whether the blank run directly before `block_line` ends with a
 /// syntactic separator according to the source projection's alternating rule.
+///
+/// Expects `lines` to be in the coordinate space of the active container
+/// (top-level lines, or already stripped of the outer blockquote prefix).
 pub(crate) fn blank_run_before_ends_with_separator(
     lines: &(impl LineSource + ?Sized),
     block_line: SourceLine,
@@ -1300,28 +1317,9 @@ pub(crate) fn blank_run_before_ends_with_separator(
     let mut run_start = block_line.index();
     while run_start > 0 {
         let line = lines.source_line(SourceLine::new(run_start - 1));
-        if super::indent::strip_quote_prefix(&line).trim().is_empty() {
+        if line.trim().is_empty() {
             run_start -= 1;
             continue;
-        }
-        if super::indent::bare_quote_prefix_len(&line) > 0 {
-            let mut probe = run_start - 1;
-            let mut backed_by_quote = false;
-            while probe > 0 {
-                let prev = lines.source_line(SourceLine::new(probe - 1));
-                if super::indent::quote_prefix_len(&prev) > 0 {
-                    backed_by_quote = true;
-                    break;
-                }
-                if super::indent::bare_quote_prefix_len(&prev) == 0 {
-                    break;
-                }
-                probe -= 1;
-            }
-            if backed_by_quote {
-                run_start -= 1;
-                continue;
-            }
         }
         break;
     }
@@ -1364,16 +1362,16 @@ pub(crate) fn local_separator(
     if row == 0 || row >= source.line_count() {
         return false;
     }
-    let Some(range) = index.blank_range(row) else {
-        return false;
-    };
     if index.is_in_code_block_after(SourceLine::new(row)) {
         return false;
     }
-    let start = range.start;
-    if start == 0 {
-        row % 2 == 1
+    let Some((range, preceded_by_content)) = index.container_blank_range(row) else {
+        return false;
+    };
+    let offset = row - range.start;
+    if preceded_by_content {
+        offset.is_multiple_of(2)
     } else {
-        (row - start) % 2 == 0
+        offset % 2 == 1
     }
 }

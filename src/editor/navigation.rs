@@ -6,7 +6,7 @@ use crate::editor::geometry::{LineTextSpec, resolve_line_text_spec};
 use crate::editor::shaping::{
     LineShapingContext, calculate_col_from_point, calculate_pos_from_col, compute_content_width,
 };
-use crate::markdown::get_block_prefix_len;
+use crate::markdown::live_line_prefix_len;
 use crate::theme::Theme;
 
 impl Editor {
@@ -242,9 +242,13 @@ impl Editor {
             let next_line = self.adjacent_live_navigation_line(pos.line, true);
 
             if let Some(target_line) = next_line {
-                let target_line_str = self.buffer.line(target_line).unwrap_or_default();
-                let prefix = get_block_prefix_len(&target_line_str);
-                let col = if target_line_str.trim_start().starts_with("```") {
+                let prefix = live_line_prefix_len(&self.buffer, target_line);
+                let is_opening_fence = self
+                    .buffer
+                    .line_index()
+                    .fence_range(target_line)
+                    .is_some_and(|(open, _)| target_line == open);
+                let col = if is_opening_fence {
                     self.buffer.line_len(target_line)
                 } else {
                     let target_col = self.get_col_for_pixel_coords(target_line, goal_x, 0, window);
@@ -278,9 +282,13 @@ impl Editor {
             let prev_line = self.adjacent_live_navigation_line(pos.line, false);
 
             if let Some(target_line) = prev_line {
-                let target_line_str = self.buffer.line(target_line).unwrap_or_default();
-                let prefix = get_block_prefix_len(&target_line_str);
-                let col = if target_line_str.trim_start().starts_with("```") {
+                let prefix = live_line_prefix_len(&self.buffer, target_line);
+                let is_opening_fence = self
+                    .buffer
+                    .line_index()
+                    .fence_range(target_line)
+                    .is_some_and(|(open, _)| target_line == open);
+                let col = if is_opening_fence {
                     self.buffer.line_len(target_line)
                 } else {
                     let (_, target_total_v) = self

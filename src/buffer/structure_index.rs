@@ -29,6 +29,28 @@ impl StructureLine {
         }
     }
 
+    #[inline]
+    fn effective_quote_depth(&self, state: BlockState, in_quote: bool) -> usize {
+        if state.is_raw_code() || self.raw.is_fence {
+            0
+        } else if self.raw.bare_quote_prefix > 0 && in_quote {
+            self.raw.bare_quote_depth
+        } else {
+            self.raw.quote_depth
+        }
+    }
+
+    #[inline]
+    fn is_effective_blank(&self, state: BlockState, in_quote: bool) -> bool {
+        if state.is_raw_code() {
+            self.raw.is_blank
+        } else if self.raw.bare_quote_prefix > 0 && !self.raw.is_fence {
+            in_quote
+        } else {
+            self.projected.is_blank
+        }
+    }
+
     fn runs(lines: impl Iterator<Item = Self>) -> impl Iterator<Item = Self> {
         let mut lines = lines.peekable();
         std::iter::from_fn(move || {
@@ -43,7 +65,9 @@ impl StructureLine {
                         && next.raw.is_blank == run.raw.is_blank
                         && next.projected.is_blank == run.projected.is_blank
                         && next.raw.quote_prefix == run.raw.quote_prefix
+                        && next.raw.quote_depth == run.raw.quote_depth
                         && next.raw.bare_quote_prefix == run.raw.bare_quote_prefix
+                        && next.raw.bare_quote_depth == run.raw.bare_quote_depth
                 })
             {
                 run.count += lines.next().unwrap().count;
@@ -545,6 +569,20 @@ impl StructureIndex {
         })
     }
 
+    pub(crate) fn quote_depth(&self, line: SourceLine) -> usize {
+        if line.index() >= self.len() {
+            return 0;
+        }
+        let mut cursor = self.active_tree().cursor::<StructureSummary>(());
+        cursor.seek(&Lines(line.index()), Bias::Right);
+        cursor.item().map_or(0, |item| {
+            let before = cursor.start();
+            let state = before.parser.0[BlockState::Outside as usize].exit;
+            let in_quote = before.quote_flow.out(BlockState::Outside as usize, false);
+            item.effective_quote_depth(state, in_quote)
+        })
+    }
+
     pub(crate) fn is_in_code_block_after(&self, line: SourceLine) -> bool {
         if line.index() >= self.len() {
             return false;
@@ -568,6 +606,74 @@ impl StructureIndex {
         }
         cursor.seek_forward(&NonBlank(row + 1), Bias::Right);
         Some(start..cursor.start().lines)
+    }
+
+    /// If `row` is blank within its quote container, returns
+    /// `(same_depth_blank_range, preceded_by_container_content)`.
+    ///
+    /// Blank runs are isolated per quote container depth so a blank line inside
+    /// a blockquote never merges with an adjacent top-level blank separator or
+    /// different nesting level.
+    pub(crate) fn container_blank_range(&self, row: usize) -> Option<(Range<usize>, bool)> {
+        if row >= self.len() {
+            return None;
+        }
+        let tree = self.active_tree();
+        let mut cursor = tree.cursor::<StructureSummary>(());
+        cursor.seek(&Lines(row), Bias::Right);
+        let item = cursor.item()?;
+        let before = cursor.start();
+        let state = before.parser.0[BlockState::Outside as usize].exit;
+        let in_quote = before.quote_flow.out(BlockState::Outside as usize, false);
+        if !item.is_effective_blank(state, in_quote) {
+            return None;
+        }
+        let depth = item.effective_quote_depth(state, in_quote);
+        let mut start = before.lines;
+        let mut end = before.lines + item.count;
+
+        while start > 0 {
+            let mut prev = tree.cursor::<StructureSummary>(());
+            prev.seek(&Lines(start - 1), Bias::Right);
+            let Some(prev_item) = prev.item() else {
+                break;
+            };
+            let prev_before = prev.start();
+            let prev_state = prev_before.parser.0[BlockState::Outside as usize].exit;
+            let prev_in_quote = prev_before
+                .quote_flow
+                .out(BlockState::Outside as usize, false);
+            if prev_item.is_effective_blank(prev_state, prev_in_quote)
+                && prev_item.effective_quote_depth(prev_state, prev_in_quote) == depth
+            {
+                start = prev_before.lines;
+            } else {
+                break;
+            }
+        }
+
+        while end < self.len() {
+            cursor.next();
+            let Some(next_item) = cursor.item() else {
+                break;
+            };
+            let next_before = cursor.start();
+            let next_state = next_before.parser.0[BlockState::Outside as usize].exit;
+            let next_in_quote = next_before
+                .quote_flow
+                .out(BlockState::Outside as usize, false);
+            if next_item.is_effective_blank(next_state, next_in_quote)
+                && next_item.effective_quote_depth(next_state, next_in_quote) == depth
+            {
+                end = next_before.lines + next_item.count;
+            } else {
+                break;
+            }
+        }
+
+        let preceded_by_content =
+            start > 0 && self.quote_depth(SourceLine::new(start - 1)) >= depth;
+        Some((start..end, preceded_by_content))
     }
 }
 
@@ -744,6 +850,15 @@ pub(in crate::buffer) mod tests {
                 .unwrap_or(0)
         }
 
+        fn quote_depth(&self, target: SourceLine) -> usize {
+            let idx = target.index();
+            let Some(text) = self.lines.get(idx) else {
+                return 0;
+            };
+            let qp = self.quote_prefixes[idx];
+            text[..qp].bytes().filter(|&b| b == b'>').count()
+        }
+
         fn is_line_blank(&self, idx: usize) -> bool {
             let text = &self.lines[idx];
             let qp = self.quote_prefixes[idx];
@@ -763,6 +878,29 @@ pub(in crate::buffer) mod tests {
                 end += 1;
             }
             Some(start..end)
+        }
+
+        fn container_blank_range(&self, row: usize) -> Option<(Range<usize>, bool)> {
+            if row >= self.lines.len() || !self.is_line_blank(row) {
+                return None;
+            }
+            let depth = self.quote_depth(SourceLine::new(row));
+            let mut start = row;
+            while start > 0
+                && self.is_line_blank(start - 1)
+                && self.quote_depth(SourceLine::new(start - 1)) == depth
+            {
+                start -= 1;
+            }
+            let mut end = row + 1;
+            while end < self.lines.len()
+                && self.is_line_blank(end)
+                && self.quote_depth(SourceLine::new(end)) == depth
+            {
+                end += 1;
+            }
+            let preceded = start > 0 && self.quote_depth(SourceLine::new(start - 1)) >= depth;
+            Some((start..end, preceded))
         }
 
         fn heading_at_or_before(&self, line: SourceLine) -> Option<SourceLine> {
@@ -811,9 +949,19 @@ pub(in crate::buffer) mod tests {
                 "quote_prefix at {row}: {lines:?}"
             );
             assert_eq!(
+                index.quote_depth(line),
+                oracle.quote_depth(line),
+                "quote_depth at {row}: {lines:?}"
+            );
+            assert_eq!(
                 index.blank_range(row),
                 oracle.blank_range(row),
                 "blank_range at {row}: {lines:?}"
+            );
+            assert_eq!(
+                index.container_blank_range(row),
+                oracle.container_blank_range(row),
+                "container_blank_range at {row}: {lines:?}"
             );
         }
     }

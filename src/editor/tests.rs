@@ -8324,3 +8324,70 @@ fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(
         });
     }
 }
+
+#[gpui::test]
+fn test_blockquote_up_arrow_skips_collapsed_separator_without_phantom_line(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::buffer::{Position, SourceLine, TextBuffer};
+    use gpui::{Bounds, point, px, size};
+
+    for doc in ["> aa\n>\n> bb", "> aa\n> \n> bb"] {
+        let (editor, cx) = cx.add_window_view(|_window, cx| {
+            super::Editor::new_with_buffer(TextBuffer::from_str(doc, None), cx)
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            editor.update(cx, |ed, cx| {
+                ed.viewport_bounds = Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: size(px(800.0), px(600.0)),
+                };
+                window.focus(&ed.focus_handle);
+                ed.buffer_mut()
+                    .set_cursor(Position::new(SourceLine::new(2), 4));
+                ed.invalidate_layout_cache();
+
+                let before = ed.layout_snapshot();
+                assert_eq!(
+                    before.metrics.height(1).unwrap(),
+                    px(0.0),
+                    "separator line must be collapsed before Up Arrow ({doc:?})"
+                );
+                let total_before = before.metrics.total_height();
+
+                ed.navigate_vertical(true, false, window, cx);
+
+                assert_eq!(
+                    ed.buffer().cursor_pos().line,
+                    SourceLine::new(0),
+                    "Up Arrow from `> bb` must land directly on `> aa`, skipping separator ({doc:?})"
+                );
+                let after = ed.layout_snapshot();
+                assert_eq!(
+                    after.metrics.height(1).unwrap(),
+                    px(0.0),
+                    "separator line must remain 0px with no phantom expansion ({doc:?})"
+                );
+                assert_eq!(
+                    after.metrics.total_height(),
+                    total_before,
+                    "total height must not jump when navigating across quote paragraphs ({doc:?})"
+                );
+
+                ed.navigate_vertical(false, false, window, cx);
+                assert_eq!(
+                    ed.buffer().cursor_pos().line,
+                    SourceLine::new(2),
+                    "Down Arrow from `> aa` must land directly on `> bb`, skipping separator ({doc:?})"
+                );
+                assert_eq!(
+                    ed.layout_snapshot().metrics.height(1).unwrap(),
+                    px(0.0),
+                    "separator line must remain 0px after Down Arrow ({doc:?})"
+                );
+            });
+        });
+    }
+}

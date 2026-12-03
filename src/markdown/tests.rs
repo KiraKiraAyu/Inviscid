@@ -251,14 +251,12 @@ fn projected_block_keeps_inner_blocks_inside_a_continuous_blockquote() {
         quoted_code.source_range,
         SourceLine::new(3)..SourceLine::new(6)
     );
-    assert_eq!(
-        block_at_buffer(&buf, SourceLine::new(6)).unwrap().kind,
-        ProjectedBlockKind::Quote
-    );
-    assert_eq!(
-        block_at_buffer(&buf, SourceLine::new(7)).unwrap().kind,
-        ProjectedBlockKind::Paragraph
-    );
+    let quoted_para = block_at_buffer(&buf, SourceLine::new(6)).unwrap();
+    assert_eq!(quoted_para.kind, ProjectedBlockKind::Paragraph);
+    assert_eq!(quoted_para.quote_depth, 1);
+    let plain_para = block_at_buffer(&buf, SourceLine::new(7)).unwrap();
+    assert_eq!(plain_para.kind, ProjectedBlockKind::Paragraph);
+    assert_eq!(plain_para.quote_depth, 0);
 }
 
 #[test]
@@ -2100,39 +2098,270 @@ fn contextual_bare_quote_continues_blockquote_without_triggering_standalone() {
 
 #[test]
 fn live_buffer_navigation_and_editing_on_contextual_bare_quote_line() {
-    let mut buffer = TextBuffer::from_str("> first\n>\n> second", None);
-    let block = block_at_buffer(&buffer, SourceLine::new(1)).expect("line 1 block");
-    assert_eq!(block.kind, ProjectedBlockKind::Quote);
-    assert_eq!(block.editable_min_col(&buffer, SourceLine::new(1)), 1);
+    // A single contextual bare `>` between two quoted paragraphs is a collapsed
+    // BlankSeparator inside the depth-1 quote container — skipped by navigation.
+    let mut sep_buf = TextBuffer::from_str("> first\n>\n> second", None);
+    let sep_block = block_at_buffer(&sep_buf, SourceLine::new(1)).expect("line 1 block");
+    assert_eq!(sep_block.kind, ProjectedBlockKind::BlankSeparator);
+    assert_eq!(sep_block.quote_depth, 1);
+    assert!(!sep_block.is_editable_line(SourceLine::new(1)));
 
-    // Moving right from end of line 0 lands after the hidden `>` (col 1).
+    sep_buf.set_cursor(Position::new(SourceLine::new(2), 4));
+    LiveBuffer::new(&mut sep_buf).move_up(false);
+    assert_eq!(sep_buf.cursor_pos(), Position::new(SourceLine::new(0), 4));
+
+    sep_buf.set_cursor(Position::new(SourceLine::new(0), 7));
+    LiveBuffer::new(&mut sep_buf).move_right(false);
+    assert_eq!(sep_buf.cursor_pos(), Position::new(SourceLine::new(2), 2));
+    LiveBuffer::new(&mut sep_buf).move_left(false);
+    assert_eq!(sep_buf.cursor_pos(), Position::new(SourceLine::new(0), 7));
+
+    // Two consecutive bare `>` lines after content reveal one editable empty
+    // quoted paragraph on line 2 (mirroring `first\n\n\nsecond` at top level).
+    let mut buffer = TextBuffer::from_str("> first\n>\n>\n> second", None);
+    let editable_block = block_at_buffer(&buffer, SourceLine::new(2)).expect("line 2 block");
+    assert_eq!(editable_block.kind, ProjectedBlockKind::Paragraph);
+    assert_eq!(editable_block.quote_depth, 1);
+    assert_eq!(editable_block.editable_min_col(&buffer, SourceLine::new(2)), 1);
+
+    // Moving right from end of line 0 skips separator line 1 and lands after hidden `>` on line 2.
     buffer.set_cursor(Position::new(SourceLine::new(0), 7));
     LiveBuffer::new(&mut buffer).move_right(false);
-    assert_eq!(buffer.cursor_pos(), Position::new(SourceLine::new(1), 1));
+    assert_eq!(buffer.cursor_pos(), Position::new(SourceLine::new(2), 1));
     assert!(needs_quote_separator_space(&buffer, "a"));
     assert!(!needs_quote_separator_space(&buffer, " "));
 
-    // Moving left from col 1 steps back to end of line 0 instead of before hidden `>`.
+    // Moving left from col 1 skips separator line 1 back to end of line 0.
     LiveBuffer::new(&mut buffer).move_left(false);
     assert_eq!(buffer.cursor_pos(), Position::new(SourceLine::new(0), 7));
 
-    // Pressing Enter on contextual bare `>` exits the quote cleanly like `> `.
-    buffer.set_cursor(Position::new(SourceLine::new(1), 1));
-    LiveBuffer::new(&mut buffer).insert_newline();
-    assert_eq!(buffer.to_string_normalized(), "> first\n\n\n\n> second");
-    assert_eq!(buffer.cursor_pos(), Position::new(SourceLine::new(2), 0));
+    // Enter on an empty quoted paragraph creates another empty quoted paragraph
+    // with spaced `> ` source lines (never exiting the blockquote).
+    let mut enter_buf = TextBuffer::from_str("> first\n>\n>", None);
+    enter_buf.set_cursor(Position::new(SourceLine::new(2), 1));
+    LiveBuffer::new(&mut enter_buf).insert_newline();
+    assert_eq!(enter_buf.to_string_normalized(), "> first\n>\n>\n> \n> ");
+    assert_eq!(enter_buf.cursor_pos(), Position::new(SourceLine::new(4), 2));
 
-    // Backspace on contextual bare `>` exits the quote cleanly like `> `.
-    let mut bs_buf = TextBuffer::from_str("> first\n>\n> second", None);
-    bs_buf.set_cursor(Position::new(SourceLine::new(1), 1));
+    // Backspace on the editable empty quoted paragraph strips one quote layer and
+    // cleanly absorbs the adjacent depth-1 separator into a depth-0 separator.
+    let mut bs_buf = TextBuffer::from_str("> first\n>\n>\n> second", None);
+    bs_buf.set_cursor(Position::new(SourceLine::new(2), 1));
     LiveBuffer::new(&mut bs_buf).backspace();
     assert_eq!(bs_buf.to_string_normalized(), "> first\n\n\n\n> second");
     assert_eq!(bs_buf.cursor_pos(), Position::new(SourceLine::new(2), 0));
 
-    // Standalone bare `>` does NOT trigger quote separator space or empty-quote Enter exit.
+    // Standalone bare `>` does NOT trigger quote separator space or quote-wrapped Enter.
     let mut solo = TextBuffer::from_str(">", None);
     solo.set_cursor(Position::new(SourceLine::new(0), 1));
     assert!(!needs_quote_separator_space(&solo, "a"));
     LiveBuffer::new(&mut solo).insert_newline();
     assert_eq!(solo.to_string_normalized(), ">\n\n");
+}
+
+#[test]
+fn blockquote_container_blank_separators_isolate_depths() {
+    // Single empty quote line (`>` or `> `) between paragraphs is a depth-1 BlankSeparator.
+    for doc in ["> aa\n>\n> bb", "> aa\n> \n> bb"] {
+        let buf = TextBuffer::from_str(doc, None);
+        let sep = block_at_buffer(&buf, SourceLine::new(1)).unwrap();
+        assert_eq!(sep.kind, ProjectedBlockKind::BlankSeparator, "{doc:?}");
+        assert_eq!(sep.quote_depth, 1, "{doc:?}");
+        assert!(!sep.is_editable_line(SourceLine::new(1)), "{doc:?}");
+    }
+
+    // Two consecutive empty quote lines after content reveal one editable empty quoted paragraph.
+    let two_blank = TextBuffer::from_str("> aa\n> \n> \n> bb", None);
+    assert_eq!(
+        block_at_buffer(&two_blank, SourceLine::new(1)).unwrap().kind,
+        ProjectedBlockKind::BlankSeparator
+    );
+    let empty_para = block_at_buffer(&two_blank, SourceLine::new(2)).unwrap();
+    assert_eq!(empty_para.kind, ProjectedBlockKind::Paragraph);
+    assert_eq!(empty_para.quote_depth, 1);
+
+    // Depth transition isolates blank runs: trailing `> ` (depth 1) and following `` (depth 0)
+    // are each their own container's separator.
+    let transition_out = TextBuffer::from_str("> aa\n> \n\nbb", None);
+    let q_sep = block_at_buffer(&transition_out, SourceLine::new(1)).unwrap();
+    let root_sep = block_at_buffer(&transition_out, SourceLine::new(2)).unwrap();
+    assert_eq!(q_sep.kind, ProjectedBlockKind::BlankSeparator);
+    assert_eq!(q_sep.quote_depth, 1);
+    assert_eq!(root_sep.kind, ProjectedBlockKind::BlankSeparator);
+    assert_eq!(root_sep.quote_depth, 0);
+
+    // Entering a quote with a leading empty quote line starts the depth-1 container fresh,
+    // so line 2 (`> `) is an editable empty quoted paragraph rather than a separator.
+    let transition_in = TextBuffer::from_str("aa\n\n> \n> bb", None);
+    assert_eq!(
+        block_at_buffer(&transition_in, SourceLine::new(1)).unwrap().kind,
+        ProjectedBlockKind::BlankSeparator
+    );
+    let fresh_quote_empty = block_at_buffer(&transition_in, SourceLine::new(2)).unwrap();
+    assert_eq!(fresh_quote_empty.kind, ProjectedBlockKind::Paragraph);
+    assert_eq!(fresh_quote_empty.quote_depth, 1);
+
+    // Nested depth-2 blank line after depth-2 content is a depth-2 BlankSeparator.
+    let nested = TextBuffer::from_str("> > aa\n> > \n> bb", None);
+    let nested_sep = block_at_buffer(&nested, SourceLine::new(1)).unwrap();
+    assert_eq!(nested_sep.kind, ProjectedBlockKind::BlankSeparator);
+    assert_eq!(nested_sep.quote_depth, 2);
+}
+
+#[test]
+fn blockquote_enter_mirrors_top_level_and_never_exits_quote() {
+    // Paragraph + Enter produces spaced `> ` separator and new quoted paragraph.
+    let mut para = TextBuffer::from_str("> aa", None);
+    para.set_cursor(Position::new(SourceLine::new(0), 4));
+    LiveBuffer::new(&mut para).insert_newline();
+    assert_eq!(para.to_string_normalized(), "> aa\n> \n> ");
+    assert_eq!(para.cursor_pos(), Position::new(SourceLine::new(2), 2));
+
+    // Empty quoted paragraph + Enter creates another empty quoted paragraph (does not exit quote).
+    LiveBuffer::new(&mut para).insert_newline();
+    assert_eq!(para.to_string_normalized(), "> aa\n> \n> \n> \n> ");
+    assert_eq!(para.cursor_pos(), Position::new(SourceLine::new(4), 2));
+
+    // Leading empty quoted paragraph at line 0 + Enter mirrors top-level `""` + Enter.
+    let mut empty_top = TextBuffer::from_str("> ", None);
+    empty_top.set_cursor(Position::new(SourceLine::new(0), 2));
+    LiveBuffer::new(&mut empty_top).insert_newline();
+    assert_eq!(empty_top.to_string_normalized(), "> \n> \n> ");
+    assert_eq!(empty_top.cursor_pos(), Position::new(SourceLine::new(2), 2));
+
+    // Inner list continuation and empty-list exit stay inside the blockquote.
+    let mut list = TextBuffer::from_str("> - item", None);
+    list.set_cursor(Position::new(SourceLine::new(0), 8));
+    LiveBuffer::new(&mut list).insert_newline();
+    assert_eq!(list.to_string_normalized(), "> - item\n> - ");
+    assert_eq!(list.cursor_pos(), Position::new(SourceLine::new(1), 4));
+    LiveBuffer::new(&mut list).insert_newline();
+    assert_eq!(list.to_string_normalized(), "> - item\n> \n> \n> ");
+    assert_eq!(list.cursor_pos(), Position::new(SourceLine::new(2), 2));
+
+    // Inner heading at start and end.
+    let mut heading = TextBuffer::from_str("> # Title", None);
+    heading.set_cursor(Position::new(SourceLine::new(0), 4));
+    LiveBuffer::new(&mut heading).insert_newline();
+    assert_eq!(heading.to_string_normalized(), "> \n> \n> # Title");
+    assert_eq!(heading.cursor_pos(), Position::new(SourceLine::new(2), 4));
+
+    heading.set_cursor(Position::new(SourceLine::new(2), 9));
+    LiveBuffer::new(&mut heading).insert_newline();
+    assert_eq!(heading.to_string_normalized(), "> \n> \n> # Title\n> \n> ");
+    assert_eq!(heading.cursor_pos(), Position::new(SourceLine::new(4), 2));
+
+    // Inner code fence and math block auto-close with `> ` prefix.
+    let mut fence = TextBuffer::from_str("> ```", None);
+    fence.set_cursor(Position::new(SourceLine::new(0), 5));
+    LiveBuffer::new(&mut fence).insert_newline();
+    assert_eq!(fence.to_string_normalized(), "> ```\n> \n> ```\n> ");
+    assert_eq!(fence.cursor_pos(), Position::new(SourceLine::new(1), 2));
+
+    let mut math = TextBuffer::from_str("> $$", None);
+    math.set_cursor(Position::new(SourceLine::new(0), 4));
+    LiveBuffer::new(&mut math).insert_newline();
+    assert_eq!(math.to_string_normalized(), "> $$\n> \n> $$\n> ");
+    assert_eq!(math.cursor_pos(), Position::new(SourceLine::new(1), 2));
+
+    // Depth-2 nested quote preserves `> > `.
+    let mut nested = TextBuffer::from_str("> > aa", None);
+    nested.set_cursor(Position::new(SourceLine::new(0), 6));
+    LiveBuffer::new(&mut nested).insert_newline();
+    assert_eq!(nested.to_string_normalized(), "> > aa\n> > \n> > ");
+    assert_eq!(nested.cursor_pos(), Position::new(SourceLine::new(2), 4));
+
+    // Non-empty selection deleted + Enter inside quote uses container wrapper too.
+    let mut sel = TextBuffer::from_str("> aabb", None);
+    sel.set_selection_direct(crate::buffer::Selection::new(
+        Position::new(SourceLine::new(0), 4),
+        Position::new(SourceLine::new(0), 6),
+    ));
+    LiveBuffer::new(&mut sel).insert_newline();
+    assert_eq!(sel.to_string_normalized(), "> aa\n> \n> ");
+    assert_eq!(sel.cursor_pos(), Position::new(SourceLine::new(2), 2));
+}
+
+#[test]
+fn blockquote_backspace_strips_one_layer_at_a_time_and_absorbs_separators() {
+    // Layered stripping: `> - item` -> `> item` -> `item`.
+    let mut list = TextBuffer::from_str("> - item", None);
+    list.set_cursor(Position::new(SourceLine::new(0), 4));
+    LiveBuffer::new(&mut list).backspace();
+    assert_eq!(list.to_string_normalized(), "> item");
+    assert_eq!(list.cursor_pos(), Position::new(SourceLine::new(0), 2));
+    LiveBuffer::new(&mut list).backspace();
+    assert_eq!(list.to_string_normalized(), "item");
+    assert_eq!(list.cursor_pos(), Position::new(SourceLine::new(0), 0));
+
+    // Layered stripping: `> # Title` -> `> Title` -> `Title`.
+    let mut heading = TextBuffer::from_str("> # Title", None);
+    heading.set_cursor(Position::new(SourceLine::new(0), 4));
+    LiveBuffer::new(&mut heading).backspace();
+    assert_eq!(heading.to_string_normalized(), "> Title");
+    assert_eq!(heading.cursor_pos(), Position::new(SourceLine::new(0), 2));
+    LiveBuffer::new(&mut heading).backspace();
+    assert_eq!(heading.to_string_normalized(), "Title");
+    assert_eq!(heading.cursor_pos(), Position::new(SourceLine::new(0), 0));
+
+    // Empty quoted paragraph after Enter: Backspace converts cleanly to plain empty paragraph
+    // and absorbs the depth-1 separator into a depth-0 separator (no dangling `> `).
+    let mut exit_empty = TextBuffer::from_str("> aa\n> \n> ", None);
+    exit_empty.set_cursor(Position::new(SourceLine::new(2), 2));
+    LiveBuffer::new(&mut exit_empty).backspace();
+    assert_eq!(exit_empty.to_string_normalized(), "> aa\n\n");
+    assert_eq!(exit_empty.cursor_pos(), Position::new(SourceLine::new(2), 0));
+
+    // Depth-2 empty quoted paragraph strips one quote layer per Backspace.
+    let mut nested = TextBuffer::from_str("> > aa\n> > \n> > ", None);
+    nested.set_cursor(Position::new(SourceLine::new(2), 4));
+    LiveBuffer::new(&mut nested).backspace();
+    assert_eq!(nested.to_string_normalized(), "> > aa\n> \n> ");
+    assert_eq!(nested.cursor_pos(), Position::new(SourceLine::new(2), 2));
+    LiveBuffer::new(&mut nested).backspace();
+    assert_eq!(nested.to_string_normalized(), "> > aa\n\n");
+    assert_eq!(nested.cursor_pos(), Position::new(SourceLine::new(2), 0));
+
+    // Middle paragraph pulled out of a blockquote absorbs both adjacent depth-1 separators.
+    let mut middle = TextBuffer::from_str("> aa\n> \n> bb\n> \n> cc", None);
+    middle.set_cursor(Position::new(SourceLine::new(2), 2));
+    LiveBuffer::new(&mut middle).backspace();
+    assert_eq!(middle.to_string_normalized(), "> aa\n\nbb\n\n> cc");
+    assert_eq!(middle.cursor_pos(), Position::new(SourceLine::new(2), 0));
+
+    // Quoted code block body merges lines inside the fence and protects the opening fence.
+    let mut code = TextBuffer::from_str("> ```\n> a\n> b\n> ```", None);
+    code.set_cursor(Position::new(SourceLine::new(2), 2));
+    LiveBuffer::new(&mut code).backspace();
+    assert_eq!(code.to_string_normalized(), "> ```\n> ab\n> ```");
+    assert_eq!(code.cursor_pos(), Position::new(SourceLine::new(1), 3));
+    code.set_cursor(Position::new(SourceLine::new(1), 2));
+    LiveBuffer::new(&mut code).backspace();
+    assert_eq!(code.to_string_normalized(), "> ```\n> ab\n> ```");
+    assert_eq!(code.cursor_pos(), Position::new(SourceLine::new(1), 2));
+}
+
+#[test]
+fn blockquote_delete_forward_and_navigation_respect_container_prefix() {
+    let mut del = TextBuffer::from_str("> aa\n> \n> bb", None);
+    del.set_cursor(Position::new(SourceLine::new(0), 4));
+    LiveBuffer::new(&mut del).delete_forward();
+    assert_eq!(del.to_string_normalized(), "> aa\n> bb");
+    LiveBuffer::new(&mut del).delete_forward();
+    assert_eq!(del.to_string_normalized(), "> aabb");
+
+    let mut nav = TextBuffer::from_str("> # Heading\n> - item\n> > nested", None);
+    nav.set_cursor(Position::new(SourceLine::new(0), 11));
+    LiveBuffer::new(&mut nav).move_to_line_start(false);
+    assert_eq!(nav.cursor_pos(), Position::new(SourceLine::new(0), 4));
+
+    nav.set_cursor(Position::new(SourceLine::new(0), 11));
+    LiveBuffer::new(&mut nav).move_right(false);
+    assert_eq!(nav.cursor_pos(), Position::new(SourceLine::new(1), 4));
+    LiveBuffer::new(&mut nav).move_left(false);
+    assert_eq!(nav.cursor_pos(), Position::new(SourceLine::new(0), 11));
+
+    nav.set_cursor(Position::new(SourceLine::new(1), 8));
+    LiveBuffer::new(&mut nav).move_right(false);
+    assert_eq!(nav.cursor_pos(), Position::new(SourceLine::new(2), 4));
 }

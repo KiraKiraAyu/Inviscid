@@ -35,8 +35,8 @@ pub fn line_visual_indent_chars(parsed: &ParsedLine) -> usize {
 }
 
 /// Total width of consecutive blockquote markers (`> `), including indentation
-/// between markers. Returns 0 when the line does not start with a blockquote.
-fn quote_prefix_metrics(line: &str) -> (usize, usize) {
+/// between markers. Returns `(0, 0)` when the line does not start with a blockquote.
+pub(crate) fn quote_prefix_metrics(line: &str) -> (usize, usize) {
     let mut cursor = 0;
     let mut depth = 0;
 
@@ -61,27 +61,67 @@ pub fn quote_prefix_len(line: &str) -> usize {
     quote_prefix_metrics(line).0
 }
 
-/// Byte length of a bare-quote-only line (one or more `>` markers with optional
-/// spaces/tabs, ending in a `>` with no trailing space or non-quote content),
-/// such as `>`, `  >`, `> >`, or `>>`.
+/// Byte length and quote depth of a bare-quote-only line (one or more `>` markers
+/// with optional spaces/tabs, ending in a `>` with no trailing space or non-quote
+/// content), such as `>`, `  >`, `> >`, or `>>`.
 ///
-/// Returns `0` for lines that already end with a spaced quote marker (`> `),
+/// Returns `(0, 0)` for lines that already end with a spaced quote marker (`> `),
 /// contain non-quote content (`>text`), or are blank.
-pub fn bare_quote_prefix_len(line: &str) -> usize {
-    let base = quote_prefix_len(line);
+pub(crate) fn bare_quote_prefix_metrics(line: &str) -> (usize, usize) {
+    let (base, base_depth) = quote_prefix_metrics(line);
     let rest = &line[base..];
     if rest.is_empty() {
-        return 0;
+        return (0, 0);
     }
-    let mut saw_gt = false;
+    let mut extra_gt = 0;
     for b in rest.bytes() {
         match b {
-            b'>' => saw_gt = true,
+            b'>' => extra_gt += 1,
             b' ' | b'\t' => {}
-            _ => return 0,
+            _ => return (0, 0),
         }
     }
-    if saw_gt { line.len() } else { 0 }
+    if extra_gt > 0 {
+        (line.len(), base_depth + extra_gt)
+    } else {
+        (0, 0)
+    }
+}
+
+pub fn bare_quote_prefix_len(line: &str) -> usize {
+    bare_quote_prefix_metrics(line).0
+}
+
+/// Normalizes a raw quote prefix slice (such as `">"`, `"  >"`, `"> >"`, `">>"`,
+/// or `"  > > "`) into a canonical spaced quote prefix suitable for newly generated
+/// lines (e.g. `"> "`, `"  > "`, `"> > "`, `"  > > "`).
+pub fn canonical_quote_prefix(raw_prefix: &str) -> String {
+    let leading = leading_indent_len(raw_prefix);
+    let depth = raw_prefix.bytes().filter(|&b| b == b'>').count();
+    if depth == 0 {
+        return String::new();
+    }
+    let mut out = String::with_capacity(leading + depth * 2);
+    out.push_str(&raw_prefix[..leading]);
+    for _ in 0..depth {
+        out.push_str("> ");
+    }
+    out
+}
+
+/// Builds a canonical spaced quote prefix with the same leading indentation as
+/// `raw_prefix` but `depth` quote markers (`""` when `depth == 0`).
+pub fn canonical_quote_prefix_with_depth(raw_prefix: &str, depth: usize) -> String {
+    if depth == 0 {
+        return String::new();
+    }
+    let leading = leading_indent_len(raw_prefix);
+    let mut out = String::with_capacity(leading + depth * 2);
+    out.push_str(&raw_prefix[..leading]);
+    for _ in 0..depth {
+        out.push_str("> ");
+    }
+    out
 }
 
 /// Byte length of the leading blockquote prefix corresponding to `depth`
