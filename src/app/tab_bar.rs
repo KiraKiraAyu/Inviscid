@@ -19,6 +19,7 @@ pub struct TabMeta {
     pub is_read_only: bool,
     pub has_file_path: bool,
     pub supports_editing: bool,
+    pub can_open_containing_folder: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +118,7 @@ pub enum TabBarEvent {
     RevealInFileExplorer(usize),
     TogglePin(usize),
     RevealInProjectPanel(usize),
+    OpenContainingFolderAsWorkspace(usize),
     MoveTab {
         from_idx: usize,
         to_idx: usize,
@@ -385,6 +387,9 @@ impl TabBar {
                 TabContextMenuAction::TogglePin => TabBarEvent::TogglePin(tab_idx),
                 TabContextMenuAction::RevealInProjectPanel => {
                     TabBarEvent::RevealInProjectPanel(tab_idx)
+                }
+                TabContextMenuAction::OpenContainingFolderAsWorkspace => {
+                    TabBarEvent::OpenContainingFolderAsWorkspace(tab_idx)
                 }
             };
             cx.emit(event);
@@ -726,6 +731,8 @@ impl Render for TabBar {
                                         tab_count,
                                         has_clean_tabs,
                                         has_workspace_root: this.has_workspace_root,
+                                        can_open_containing_folder: target_meta
+                                            .can_open_containing_folder,
                                     };
                                     this.open_context_menu(state, cx);
                                 }),
@@ -904,6 +911,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
             TabMeta {
                 is_loading: false,
@@ -914,6 +922,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
         ];
         let tab_bar = TabBar::new(tabs, 0);
@@ -935,6 +944,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
             TabMeta {
                 is_loading: false,
@@ -945,6 +955,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
             TabMeta {
                 is_loading: false,
@@ -955,6 +966,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
         ];
         let tab_bar_dup = TabBar::new(tabs_with_dup, 0);
@@ -982,6 +994,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: false,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
             TabMeta {
                 is_loading: false,
@@ -992,6 +1005,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: false,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
         ];
         let tab_bar_no_hint = TabBar::new(tabs_no_hint, 0);
@@ -1011,6 +1025,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
             TabMeta {
                 is_loading: false,
@@ -1021,6 +1036,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
         ];
         let tab_bar = cx.new(|_cx| TabBar::new(tabs, 0));
@@ -1062,6 +1078,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
             TabMeta {
                 is_loading: false,
@@ -1072,6 +1089,7 @@ mod tests {
                 is_read_only: false,
                 has_file_path: true,
                 supports_editing: true,
+                can_open_containing_folder: false,
             },
         ];
         let tab_bar = cx.new(|_cx| TabBar::new(tabs.clone(), 0));

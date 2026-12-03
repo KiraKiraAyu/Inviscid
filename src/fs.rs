@@ -267,6 +267,35 @@ pub fn resolve_document_parent_dir<'a>(
         .filter(|p| !p.as_os_str().is_empty())
 }
 
+/// Returns `true` when `path` is inside `root` (or equal to `root`), falling back to
+/// canonicalized path comparison when symlinks or non-normalized paths differ.
+pub fn path_is_within(path: &std::path::Path, root: &std::path::Path) -> bool {
+    if path.starts_with(root) {
+        return true;
+    }
+    match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
+        (Ok(cp), Ok(cr)) => cp.starts_with(&cr),
+        _ => false,
+    }
+}
+
+/// Returns `true` when a document has a resolvable containing directory and either no workspace is
+/// open (`root_dir` is `None`) or the document lives outside the open workspace `root_dir`.
+pub fn can_open_containing_folder_as_workspace(
+    file_path: &std::path::Path,
+    collocated_mode: bool,
+    root_dir: Option<&std::path::Path>,
+) -> bool {
+    let external = resolve_document_external_path(file_path, collocated_mode, root_dir);
+    if !external.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+        return false;
+    }
+    match root_dir {
+        None => true,
+        Some(root) => !path_is_within(external, root),
+    }
+}
+
 /// Resolves the display title for a document path in standard or collocated mode.
 pub fn resolve_document_title(
     file_path: Option<&std::path::Path>,
@@ -480,5 +509,88 @@ mod tests {
 
         atomic_write(target_path, "bare content").unwrap();
         assert_eq!(fs::read_to_string(target_path).unwrap(), "bare content");
+    }
+
+    #[test]
+    fn test_can_open_containing_folder_as_workspace_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        let sub = root.join("sub");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let inside_file = sub.join("inside.md");
+        let outside_file = outside.join("stray.md");
+        let collocated_inside_bundle = sub.join("note");
+        let collocated_outside_bundle = outside.join("ext_note");
+        fs::create_dir_all(&collocated_inside_bundle).unwrap();
+        fs::create_dir_all(&collocated_outside_bundle).unwrap();
+        let collocated_inside = collocated_inside_bundle.join("index.md");
+        let collocated_outside = collocated_outside_bundle.join("index.md");
+        fs::write(&inside_file, "# Inside").unwrap();
+        fs::write(&outside_file, "# Outside").unwrap();
+        fs::write(&collocated_inside, "# Bundle Inside").unwrap();
+        fs::write(&collocated_outside, "# Bundle Outside").unwrap();
+
+        // Rootless: any file with a parent folder is eligible.
+        assert!(can_open_containing_folder_as_workspace(&inside_file, false, None));
+        assert!(can_open_containing_folder_as_workspace(&collocated_inside, true, None));
+
+        // Open workspace: inside files are ineligible; outside files are eligible.
+        assert!(!can_open_containing_folder_as_workspace(&inside_file, false, Some(&root)));
+        assert!(can_open_containing_folder_as_workspace(&outside_file, false, Some(&root)));
+        assert!(!can_open_containing_folder_as_workspace(&collocated_inside, true, Some(&root)));
+        assert!(can_open_containing_folder_as_workspace(&collocated_outside, true, Some(&root)));
+
+        // `<root>/index.md` in collocated mode stays treated as an inside workspace file
+        // (and its logical parent dir stays `<root>` rather than escaping to `<root>`'s parent).
+        let root_index = root.join("index.md");
+        fs::write(&root_index, "# Root Index").unwrap();
+        assert!(!can_open_containing_folder_as_workspace(&root_index, true, Some(&root)));
+        assert!(can_open_containing_folder_as_workspace(&root_index, true, None));
+        assert_eq!(resolve_document_parent_dir(&root_index, true, Some(&root)), Some(root.as_path()));
+        assert_eq!(resolve_document_parent_dir(&root_index, true, None), root.parent());
+
+        // `file_path == root` and bare relative filenames without a parent directory.
+        assert!(path_is_within(&root, &root));
+        assert!(!can_open_containing_folder_as_workspace(&root, false, Some(&root)));
+        assert!(!can_open_containing_folder_as_workspace(Path::new("bare.md"), false, None));
+        assert!(!can_open_containing_folder_as_workspace(Path::new("bare.md"), false, Some(&root)));
+
+        // Non-existent paths: lexical `starts_with` matches inside root; outside/distinct missing roots do not.
+        assert!(path_is_within(&root.join("missing.md"), &root));
+        assert!(!path_is_within(&outside.join("missing.md"), &root));
+        assert!(!path_is_within(
+            &dir.path().join("missing_dir/file.md"),
+            &dir.path().join("missing_root")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_path_is_within_canonicalize_symlink_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_root = dir.path().join("real_ws");
+        let link_root = dir.path().join("link_ws");
+        fs::create_dir_all(&real_root).unwrap();
+        std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+
+        let file_via_real = real_root.join("note.md");
+        let file_via_link = link_root.join("note.md");
+        fs::write(&file_via_real, "# Symlinked").unwrap();
+
+        assert!(!file_via_real.starts_with(&link_root));
+        assert!(!file_via_link.starts_with(&real_root));
+        assert!(path_is_within(&file_via_real, &link_root));
+        assert!(path_is_within(&file_via_link, &real_root));
+        assert!(!can_open_containing_folder_as_workspace(
+            &file_via_link,
+            false,
+            Some(&real_root)
+        ));
+
+        // Non-existent file under symlinked root cannot canonicalize, so fallback returns false.
+        assert!(!path_is_within(&link_root.join("missing.md"), &real_root));
     }
 }

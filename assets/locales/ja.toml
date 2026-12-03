@@ -179,6 +179,7 @@ tab_cm_reveal_explorer = "エクスプローラーで表示"
 tab_cm_pin = "タブを固定"
 tab_cm_unpin = "タブの固定を解除"
 tab_cm_reveal_in_panel = "パネルで表示"
+open_containing_folder_as_workspace = "親フォルダーをワークスペースとして開く"
 
 project_explorer_header = "エクスプローラー"
 project_filter_placeholder = "ファイルを絞り込む"

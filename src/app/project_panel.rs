@@ -95,6 +95,7 @@ impl EventEmitter<ProjectPanelEvent> for ProjectPanel {}
 /// Project Panel managing worktree file hierarchy, context menu, and navigation.
 pub struct ProjectPanel {
     root_dir: Option<PathBuf>,
+    standalone_files: Vec<PathBuf>,
     expanded_dirs: HashSet<PathBuf>,
     entries: Vec<FileTreeEntry>,
     tree_scan_generation: u64,
@@ -157,6 +158,7 @@ impl ProjectPanel {
 
         let mut panel = Self {
             root_dir,
+            standalone_files: Vec::new(),
             expanded_dirs,
             entries: Vec::new(),
             tree_scan_generation: 0,
@@ -274,6 +276,16 @@ impl ProjectPanel {
     #[inline]
     pub fn root_dir(&self) -> Option<&Path> {
         self.root_dir.as_deref()
+    }
+
+    /// Updates the list of open file-backed documents shown when no workspace root is open.
+    pub fn set_standalone_files(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.standalone_files != files {
+            self.standalone_files = files;
+            if self.root_dir.is_none() {
+                self.refresh_entries(cx);
+            }
+        }
     }
 
     /// Sets the currently active file path.
@@ -400,6 +412,9 @@ impl ProjectPanel {
 
     #[inline]
     fn filter_entries(&self) -> &[FileTreeEntry] {
+        if self.root_dir.is_none() {
+            return &self.entries;
+        }
         self.filter_snapshot
             .as_deref()
             .map_or(&[], WorkspaceSnapshot::tree_entries)
@@ -413,7 +428,7 @@ impl ProjectPanel {
         if self.filter_query.trim().is_empty() {
             self.matching_indices.clear();
             self.filtered_indices.clear();
-        } else if self.filter_snapshot.is_some() {
+        } else if self.root_dir.is_none() || self.filter_snapshot.is_some() {
             self.matching_indices =
                 matching_file_tree_entry_indices(self.filter_entries(), &self.filter_query);
             self.refresh_filtered_indices();
@@ -556,7 +571,7 @@ impl ProjectPanel {
         self.drag_hover_task = None;
         self.commit_or_cancel_inline_input(cx);
 
-        if !fs_ops::can_move_entry(src, dest_dir) {
+        if self.root_dir.is_none() || !fs_ops::can_move_entry(src, dest_dir) {
             return false;
         }
 
@@ -642,10 +657,13 @@ impl ProjectPanel {
 
     /// Expands all ancestor directories leading to `path` so the file is visible in the tree.
     pub fn reveal_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(root) = self.root_dir.clone() else {
+            return;
+        };
         let mut changed = false;
         let start_dir = if self.collocated_mode
             && let Some(bundle_dir) =
-                crate::fs::collocated_bundle_dir_within(path, self.root_dir.as_deref())
+                crate::fs::collocated_bundle_dir_within(path, Some(root.as_path()))
         {
             bundle_dir.parent()
         } else {
@@ -653,9 +671,7 @@ impl ProjectPanel {
         };
         if let Some(parent) = start_dir {
             for ancestor in parent.ancestors() {
-                if let Some(root) = &self.root_dir
-                    && !ancestor.starts_with(root)
-                {
+                if !ancestor.starts_with(&root) {
                     break;
                 }
                 if self.is_expandable_folder(ancestor)
@@ -704,6 +720,7 @@ impl ProjectPanel {
             target_path,
             is_dir,
             is_root,
+            has_root: self.root_dir.is_some(),
             collocated_mode: self.collocated_mode,
         });
         cx.notify();
@@ -912,9 +929,10 @@ impl ProjectPanel {
 
         let target = state.target_path.clone();
         let is_dir = state.is_dir;
+        let has_root = self.root_dir.is_some() && state.has_root;
 
         match action {
-            ContextMenuAction::NewFile | ContextMenuAction::NewFolder => {
+            ContextMenuAction::NewFile | ContextMenuAction::NewFolder if has_root => {
                 let (parent, depth) = self.new_entry_slot(&state);
                 self.expanded_dirs.insert(parent.clone());
                 self.refresh_entries(cx);
@@ -934,9 +952,9 @@ impl ProjectPanel {
                 );
                 crate::platform::reveal_in_file_manager(external);
             }
-            ContextMenuAction::Cut => self.cut_entry(target, cx),
-            ContextMenuAction::Copy => self.copy_entry(target, cx),
-            ContextMenuAction::Duplicate => match fs_ops::duplicate_entry(&target) {
+            ContextMenuAction::Cut if has_root => self.cut_entry(target, cx),
+            ContextMenuAction::Copy if has_root => self.copy_entry(target, cx),
+            ContextMenuAction::Duplicate if has_root => match fs_ops::duplicate_entry(&target) {
                 Ok(new_path) => {
                     if let Some(parent) = new_path.parent() {
                         self.expanded_dirs.insert(parent.to_path_buf());
@@ -946,7 +964,9 @@ impl ProjectPanel {
                 }
                 Err(e) => fs_ops::report_error("duplicate", &target, &e),
             },
-            ContextMenuAction::Paste => self.paste_into(directory_of(&target, is_dir), cx),
+            ContextMenuAction::Paste if has_root => {
+                self.paste_into(directory_of(&target, is_dir), cx);
+            }
             ContextMenuAction::CopyPath => {
                 let external = crate::fs::resolve_document_external_path(
                     &target,
@@ -970,6 +990,12 @@ impl ProjectPanel {
             ContextMenuAction::Delete => {
                 self.request_delete(ConfirmModalKind::Delete, target, is_dir, window, cx);
             }
+            ContextMenuAction::NewFile
+            | ContextMenuAction::NewFolder
+            | ContextMenuAction::Cut
+            | ContextMenuAction::Copy
+            | ContextMenuAction::Duplicate
+            | ContextMenuAction::Paste => {}
         }
     }
 
@@ -991,14 +1017,17 @@ impl ProjectPanel {
         let Some(target) = self.keyboard_target() else {
             return;
         };
+        let has_root = self.root_dir.is_some();
         let is_dir = self.is_expandable_folder(&target);
         // The root itself can be pasted into but not renamed, trashed or deleted.
         let is_root = self.root_dir.as_deref() == Some(target.as_path());
 
         match action {
-            ContextMenuAction::Copy => self.copy_entry(target, cx),
-            ContextMenuAction::Cut => self.cut_entry(target, cx),
-            ContextMenuAction::Paste => self.paste_into(directory_of(&target, is_dir), cx),
+            ContextMenuAction::Copy if has_root => self.copy_entry(target, cx),
+            ContextMenuAction::Cut if has_root => self.cut_entry(target, cx),
+            ContextMenuAction::Paste if has_root => {
+                self.paste_into(directory_of(&target, is_dir), cx);
+            }
             ContextMenuAction::Rename if !is_root => self.start_rename(&target, window, cx),
             ContextMenuAction::Trash if !is_root => {
                 self.request_delete(ConfirmModalKind::Trash, target, is_dir, window, cx);
@@ -1149,7 +1178,12 @@ impl ProjectPanel {
         self.tree_scan_cancel = cancel.clone();
 
         let Some(root) = self.root_dir.clone() else {
-            self.entries.clear();
+            self.entries = build_standalone_entries(&self.standalone_files, self.collocated_mode);
+            if !self.filter_query.trim().is_empty() {
+                self.matching_indices =
+                    matching_file_tree_entry_indices(&self.entries, &self.filter_query);
+                self.refresh_filtered_indices();
+            }
             cx.notify();
             return;
         };
@@ -1347,6 +1381,7 @@ impl ProjectPanel {
             target_path: path,
             is_dir,
             is_root: false,
+            has_root: self.root_dir.is_some(),
             collocated_mode: self.collocated_mode,
         });
         window.focus(&self.focus_handle);
@@ -1357,6 +1392,32 @@ impl ProjectPanel {
     pub(crate) fn safe_menu_bounds(&self, window_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         crate::app::workspace::workspace_safe_bounds(window_bounds)
     }
+}
+
+fn build_standalone_entries(files: &[PathBuf], collocated_mode: bool) -> Vec<FileTreeEntry> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for path in files {
+        if collocated_mode && let Some(bundle_dir) = crate::fs::collocated_bundle_dir(path) {
+            let bundle_path = bundle_dir.to_path_buf();
+            if seen.insert(bundle_path.clone()) {
+                let name = bundle_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| bundle_dir.to_string_lossy().into_owned());
+                entries.push(FileTreeEntry::new_collocated_doc(bundle_path, name, 0));
+            }
+        } else if seen.insert(path.clone()) {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            entries.push(FileTreeEntry::new_file(path.clone(), name, 0));
+        }
+    }
+    entries
 }
 
 /// The directory a paste or drop lands in: `path` itself when it is one, otherwise its parent.
@@ -1398,23 +1459,41 @@ fn matching_file_tree_entry_indices(entries: &[FileTreeEntry], query: &str) -> V
         return (0..entries.len()).collect();
     }
 
-    let mut included_paths = HashSet::new();
-    for entry in entries
+    let dir_paths: HashSet<&Path> = entries
         .iter()
-        .filter(|entry| !entry.is_dir() && entry.name.to_lowercase().contains(&query))
-    {
-        let mut path = Some(entry.path.as_path());
-        while let Some(current) = path {
-            if !included_paths.insert(current.to_path_buf()) {
+        .filter(|entry| entry.is_dir())
+        .map(|entry| entry.path.as_path())
+        .collect();
+
+    let mut included = vec![false; entries.len()];
+    let mut included_dirs: HashSet<&Path> = HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.is_dir() || !entry.name.to_lowercase().contains(&query) {
+            continue;
+        }
+        included[index] = true;
+        if dir_paths.is_empty() {
+            continue;
+        }
+        let mut parent = entry.path.parent();
+        while let Some(dir) = parent {
+            if dir_paths.contains(dir) && !included_dirs.insert(dir) {
                 break;
             }
-            path = current.parent();
+            parent = dir.parent();
         }
     }
-    entries
-        .iter()
+    if !included_dirs.is_empty() {
+        for (index, entry) in entries.iter().enumerate() {
+            if entry.is_dir() && included_dirs.contains(entry.path.as_path()) {
+                included[index] = true;
+            }
+        }
+    }
+    included
+        .into_iter()
         .enumerate()
-        .filter_map(|(index, entry)| included_paths.contains(&entry.path).then_some(index))
+        .filter_map(|(index, keep)| keep.then_some(index))
         .collect()
 }
 
@@ -1507,6 +1586,7 @@ impl Render for ProjectPanel {
                 }
             })
             .track_scroll(self.scroll_handle.clone())
+            .debug_selector(|| "project_panel_tree_scroll".into())
             .flex_1()
             .w_full()
             .px(Spacing::SM)
@@ -1571,6 +1651,7 @@ impl Render for ProjectPanel {
                 target_path: root,
                 is_dir: true,
                 is_root: true,
+                has_root: true,
                 collocated_mode: this.collocated_mode,
             });
             window.focus(&this.focus_handle);
@@ -1672,7 +1753,10 @@ impl Render for ProjectPanel {
                 },
             )
             .when(
-                has_root && is_filtering && entries_count == 0 && !self.filter_scan_pending,
+                (has_root || !self.standalone_files.is_empty())
+                    && is_filtering
+                    && entries_count == 0
+                    && !self.filter_scan_pending,
                 |this| {
                     let no_matching = {
                         use crate::i18n::{ActiveLocale, TextKey};
@@ -1680,6 +1764,7 @@ impl Render for ProjectPanel {
                     };
                     this.child(
                         div()
+                            .debug_selector(|| "project_panel_no_matching_files".into())
                             .flex_1()
                             .w_full()
                             .flex()
@@ -1691,7 +1776,11 @@ impl Render for ProjectPanel {
                 },
             )
             .when(
-                !has_root || (entries_count == 0 && !self.filter_scan_pending && !is_filtering),
+                (!has_root && self.standalone_files.is_empty())
+                    || (has_root
+                        && entries_count == 0
+                        && !self.filter_scan_pending
+                        && !is_filtering),
                 |this| {
                     this.child(tree_view::render_empty_state(
                         has_root,
@@ -1702,7 +1791,9 @@ impl Render for ProjectPanel {
                     ))
                 },
             )
-            .when(has_root && entries_count > 0, |this| this.child(tree_items))
+            .when(entries_count > 0 || (!has_root && tree_item_count > 0), |this| {
+                this.child(tree_items)
+            })
             .when_some(self.active_context_menu.clone(), |this, menu_state| {
                 let safe_bounds = self.safe_menu_bounds(window.bounds());
                 this.child(deferred(context_menu::render_context_menu(
@@ -2165,5 +2256,406 @@ mod tests {
                 .collect();
             assert_eq!(names, vec!["visible.md"]);
         });
+    }
+
+    #[gpui::test]
+    fn test_project_panel_lists_and_filters_standalone_files_without_root_dir(
+        cx: &mut TestAppContext,
+    ) {
+        init_test_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_a = temp_dir.path().join("alpha.md");
+        let file_b = temp_dir.path().join("beta.md");
+        let file_b2 = temp_dir.path().join("beta_two.md");
+        let sibling = temp_dir.path().join("unopened.md");
+        std::fs::write(&file_a, "# A").unwrap();
+        std::fs::write(&file_b, "# B").unwrap();
+        std::fs::write(&file_b2, "# B2").unwrap();
+        std::fs::write(&sibling, "# Unopened").unwrap();
+
+        let (panel, cx) = cx.add_window_view(|_window, cx| ProjectPanel::new(None, cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            use crate::i18n::{ActiveLocale, TextKey};
+            assert!(panel.root_dir().is_none());
+            assert!(panel.entries().is_empty());
+            assert_eq!(cx.t(TextKey::ProjectNoFolderOpened), "No folder opened");
+            assert_eq!(cx.t(TextKey::ProjectNoMatchingFiles), "No matching files");
+        });
+        assert!(
+            cx.debug_bounds("project_panel_no_folder_opened").is_some(),
+            "rootless empty panel should render 'No folder opened' placeholder"
+        );
+        assert!(cx.debug_bounds("project_panel_no_matching_files").is_none());
+        assert!(cx.debug_bounds("project_panel_tree_scroll").is_none());
+
+        panel.update(cx, |panel, cx| {
+            panel.set_standalone_files(vec![file_a.clone(), file_b.clone()], cx);
+            panel.set_filter_visible(true, cx);
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            let names: Vec<&str> = panel.entries().iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(names, vec!["alpha.md", "beta.md"]);
+        });
+        assert!(cx.debug_bounds("project_panel_tree_scroll").is_some());
+        let alpha_bounds = cx
+            .debug_bounds("file_tree_row_alpha.md")
+            .expect("alpha.md row should render");
+        let beta_bounds = cx
+            .debug_bounds("file_tree_row_beta.md")
+            .expect("beta.md row should render");
+        assert!(
+            beta_bounds.origin.y > alpha_bounds.origin.y,
+            "beta.md should render below alpha.md before filtering"
+        );
+
+        // Filter via the UI filter input and verify beta.md moves to the top row
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_filter(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("beta");
+        cx.run_until_parked();
+
+        let filtered_beta_bounds = cx
+            .debug_bounds("file_tree_row_beta.md")
+            .expect("filtered beta.md row should render");
+        assert_eq!(
+            filtered_beta_bounds.origin.y, alpha_bounds.origin.y,
+            "beta.md should move to row 0 when alpha.md is filtered out"
+        );
+
+        // Updating standalone_files while filter is active immediately updates filtered UI results
+        panel.update(cx, |panel, cx| {
+            panel.set_standalone_files(vec![file_a.clone(), file_b.clone(), file_b2.clone()], cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("file_tree_row_beta_two.md").is_some(),
+            "new standalone file matching active filter should appear immediately"
+        );
+
+        // Non-matching query renders "No matching files" placeholder
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_filter(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("zzz_no_match");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("project_panel_no_matching_files").is_some(),
+            "unmatched filter on standalone files should render 'No matching files'"
+        );
+
+        panel.update(cx, |panel, cx| {
+            panel.set_filter_visible(false, cx);
+            panel.set_standalone_files(Vec::new(), cx);
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.entries().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn test_rootless_collocated_standalone_dedup_toggle_and_filter(cx: &mut TestAppContext) {
+        init_test_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path();
+        let note_bundle = root.join("note");
+        let note_index = note_bundle.join("index.md");
+        let nested_other = note_bundle.join("sub/other.md");
+        let loose = root.join("loose.md");
+        std::fs::create_dir_all(nested_other.parent().unwrap()).unwrap();
+        std::fs::write(&note_index, "# Note").unwrap();
+        std::fs::write(&nested_other, "# Other").unwrap();
+        std::fs::write(&loose, "# Loose").unwrap();
+
+        cx.update(|cx| {
+            cx.set_global(AppConfig {
+                preferences: crate::config::UserPreferences {
+                    collocated_mode: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        });
+
+        let (panel, cx) = cx.add_window_view(|_window, cx| ProjectPanel::new(None, cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_filter_visible(true, cx);
+            panel.set_standalone_files(
+                vec![
+                    note_index.clone(),
+                    note_index.clone(),
+                    nested_other.clone(),
+                    loose.clone(),
+                    loose.clone(),
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.collocated_mode());
+            let entries = panel.entries();
+            assert_eq!(entries.len(), 3);
+            assert_eq!(entries[0].path, note_bundle);
+            assert_eq!(entries[0].name, "note");
+            assert!(entries[0].is_collocated_doc());
+            assert_eq!(entries[1].path, nested_other);
+            assert_eq!(entries[1].name, "other.md");
+            assert_eq!(entries[2].path, loose);
+            assert_eq!(entries[2].name, "loose.md");
+
+            // Regression check: filtering for "other" must not falsely match ancestor bundle "note"
+            let matched = matching_file_tree_entry_indices(entries, "other");
+            assert_eq!(matched, vec![1]);
+        });
+
+        let note_bounds = cx
+            .debug_bounds("file_tree_row_note")
+            .expect("collapsed bundle row should render");
+
+        // Filter via UI and confirm "other.md" shifts into row 0 (so "note" is excluded)
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_filter(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("other");
+        cx.run_until_parked();
+        let filtered_other_bounds = cx
+            .debug_bounds("file_tree_row_other.md")
+            .expect("other.md should render when filtered");
+        assert_eq!(
+            filtered_other_bounds.origin.y, note_bounds.origin.y,
+            "ancestor CollocatedDocument 'note' must not render above 'other.md' on 'other' filter"
+        );
+
+        // Toggling collocated_mode while rootless rebuilds standalone entries
+        panel.update(cx, |panel, cx| {
+            panel.set_filter_visible(false, cx);
+            panel.set_collocated_mode(false, cx);
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.collocated_mode());
+            assert_eq!(panel.entries()[0].path, note_index);
+            assert_eq!(panel.entries()[0].name, "index.md");
+            assert!(!panel.entries()[0].is_collocated_doc());
+        });
+
+        panel.update(cx, |panel, cx| {
+            panel.set_collocated_mode(true, cx);
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.collocated_mode());
+            assert_eq!(panel.entries()[0].path, note_bundle);
+            assert!(panel.entries()[0].is_collocated_doc());
+        });
+    }
+
+    #[gpui::test]
+    fn test_rootless_reveal_path_context_menu_and_drag_restrictions(cx: &mut TestAppContext) {
+        init_test_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dir = temp_dir.path().join("dir");
+        let sub = dir.join("sub");
+        let doc = sub.join("doc.md");
+        let other = dir.join("other.md");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(&doc, "# Doc").unwrap();
+        std::fs::write(&other, "# Other").unwrap();
+
+        let (panel, cx) = cx.add_window_view(|_window, cx| ProjectPanel::new(None, cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_standalone_files(vec![doc.clone(), other.clone()], cx);
+            panel.clipboard = FileClipboard::Copy(other.clone());
+            // reveal_path must be a no-op when root_dir is None
+            panel.reveal_path(&doc, cx);
+        });
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.is_expanded(&dir));
+            assert!(!panel.is_expanded(&sub));
+            assert!(!panel.is_expanded(temp_dir.path()));
+        });
+
+        // Right-click standalone row in UI to open rootless context menu
+        let doc_row_center = cx
+            .debug_bounds("file_tree_row_doc.md")
+            .expect("doc.md row bounds")
+            .center();
+        cx.simulate_mouse_down(doc_row_center, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(doc_row_center, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, _| {
+            let cm = panel
+                .active_context_menu()
+                .expect("right-click should open context menu");
+            assert!(!cm.has_root);
+            assert_eq!(cm.target_path, doc);
+        });
+
+        // Clicking disabled workspace-tree-only items must do nothing
+        for selector in [
+            "menu_item_New File in Folder",
+            "menu_item_New Folder in Folder",
+            "menu_item_Duplicate",
+            "menu_item_Paste into Folder",
+        ] {
+            let pos = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(pos, Modifiers::default());
+            cx.run_until_parked();
+            panel.read_with(cx, |panel, _| {
+                assert!(
+                    panel.inline_input().is_none(),
+                    "{selector} must be disabled in rootless mode"
+                );
+                assert!(panel.active_context_menu().is_some());
+            });
+        }
+
+        // Direct action execution and keyboard shortcuts for workspace-tree-only actions are also guarded
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                for action in [
+                    ContextMenuAction::NewFile,
+                    ContextMenuAction::NewFolder,
+                    ContextMenuAction::Cut,
+                    ContextMenuAction::Copy,
+                    ContextMenuAction::Duplicate,
+                    ContextMenuAction::Paste,
+                ] {
+                    panel.open_context_menu(
+                        point(px(10.0), px(10.0)),
+                        doc.clone(),
+                        false,
+                        false,
+                        cx,
+                    );
+                    panel.execute_context_menu_action(action, window, cx);
+                    assert!(panel.inline_input().is_none());
+                }
+                assert_eq!(panel.clipboard(), &FileClipboard::Copy(other.clone()));
+
+                panel.set_selected_path(Some(doc.clone()), cx);
+                panel.handle_entry_action(ContextMenuAction::Cut, window, cx);
+                panel.handle_entry_action(ContextMenuAction::Paste, window, cx);
+                assert_eq!(panel.clipboard(), &FileClipboard::Copy(other.clone()));
+            });
+        });
+        assert!(!sub.join("doc copy.md").exists());
+        assert!(!sub.join("other.md").exists());
+
+        // Allowed rootless actions (CopyPath, Rename, Delete modal) still work
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_context_menu(point(px(10.0), px(10.0)), doc.clone(), false, false, cx);
+                panel.execute_context_menu_action(ContextMenuAction::CopyPath, window, cx);
+            });
+        });
+        let copied = cx
+            .update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .unwrap();
+        assert_eq!(PathBuf::from(copied), doc);
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_context_menu(point(px(10.0), px(10.0)), doc.clone(), false, false, cx);
+                panel.execute_context_menu_action(ContextMenuAction::Rename, window, cx);
+                assert!(matches!(
+                    panel.inline_input().map(|i| i.read(cx).kind().clone()),
+                    Some(InlineInputKind::Rename { .. })
+                ));
+                panel.handle_inline_cancel(cx);
+
+                panel.open_context_menu(point(px(10.0), px(10.0)), doc.clone(), false, false, cx);
+                panel.execute_context_menu_action(ContextMenuAction::Delete, window, cx);
+                assert!(panel.active_confirm_modal().is_some());
+                panel.cancel_delete_modal(cx);
+
+                // Moving entries is also disabled when rootless
+                assert!(!panel.move_entry_to(&doc, &dir, cx));
+            });
+        });
+        assert!(doc.exists());
+        assert!(!dir.join("doc.md").exists());
+    }
+
+    #[gpui::test]
+    fn test_empty_workspace_inline_new_file_renders_single_row(cx: &mut TestAppContext) {
+        init_test_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let empty_root = temp_dir.path().to_path_buf();
+
+        let (panel, cx) =
+            cx.add_window_view(|_window, cx| ProjectPanel::new(Some(empty_root.clone()), cx));
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.entries().is_empty());
+        });
+        assert!(
+            cx.debug_bounds("project_panel_empty_workspace").is_some(),
+            "empty root should render empty workspace placeholder"
+        );
+        assert!(
+            cx.debug_bounds("project_panel_tree_scroll").is_none(),
+            "uniform_list must not render for empty root"
+        );
+
+        // Right-click empty workspace background and click New File
+        let empty_center = cx
+            .debug_bounds("project_panel_empty_workspace")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_down(empty_center, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(empty_center, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+
+        let new_file_center = cx
+            .debug_bounds("menu_item_New File")
+            .expect("New File menu item")
+            .center();
+        cx.simulate_click(new_file_center, Modifiers::default());
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, cx| {
+            assert!(matches!(
+                panel.inline_input().map(|i| i.read(cx).kind().clone()),
+                Some(InlineInputKind::NewFile { ref parent }) if parent == &empty_root
+            ));
+        });
+        assert!(
+            cx.debug_bounds("project_panel_empty_inline_container")
+                .is_some(),
+            "empty-root NewFile should render inside render_empty_state"
+        );
+        let inline_bounds = cx
+            .debug_bounds("inline_tree_input_row")
+            .expect("inline_tree_input_row should render");
+        assert_eq!(inline_bounds.size.height, px(26.0));
+        assert!(
+            cx.debug_bounds("project_panel_tree_scroll").is_none(),
+            "tree_items uniform_list must NOT render while empty workspace shows inline_input"
+        );
+
+        // Committing the inline input creates the file and transitions to the tree list
+        cx.simulate_input("created.md");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        assert!(empty_root.join("created.md").is_file());
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.entries().len(), 1);
+            assert_eq!(panel.entries()[0].name, "created.md");
+        });
+        assert!(cx.debug_bounds("project_panel_tree_scroll").is_some());
     }
 }

@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use crate::theme::{DEFAULT_THEME, ThemeManager};
-use crate::ui::tokens::{ControlHeight, FontSize, Radius, Spacing};
+use crate::ui::tokens::{ControlHeight, FontSize, LineHeight, Radius, Spacing};
 use crate::ui::{Icon, IconName, IconSize};
 
 type OnClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -20,6 +20,7 @@ pub struct MenuItem {
     shortcut: Option<SharedString>,
     selected: bool,
     disabled: bool,
+    wrap_label: bool,
     on_click: Option<OnClickCallback>,
     on_hover: Option<OnHoverCallback>,
 }
@@ -33,6 +34,7 @@ impl MenuItem {
             shortcut: None,
             selected: false,
             disabled: false,
+            wrap_label: false,
             on_click: None,
             on_hover: None,
         }
@@ -63,6 +65,11 @@ impl MenuItem {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn wrap_label(mut self, wrap: bool) -> Self {
+        self.wrap_label = wrap;
         self
     }
 
@@ -101,11 +108,16 @@ impl RenderOnce for MenuItem {
             .debug_selector
             .unwrap_or_else(|| format!("menu_item_{}", self.label).into());
 
+        let wrap_label = self.wrap_label;
+
         div()
             .debug_selector(move || debug_selector.to_string())
             .id(self.id)
             .w_full()
-            .h(ControlHeight::MD)
+            .when(wrap_label, |this| {
+                this.min_h(ControlHeight::MD).py(Spacing::XXS)
+            })
+            .when(!wrap_label, |this| this.h(ControlHeight::MD))
             .px(Spacing::MDS)
             .flex()
             .flex_row()
@@ -117,8 +129,9 @@ impl RenderOnce for MenuItem {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .whitespace_nowrap()
+                    .when(!wrap_label, |this| this.whitespace_nowrap())
                     .text_size(FontSize::BODY)
+                    .line_height(LineHeight::BODY)
                     .text_color(label_color)
                     .child(self.label),
             )

@@ -195,6 +195,7 @@ tab_cm_reveal_explorer = "Reveal in File Explorer"
 tab_cm_pin = "Pin Tab"
 tab_cm_unpin = "Unpin Tab"
 tab_cm_reveal_in_panel = "Reveal In Panel"
+open_containing_folder_as_workspace = "Open Containing Folder as Workspace"
 
 # Project Panel & Context Menu
 project_explorer_header = "EXPLORER"

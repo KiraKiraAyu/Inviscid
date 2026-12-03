@@ -179,6 +179,7 @@ tab_cm_reveal_explorer = "Показать в проводнике"
 tab_cm_pin = "Закрепить вкладку"
 tab_cm_unpin = "Открепить вкладку"
 tab_cm_reveal_in_panel = "Показать на панели"
+open_containing_folder_as_workspace = "Открыть содержащую папку как рабочую область"
 
 project_explorer_header = "ПРОВОДНИК"
 project_filter_placeholder = "Фильтр файлов"

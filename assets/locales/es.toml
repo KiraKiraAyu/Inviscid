@@ -179,6 +179,7 @@ tab_cm_reveal_explorer = "Mostrar en el explorador"
 tab_cm_pin = "Fijar pestaña"
 tab_cm_unpin = "Desfijar pestaña"
 tab_cm_reveal_in_panel = "Mostrar en el panel"
+open_containing_folder_as_workspace = "Abrir carpeta contenedora como espacio de trabajo"
 
 project_explorer_header = "EXPLORADOR"
 project_filter_placeholder = "Filtrar archivos"

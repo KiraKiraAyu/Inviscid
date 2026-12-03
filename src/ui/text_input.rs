@@ -1421,7 +1421,8 @@ impl TextInput {
                                     host.text_input_mut().select_all();
                                     host.on_mutation(cx);
                                 }
-                                crate::ui::TextContextMenuAction::Clear => {}
+                                crate::ui::TextContextMenuAction::Clear
+                                | crate::ui::TextContextMenuAction::OpenContainingFolderAsWorkspace => {}
                             }
                             cx.notify();
                         });

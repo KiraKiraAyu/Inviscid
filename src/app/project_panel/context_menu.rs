@@ -13,6 +13,7 @@ pub struct ContextMenuState {
     pub target_path: PathBuf,
     pub is_dir: bool,
     pub is_root: bool,
+    pub has_root: bool,
     pub collocated_mode: bool,
 }
 
@@ -59,6 +60,7 @@ pub fn render_context_menu(
     let on_action: Rc<dyn Fn(ContextMenuAction, &mut Window, &mut App)> = Rc::new(on_action);
 
     let is_root = state.is_root;
+    let rootless = !state.has_root;
     let (new_file_sel, new_folder_sel, _) =
         contextual_action_labels(state.is_dir, state.collocated_mode);
     let (new_file_key, new_folder_key, paste_key) =
@@ -79,7 +81,7 @@ pub fn render_context_menu(
             format!("menu_item_{new_file_sel}"),
             String::new(),
             ContextMenuAction::NewFile,
-            false,
+            rootless,
             &on_action,
         )
         .action_item_with_selector(
@@ -88,7 +90,7 @@ pub fn render_context_menu(
             format!("menu_item_{new_folder_sel}"),
             String::new(),
             ContextMenuAction::NewFolder,
-            false,
+            rootless,
             &on_action,
         )
         .separator(border_subtle)
@@ -106,7 +108,7 @@ pub fn render_context_menu(
             cx.t(TextKey::ProjectCmCut).to_string(),
             shortcut("CutEntry"),
             ContextMenuAction::Cut,
-            is_root,
+            is_root || rootless,
             &on_action,
         )
         .action_item(
@@ -114,7 +116,7 @@ pub fn render_context_menu(
             cx.t(TextKey::ProjectCmCopy).to_string(),
             shortcut("CopyEntry"),
             ContextMenuAction::Copy,
-            is_root,
+            is_root || rootless,
             &on_action,
         )
         .action_item(
@@ -122,7 +124,7 @@ pub fn render_context_menu(
             cx.t(TextKey::ProjectCmDuplicate).to_string(),
             String::new(),
             ContextMenuAction::Duplicate,
-            is_root,
+            is_root || rootless,
             &on_action,
         )
         .action_item(
@@ -130,7 +132,7 @@ pub fn render_context_menu(
             cx.t(paste_key).to_string(),
             shortcut("PasteEntry"),
             ContextMenuAction::Paste,
-            !can_paste,
+            !can_paste || rootless,
             &on_action,
         )
         .separator(border_subtle)

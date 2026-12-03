@@ -133,6 +133,7 @@ pub fn render_inline_row(
     };
     div()
         .id("inline_tree_input_row")
+        .debug_selector(|| "inline_tree_input_row".into())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .h(px(26.0))
@@ -286,67 +287,72 @@ pub fn build_tree_items(
             theme.text_muted
         };
 
+        let has_root = root_dir.is_some();
         let row_path = entry_path.clone();
-        let target_dir = super::directory_of(&row_path, is_dir);
-        let drag_entry = DraggedProjectEntry {
-            path: row_path.clone(),
-            name: entry.name.clone(),
-            is_dir,
-            collocated_mode,
-        };
+        let row_name = entry.name.clone();
         let row = dock_panel::row(indent, theme)
             .id(ElementId::NamedInteger(
                 "file_tree_entry".into(),
                 entry_idx as u64,
             ))
+            .debug_selector(move || format!("file_tree_row_{row_name}"))
             .bg(bg_color)
             .block_mouse_except_scroll()
-            .on_drag(drag_entry, |dragged, _offset, _window, cx| {
-                cx.new(|_cx| dragged.clone())
-            })
-            .drag_over::<DraggedProjectEntry>({
-                let target_dir = target_dir.clone();
+            .when(has_root, |this| {
+                let target_dir = super::directory_of(&row_path, is_dir);
+                let drag_entry = DraggedProjectEntry {
+                    path: row_path.clone(),
+                    name: entry.name.clone(),
+                    is_dir,
+                    collocated_mode,
+                };
                 let drag_bg = theme.selection;
-                move |style, dragged, _window, _cx| {
-                    if super::fs_ops::can_move_entry(&dragged.path, &target_dir) {
-                        style.bg(drag_bg)
-                    } else {
-                        style
-                    }
-                }
-            })
-            .when(is_dir, |this| {
                 let panel_drag_move = panel_weak.clone();
                 let dir_path = row_path.clone();
-                this.on_drag_move::<DraggedProjectEntry>(move |event, _window, cx| {
-                    let hovered = event.bounds.contains(&event.event.position);
-                    let dragged = event.drag(cx);
-                    let can_expand =
-                        hovered && dragged.path != dir_path && !dir_path.starts_with(&dragged.path);
-                    if let Some(panel) = panel_drag_move.upgrade() {
-                        panel.update(cx, |this, cx| {
-                            let viewport = this.scroll_handle().bounds();
-                            let in_viewport = viewport.size.height <= px(0.0)
-                                || viewport.contains(&event.event.position);
-                            if can_expand && in_viewport {
-                                this.update_drag_hover_dir(Some(dir_path.clone()), cx);
-                            } else if this.drag_hover_dir.as_deref() == Some(dir_path.as_path()) {
-                                this.update_drag_hover_dir(None, cx);
-                            }
-                        });
+                let panel_drop = panel_weak.clone();
+                this.on_drag(drag_entry, |dragged, _offset, _window, cx| {
+                    cx.new(|_cx| dragged.clone())
+                })
+                .drag_over::<DraggedProjectEntry>({
+                    let target_dir = target_dir.clone();
+                    move |style, dragged, _window, _cx| {
+                        if super::fs_ops::can_move_entry(&dragged.path, &target_dir) {
+                            style.bg(drag_bg)
+                        } else {
+                            style
+                        }
                     }
                 })
-            })
-            .on_drop({
-                let panel_drop = panel_weak.clone();
-                let target_dir = target_dir.clone();
-                move |dragged: &DraggedProjectEntry, _window, cx| {
+                .when(is_dir, |this| {
+                    this.on_drag_move::<DraggedProjectEntry>(move |event, _window, cx| {
+                        let hovered = event.bounds.contains(&event.event.position);
+                        let dragged = event.drag(cx);
+                        let can_expand = hovered
+                            && dragged.path != dir_path
+                            && !dir_path.starts_with(&dragged.path);
+                        if let Some(panel) = panel_drag_move.upgrade() {
+                            panel.update(cx, |this, cx| {
+                                let viewport = this.scroll_handle().bounds();
+                                let in_viewport = viewport.size.height <= px(0.0)
+                                    || viewport.contains(&event.event.position);
+                                if can_expand && in_viewport {
+                                    this.update_drag_hover_dir(Some(dir_path.clone()), cx);
+                                } else if this.drag_hover_dir.as_deref()
+                                    == Some(dir_path.as_path())
+                                {
+                                    this.update_drag_hover_dir(None, cx);
+                                }
+                            });
+                        }
+                    })
+                })
+                .on_drop(move |dragged: &DraggedProjectEntry, _window, cx| {
                     if let Some(panel) = panel_drop.upgrade() {
                         panel.update(cx, |this, cx| {
                             this.move_entry_to(&dragged.path, &target_dir, cx);
                         });
                     }
-                }
+                })
             })
             .on_click(move |_, window, cx| {
                 if let Some(panel) = panel_click.upgrade() {
@@ -421,13 +427,21 @@ pub fn render_empty_state(
 ) -> AnyElement {
     if !has_root {
         use crate::i18n::{ActiveLocale, TextKey};
-        dock_panel::empty_state(cx.t(TextKey::ProjectNoFolderOpened).to_string(), theme)
+        div()
+            .flex_1()
+            .w_full()
+            .debug_selector(|| "project_panel_no_folder_opened".into())
+            .child(dock_panel::empty_state(
+                cx.t(TextKey::ProjectNoFolderOpened).to_string(),
+                theme,
+            ))
             .into_any_element()
     } else if let Some(input) = inline_input {
         div()
             .flex_1()
             .w_full()
             .py(Spacing::XS)
+            .debug_selector(|| "project_panel_empty_inline_container".into())
             .child(render_inline_row(input, false, collocated_mode, theme, cx))
             .into_any_element()
     } else {
@@ -437,7 +451,12 @@ pub fn render_empty_state(
         } else {
             cx.t(TextKey::ProjectEmptyFolder).to_string()
         };
-        dock_panel::empty_state(message, theme).into_any_element()
+        div()
+            .flex_1()
+            .w_full()
+            .debug_selector(|| "project_panel_empty_workspace".into())
+            .child(dock_panel::empty_state(message, theme))
+            .into_any_element()
     }
 }
 

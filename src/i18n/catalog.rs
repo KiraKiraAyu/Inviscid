@@ -331,6 +331,7 @@ define_messages! {
     TabCmPin => "tab_cm_pin",
     TabCmUnpin => "tab_cm_unpin",
     TabCmRevealInPanel => "tab_cm_reveal_in_panel",
+    OpenContainingFolderAsWorkspace => "open_containing_folder_as_workspace",
 
     // Project Panel & Context Menu
     ProjectExplorerHeader => "project_explorer_header",

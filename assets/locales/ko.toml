@@ -179,6 +179,7 @@ tab_cm_reveal_explorer = "파일 탐색기에서 보기"
 tab_cm_pin = "탭 고정"
 tab_cm_unpin = "탭 고정 해제"
 tab_cm_reveal_in_panel = "패널에서 보기"
+open_containing_folder_as_workspace = "상위 폴더를 작업 영역으로 열기"
 
 project_explorer_header = "탐색기"
 project_filter_placeholder = "파일 필터링"

@@ -31,6 +31,7 @@ pub fn collect_tabs_meta(tabs: &[TabItem], cx: &App) -> Vec<TabMeta> {
                     is_read_only: ed.is_read_only(),
                     has_file_path: ed.file_path().is_some(),
                     supports_editing: ed.is_editable(),
+                    can_open_containing_folder: ed.can_open_containing_folder_as_workspace(),
                 }
             }
             TabKind::WorkspaceSearch => TabMeta {
@@ -42,6 +43,7 @@ pub fn collect_tabs_meta(tabs: &[TabItem], cx: &App) -> Vec<TabMeta> {
                 is_read_only: false,
                 has_file_path: false,
                 supports_editing: false,
+                can_open_containing_folder: false,
             },
         })
         .collect()

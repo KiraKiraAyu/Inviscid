@@ -179,6 +179,7 @@ tab_cm_reveal_explorer = "Mostrar no Explorador"
 tab_cm_pin = "Fixar aba"
 tab_cm_unpin = "Desafixar aba"
 tab_cm_reveal_in_panel = "Mostrar no painel"
+open_containing_folder_as_workspace = "Abrir pasta do arquivo como espaço de trabalho"
 
 project_explorer_header = "EXPLORADOR"
 project_filter_placeholder = "Filtrar arquivos"

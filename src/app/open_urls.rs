@@ -139,16 +139,6 @@ fn paths_equal(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn path_is_within(path: &Path, root: &Path) -> bool {
-    if path.starts_with(root) {
-        return true;
-    }
-    match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
-        (Ok(cp), Ok(cr)) => cp.starts_with(&cr),
-        _ => false,
-    }
-}
-
 fn open_inviscid_windows(cx: &App) -> Vec<WindowHandle<InviscidWindow>> {
     cx.windows()
         .into_iter()
@@ -306,7 +296,7 @@ fn open_external_path(path: PathBuf, cx: &mut App) {
             .read(cx)
             .ok()
             .and_then(|app| app.workspace().read(cx).root_dir().map(Path::to_path_buf))
-            .filter(|root| path_is_within(target_file, root))
+            .filter(|root| crate::fs::path_is_within(target_file, root))
             .map(|root| root.components().count());
         if let Some(depth) = root_depth {
             let is_active = active_handle == Some(handle);
@@ -517,11 +507,19 @@ mod tests {
             let app = windows[0].read(cx).unwrap();
             let ws = app.workspace().read(cx);
             assert!(!ws.persists_session(), "single-file launch must stay temporary");
+            assert_eq!(ws.root_dir(), None, "single-file launch must not open parent dir as workspace");
             assert_eq!(
                 ws.active_editor().and_then(|e| e.read(cx).file_path()),
                 Some(external_file.as_path())
             );
-            assert_ne!(ws.root_dir(), Some(saved_dir.as_path()));
+            let panel_paths: Vec<PathBuf> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect();
+            assert_eq!(panel_paths, vec![external_file]);
         });
     }
 
@@ -658,11 +656,19 @@ mod tests {
             assert_eq!(windows.len(), 1);
             let ws = windows[0].read(cx).unwrap().workspace().read(cx);
             assert!(!ws.persists_session());
+            assert_eq!(ws.root_dir(), None);
             assert_eq!(
                 ws.active_editor().and_then(|e| e.read(cx).file_path()),
                 Some(clicked.as_path())
             );
-            assert_ne!(ws.root_dir(), Some(saved_dir.as_path()));
+            let panel_paths: Vec<PathBuf> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect();
+            assert_eq!(panel_paths, vec![clicked]);
         });
     }
 
@@ -698,7 +704,16 @@ mod tests {
             assert_eq!(windows.len(), 1);
             let ws = windows[0].read(cx).unwrap().workspace().read(cx);
             assert!(!ws.persists_session());
+            assert_eq!(ws.root_dir(), None);
             assert_eq!(ws.tabs().len(), 2);
+            let panel_paths: Vec<PathBuf> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect();
+            assert_eq!(panel_paths, vec![f1, f2.clone()]);
             assert_eq!(
                 ws.active_editor().and_then(|e| e.read(cx).file_path()),
                 Some(f2.as_path())
@@ -741,6 +756,68 @@ mod tests {
             assert_eq!(
                 ws.active_editor().and_then(|e| e.read(cx).file_path()),
                 Some(saved_file.as_path())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn cold_start_collocated_bundle_dir_opens_temporary_window_and_lists_bundle(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let parent_dir = dir.path().join("notes");
+        let bundle_dir = parent_dir.join("my_note");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        let index_md = bundle_dir.join("index.md");
+        let sibling_md = parent_dir.join("sibling.md");
+        std::fs::write(&index_md, "# Bundle").unwrap();
+        std::fs::write(bundle_dir.join("pic.png"), "png").unwrap();
+        std::fs::write(&sibling_md, "# Sibling").unwrap();
+
+        init_test_globals(cx, None);
+        cx.update(|cx| {
+            let mut cfg = cx.global::<AppConfig>().clone();
+            cfg.collocated_mode = true;
+            cx.set_global(cfg);
+        });
+
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        tx.unbounded_send(vec![format!("file://{}", bundle_dir.display())])
+            .unwrap();
+        cx.update(|cx| {
+            start_external_open_pipeline(Vec::new(), rx, Some(Duration::from_millis(50)), cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let windows = open_inviscid_windows(cx);
+            assert_eq!(windows.len(), 1);
+            let ws = windows[0].read(cx).unwrap().workspace().read(cx);
+            assert!(!ws.persists_session());
+            assert_eq!(ws.root_dir(), None);
+            assert_eq!(ws.tabs().len(), 1);
+            assert_eq!(
+                ws.active_editor().and_then(|e| e.read(cx).file_path()),
+                Some(index_md.as_path())
+            );
+            let entries: Vec<(
+                PathBuf,
+                String,
+                crate::fs::workspace_index::FileTreeEntryKind,
+            )> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|entry| (entry.path.clone(), entry.name.clone(), entry.kind))
+                .collect();
+            assert_eq!(
+                entries,
+                vec![(
+                    bundle_dir,
+                    "my_note".to_string(),
+                    crate::fs::workspace_index::FileTreeEntryKind::CollocatedDocument
+                )]
             );
         });
     }

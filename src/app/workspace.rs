@@ -191,6 +191,9 @@ impl Workspace {
             tab_bar::TabBarEvent::RevealInProjectPanel(idx) => {
                 this.reveal_tab_in_project_panel(*idx, cx);
             }
+            tab_bar::TabBarEvent::OpenContainingFolderAsWorkspace(idx) => {
+                this.open_containing_folder_for_tab(*idx, cx);
+            }
             tab_bar::TabBarEvent::MoveTab { from_idx, to_idx } => {
                 this.move_tab(*from_idx, *to_idx, cx);
             }
@@ -301,7 +304,9 @@ impl Workspace {
                 cx,
             )
         });
+        let standalone_files = Self::collect_standalone_files(&tabs, cx);
         project_panel.update(cx, |p, cx| {
+            p.set_standalone_files(standalone_files, cx);
             if let Some(ref active_path) = active_file {
                 p.reveal_path(active_path, cx);
             }
@@ -356,24 +361,19 @@ impl Workspace {
                 if collocated_mode
                     && let Some(index_file) = crate::fs::find_collocated_index_file(&p)
                 {
-                    let parent = p.parent().map(|d| d.to_path_buf());
-                    (parent, Some(index_file), false)
+                    (None, Some(index_file), false)
                 } else {
                     let target = fs::find_folder_target_file(&p, collocated_mode);
                     (Some(p), target, true)
                 }
             }
-            Some(p) => {
-                let parent = crate::fs::resolve_document_parent_dir(&p, collocated_mode, None)
-                    .map(|d| d.to_path_buf())
-                    .or_else(|| p.parent().map(|d| d.to_path_buf()));
-                (parent, Some(p), false)
-            }
+            Some(p) => (None, Some(p), false),
             None => (None, None, true),
         };
 
         let (tabs, active_tab_idx) = if let Some(path) = file_path.clone() {
-            let (editor, subscription, load_task) = Self::init_editor(Some(path), cx);
+            let (editor, subscription, load_task) =
+                Self::init_editor(Some(path), root_dir.clone(), cx);
             (
                 vec![TabItem {
                     _load_task: load_task,
@@ -407,7 +407,7 @@ impl Workspace {
         for file_path in &ws.open_files {
             if file_path.exists() {
                 let (editor, subscription, load_task) =
-                    Self::init_editor(Some(file_path.clone()), cx);
+                    Self::init_editor(Some(file_path.clone()), ws.root_dir.clone(), cx);
                 tabs.push(TabItem {
                     _load_task: load_task,
                     editor,
@@ -467,8 +467,10 @@ impl Workspace {
         let (tabs, active_tab_idx) = Self::load_tabs_from_state(ws, cx);
         self.tabs = tabs;
         self.active_tab_idx = active_tab_idx;
+        let standalone_files = Self::collect_standalone_files(&self.tabs, cx);
 
         self.project_panel.update(cx, |p, cx| {
+            p.set_standalone_files(standalone_files, cx);
             p.set_root_dir(ws.root_dir.clone(), cx);
             if let Some(ref active_path) = ws.active_file {
                 p.reveal_path(active_path, cx);
@@ -492,11 +494,16 @@ impl Workspace {
 
     pub(crate) fn init_editor(
         path: Option<PathBuf>,
+        workspace_root_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> (Entity<Editor>, Subscription, Option<Task<()>>) {
-        let editor = cx.new(|cx| match path.as_ref() {
-            Some(p) => Editor::new_loading(p.clone(), cx),
-            None => Editor::new(cx),
+        let editor = cx.new(|cx| {
+            let mut ed = match path.as_ref() {
+                Some(p) => Editor::new_loading(p.clone(), cx),
+                None => Editor::new(cx),
+            };
+            ed.set_workspace_root_dir(workspace_root_dir, cx);
+            ed
         });
         let tab_editor = editor.clone();
         let mut last_status_revision = tab_editor.read(cx).buffer().revision();
@@ -521,15 +528,12 @@ impl Workspace {
                     }
                 }
                 crate::editor::EditorEvent::TitleChanged => {
-                    if let Some(idx) = this.tabs.iter().position(|t| t.editor == tab_editor) {
-                        let (title, dir_hint) = {
-                            let ed = tab_editor.read(cx);
-                            (ed.title(), ed.dir_hint())
-                        };
-                        this.tab_bar
-                            .update(cx, |tb, cx| tb.set_tab_title(idx, title, dir_hint, cx));
-                    }
+                    this.sync_standalone_files_to_panel(cx);
+                    this.sync_tab_bar(cx);
                     if this.active_editor() == Some(&tab_editor) {
+                        let active_file = tab_editor.read(cx).file_path_buf();
+                        this.project_panel
+                            .update(cx, |p, cx| p.set_active_file(active_file, cx));
                         let meta = tab_editor.read(cx).status_meta();
                         last_status_revision = tab_editor.read(cx).buffer().revision();
                         this.outline_active_line_source = OutlineActiveLineSource::Cursor;
@@ -569,6 +573,9 @@ impl Workspace {
                         this.outline_panel
                             .update(cx, |panel, cx| panel.set_active_line(visible_line, cx));
                     }
+                }
+                crate::editor::EditorEvent::OpenContainingFolderAsWorkspace(path) => {
+                    this.open_containing_folder_as_workspace(path, cx);
                 }
             },
         );
@@ -696,8 +703,10 @@ impl Workspace {
         self.collocated_mode = collocated_mode;
         for tab in &self.tabs {
             if tab.kind == TabKind::Editor {
-                tab.editor
-                    .update(cx, |ed, _| ed.set_collocated_mode(collocated_mode));
+                tab.editor.update(cx, |ed, cx| {
+                    ed.set_collocated_mode(collocated_mode);
+                    cx.notify();
+                });
             }
         }
         self.project_panel.update(cx, |panel, cx| {
@@ -738,6 +747,37 @@ impl Workspace {
         }
     }
 
+    fn collect_standalone_files(tabs: &[TabItem], cx: &App) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for tab in tabs {
+            if tab.kind == TabKind::Editor
+                && let Some(path) = tab.editor.read(cx).file_path_buf()
+                && !files.contains(&path)
+            {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    fn sync_standalone_files_to_panel(&self, cx: &mut Context<Self>) {
+        let files = Self::collect_standalone_files(&self.tabs, cx);
+        self.project_panel.update(cx, |panel, cx| {
+            panel.set_standalone_files(files, cx);
+        });
+    }
+
+    fn sync_editors_workspace_root(&self, cx: &mut Context<Self>) {
+        let root_dir = self.root_dir.clone();
+        for tab in &self.tabs {
+            if tab.kind == TabKind::Editor {
+                tab.editor.update(cx, |ed, cx| {
+                    ed.set_workspace_root_dir(root_dir.clone(), cx);
+                });
+            }
+        }
+    }
+
     fn sync_active_editor_state(&mut self, cx: &mut Context<Self>) {
         let has_search_tab = self
             .tabs
@@ -758,6 +798,7 @@ impl Workspace {
         } else {
             self.status_bar.update(cx, |sb, cx| sb.set_meta(None, cx));
         }
+        self.sync_standalone_files_to_panel(cx);
         self.sync_tab_bar(cx);
         let active_file = self.active_file_path(cx).map(|p| p.to_path_buf());
         self.project_panel
@@ -782,7 +823,7 @@ impl Workspace {
 
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
         let find_bar = self.transfer_find_bar(cx);
-        let (editor, subscription, load_task) = Self::init_editor(None, cx);
+        let (editor, subscription, load_task) = Self::init_editor(None, self.root_dir.clone(), cx);
         self.tabs.push(TabItem {
             _load_task: load_task,
             editor,
@@ -1105,7 +1146,8 @@ impl Workspace {
                 let is_pinned = self.tabs.get(to_idx).is_some_and(|t| t.is_pinned);
                 let insert_idx = to_idx.min(self.tabs.len());
                 let find_bar = self.transfer_find_bar(cx);
-                let (editor, subscription, load_task) = Self::init_editor(Some(path.clone()), cx);
+                let (editor, subscription, load_task) =
+                    Self::init_editor(Some(path.clone()), self.root_dir.clone(), cx);
                 self.tabs.insert(
                     insert_idx,
                     TabItem {
@@ -1201,7 +1243,8 @@ impl Workspace {
             }
         } else {
             let find_bar = self.transfer_find_bar(cx);
-            let (editor, subscription, load_task) = Self::init_editor(Some(path.clone()), cx);
+            let (editor, subscription, load_task) =
+                Self::init_editor(Some(path.clone()), self.root_dir.clone(), cx);
             self.tabs.push(TabItem {
                 _load_task: load_task,
                 editor,
@@ -1297,7 +1340,7 @@ impl Workspace {
         self.root_dir.is_some()
     }
 
-    pub fn open_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+    fn set_workspace_root_common(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.persists_session = true;
         self.image_cache.update(cx, |cache, cx| cache.clear(cx));
         self.root_dir = Some(folder.clone());
@@ -1306,32 +1349,83 @@ impl Workspace {
             panel.set_root_dir(Some(folder_clone), cx);
         });
         self.search_panel.update(cx, |sp, cx| {
-            sp.set_root_dir(Some(folder.clone()), cx);
+            sp.set_root_dir(Some(folder), cx);
         });
+        self.sync_editors_workspace_root(cx);
+    }
+
+    pub fn open_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.set_workspace_root_common(folder.clone(), cx);
 
         if let Some(file) = fs::find_folder_target_file(&folder, self.collocated_mode) {
+            let already_active = self
+                .tabs
+                .get(self.active_tab_idx)
+                .and_then(|t| t.editor.read(cx).file_path())
+                == Some(file.as_path());
             self.open_file(file, cx);
+            if already_active {
+                self.sync_tab_bar(cx);
+                cx.emit(WorkspaceEvent::TitleChanged);
+                cx.notify();
+            }
+        } else {
+            self.sync_tab_bar(cx);
+            cx.emit(WorkspaceEvent::TitleChanged);
+            cx.notify();
         }
-        cx.emit(WorkspaceEvent::TitleChanged);
-        cx.notify();
+    }
+
+    /// Opens the containing directory of `path` as the active workspace while preserving all
+    /// currently open tabs and edits.
+    pub fn open_containing_folder_as_workspace(
+        &mut self,
+        path: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(folder) = crate::fs::resolve_document_parent_dir(
+            path,
+            self.collocated_mode,
+            self.root_dir.as_deref(),
+        )
+        .map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        if !folder.is_dir() || self.root_dir.as_deref() == Some(folder.as_path()) {
+            return;
+        }
+        self.set_workspace_root_common(folder, cx);
+        self.project_panel.update(cx, |panel, cx| {
+            panel.reveal_path(path, cx);
+        });
+        self.sync_active_editor_state(cx);
+    }
+
+    /// Opens the containing directory of the tab at `tab_idx` as the active workspace.
+    pub fn open_containing_folder_for_tab(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(tab_idx)
+            && tab.kind == TabKind::Editor
+            && let Some(path) = tab.editor.read(cx).file_path_buf()
+        {
+            self.open_containing_folder_as_workspace(&path, cx);
+        }
     }
 
     pub fn close_workspace(&mut self, cx: &mut Context<Self>) {
         self.persists_session = true;
         self.image_cache.update(cx, |cache, cx| cache.clear(cx));
         self.root_dir = None;
+        self.tabs.clear();
+        self.active_tab_idx = 0;
         self.project_panel.update(cx, |panel, cx| {
+            panel.set_standalone_files(Vec::new(), cx);
             panel.set_root_dir(None, cx);
             panel.set_filter_visible(false, cx);
         });
         self.search_panel.update(cx, |sp, cx| {
             sp.set_root_dir(None, cx);
         });
-        self.tabs.clear();
-        self.active_tab_idx = 0;
         self.sync_active_editor_state(cx);
-        cx.emit(WorkspaceEvent::TitleChanged);
-        cx.notify();
     }
 
     pub fn sync_workspace_state(&self, config: &mut AppConfig, cx: &App) {
@@ -1796,7 +1890,8 @@ impl Workspace {
         {
             self.switch_tab(index, cx);
         } else {
-            let (editor, subscription, load_task) = Self::init_editor(None, cx);
+            let (editor, subscription, load_task) =
+                Self::init_editor(None, self.root_dir.clone(), cx);
             self.tabs.push(TabItem {
                 _load_task: load_task,
                 editor,
@@ -2898,6 +2993,651 @@ mod tests {
             let editor = ws.tabs[0].editor.read(cx);
             assert!(!editor.is_loading());
             assert_eq!(editor.prepared_snapshot_is_dark(), Some(true));
+        });
+    }
+
+    #[gpui::test]
+    fn test_single_file_launch_shows_only_open_files_and_clears_when_closed(
+        cx: &mut TestAppContext,
+    ) {
+        init_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let doc_a = temp_dir.path().join("alpha.md");
+        let doc_b = temp_dir.path().join("beta.md");
+        let doc_saved = temp_dir.path().join("saved.md");
+        let sibling = temp_dir.path().join("sibling.md");
+        std::fs::write(&doc_a, "# Alpha").unwrap();
+        std::fs::write(&doc_b, "# Beta").unwrap();
+        std::fs::write(&doc_saved, "# Saved").unwrap();
+        std::fs::write(&sibling, "# Sibling").unwrap();
+
+        let (ws, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(doc_a.clone()), cx));
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.root_dir(), None);
+            assert!(!ws.persists_session());
+            let entries: Vec<&str> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            assert_eq!(entries, vec!["alpha.md"]);
+        });
+
+        // Opening a second loose file adds it to the left panel without opening the parent dir.
+        ws.update(cx, |ws, cx| ws.open_file(doc_b.clone(), cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.root_dir(), None);
+            let entries: Vec<&str> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            assert_eq!(entries, vec!["alpha.md", "beta.md"]);
+        });
+
+        // Untitled tabs are excluded from `standalone_files`.
+        ws.update(cx, |ws, cx| ws.new_tab(cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.tab_count(), 3);
+            let entries: Vec<&str> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            assert_eq!(entries, vec!["alpha.md", "beta.md"]);
+        });
+
+        // Saving the untitled tab (`Save As` -> `update_file_path`) adds it to `standalone_files`
+        // and updates ProjectPanel's active file highlight.
+        let panel = ws.read_with(cx, |ws, _| ws.project_panel().clone());
+        let panel_notified = std::rc::Rc::new(std::cell::Cell::new(false));
+        let panel_notified_clone = panel_notified.clone();
+        let _panel_obs = cx.update(|_window, cx| {
+            cx.observe(&panel, move |_, _| {
+                panel_notified_clone.set(true);
+            })
+        });
+
+        let untitled_editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+        untitled_editor.update(cx, |ed, cx| ed.update_file_path(doc_saved.clone(), cx));
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            let entries: Vec<&str> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            assert_eq!(entries, vec!["alpha.md", "beta.md", "saved.md"]);
+        });
+
+        // `set_active_file(Some(doc_saved))` is a no-op because TitleChanged already highlighted it.
+        panel_notified.set(false);
+        panel.update(cx, |p, cx| p.set_active_file(Some(doc_saved.clone()), cx));
+        assert!(
+            !panel_notified.get(),
+            "Save As in rootless mode must already update ProjectPanel active_file"
+        );
+        panel.update(cx, |p, cx| p.set_active_file(Some(doc_a.clone()), cx));
+        assert!(panel_notified.get());
+
+        // Closing 1 of the standalone tabs removes only that file from the panel.
+        ws.update(cx, |ws, cx| ws.close_tab(0, cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.tab_count(), 2);
+            let entries: Vec<&str> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            assert_eq!(entries, vec!["beta.md", "saved.md"]);
+        });
+
+        // Closing all documents clears the standalone list so "No folder opened" returns.
+        ws.update(cx, |ws, cx| ws.close_all_tabs(cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.tab_count(), 0);
+            assert!(ws.project_panel().read(cx).entries().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn test_editor_context_menu_opens_containing_folder_as_workspace(cx: &mut TestAppContext) {
+        use gpui::MouseButton;
+
+        init_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dir_a = temp_dir.path().join("dir_a");
+        let dir_b = temp_dir.path().join("dir_b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let file_a = dir_a.join("a.md");
+        let sibling_a = dir_a.join("sibling_a.md");
+        let file_b = dir_b.join("b.md");
+        std::fs::write(&file_a, "# File A").unwrap();
+        std::fs::write(&sibling_a, "# Sibling A").unwrap();
+        std::fs::write(&file_b, "# File B").unwrap();
+
+        let (ws, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            Workspace::new(Some(file_a.clone()), cx)
+        });
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        // Make an unsaved edit to verify promoting to workspace preserves open tabs and edits.
+        let editor_a = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+        editor_a.update(cx, |ed, cx| {
+            ed.buffer_mut().insert_text("!");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let click_pos = editor_a.read_with(cx, |ed, _| ed.viewport_bounds_val().center());
+        cx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        let open_ws_item = cx
+            .debug_bounds("editor_context_menu_open_containing_folder")
+            .expect("open containing folder item should appear when rootless");
+        cx.simulate_click(open_ws_item.center(), gpui::Modifiers::default());
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.root_dir(), Some(dir_a.as_path()));
+            assert!(ws.persists_session());
+            assert_eq!(ws.tab_count(), 1);
+            let active_ed = ws.active_editor().unwrap().read(cx);
+            assert!(active_ed.is_dirty());
+            assert_eq!(active_ed.workspace_root_dir.as_deref(), Some(dir_a.as_path()));
+            assert!(!active_ed.can_open_containing_folder_as_workspace());
+            let entries: Vec<&str> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            assert!(entries.contains(&"a.md"));
+            assert!(entries.contains(&"sibling_a.md"));
+        });
+
+        // Once inside `dir_a`, `file_a` is no longer eligible for open-containing-folder.
+        // Opening an external file outside `dir_a` shows the item again and switches root_dir on click.
+        ws.update(cx, |ws, cx| ws.open_file(file_b.clone(), cx));
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+        let click_b = ws
+            .read_with(cx, |ws, _| ws.active_editor().unwrap().clone())
+            .read_with(cx, |ed, _| ed.viewport_bounds_val().center());
+        cx.simulate_mouse_down(click_b, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(click_b, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        let open_dir_b = cx
+            .debug_bounds("editor_context_menu_open_containing_folder")
+            .expect("external file outside root_dir should show open-containing-folder item");
+        cx.simulate_click(open_dir_b.center(), gpui::Modifiers::default());
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.root_dir(), Some(dir_b.as_path()));
+            assert_eq!(ws.tab_count(), 2);
+            assert!(
+                ws.tabs()[0]
+                    .editor
+                    .read(cx)
+                    .can_open_containing_folder_as_workspace(),
+                "switching root_dir from dir_a to dir_b must flip tab_a back to eligible"
+            );
+            assert!(
+                !ws.active_editor()
+                    .unwrap()
+                    .read(cx)
+                    .can_open_containing_folder_as_workspace()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn test_editor_context_menu_hides_open_containing_folder_for_workspace_and_untitled_files(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::MouseButton;
+
+        init_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path().join("ws");
+        std::fs::create_dir_all(&root).unwrap();
+        let inside = root.join("readme.md");
+        std::fs::write(&inside, "# Inside").unwrap();
+
+        let (ws, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            Workspace::new(Some(root.clone()), cx)
+        });
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        let click_inside = ws
+            .read_with(cx, |ws, _| ws.active_editor().unwrap().clone())
+            .read_with(cx, |ed, _| ed.viewport_bounds_val().center());
+        cx.simulate_mouse_down(click_inside, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(click_inside, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("editor_context_menu").is_some());
+        assert!(
+            cx.debug_bounds("editor_context_menu_open_containing_folder")
+                .is_none(),
+            "files inside current root_dir must not show open-containing-folder item"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Untitled tab must also omit the item.
+        ws.update(cx, |ws, cx| ws.new_tab(cx));
+        cx.run_until_parked();
+        let click_untitled = ws
+            .read_with(cx, |ws, _| ws.active_editor().unwrap().clone())
+            .read_with(cx, |ed, _| ed.viewport_bounds_val().center());
+        cx.simulate_mouse_down(click_untitled, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(click_untitled, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("editor_context_menu").is_some());
+        assert!(
+            cx.debug_bounds("editor_context_menu_open_containing_folder")
+                .is_none(),
+            "untitled tab must not show open-containing-folder item"
+        );
+    }
+
+    #[gpui::test]
+    fn test_tab_context_menu_opens_containing_folder_as_workspace(cx: &mut TestAppContext) {
+        use gpui::MouseButton;
+
+        init_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dir_a = temp_dir.path().join("dir_a");
+        let dir_b = temp_dir.path().join("dir_b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let file_a = dir_a.join("a.md");
+        let file_b = dir_b.join("b.md");
+        std::fs::write(&file_a, "# A").unwrap();
+        std::fs::write(&file_b, "# B").unwrap();
+
+        let (ws, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            Workspace::new(Some(file_a.clone()), cx)
+        });
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        // Tab meta marks standalone file as eligible; untitled tab is ineligible.
+        ws.update(cx, |ws, cx| ws.new_tab(cx));
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            let meta = ws.get_tabs_meta(cx);
+            assert!(meta[0].can_open_containing_folder);
+            assert!(!meta[1].can_open_containing_folder);
+        });
+
+        let tab_bar = ws.read_with(cx, |ws, _| ws.tab_bar().clone());
+        let tab_center = |tab_bar: &gpui::Entity<crate::app::tab_bar::TabBar>,
+                          idx: usize,
+                          cx: &gpui::VisualTestContext| {
+            tab_bar
+                .read_with(cx, |tb, _| tb.scroll_handle().bounds_for_item(idx))
+                .expect("tab bounds should exist in TabBar")
+                .center()
+        };
+
+        let dismiss_tab_menu = |ws: &gpui::Entity<Workspace>,
+                                tab_bar: &gpui::Entity<crate::app::tab_bar::TabBar>,
+                                cx: &mut gpui::VisualTestContext| {
+            let outside_pos = ws
+                .read_with(cx, |ws, _| ws.active_editor().unwrap().clone())
+                .read_with(cx, |ed, _| ed.viewport_bounds_val().center());
+            cx.simulate_mouse_down(outside_pos, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(outside_pos, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            tab_bar.read_with(cx, |tb, _| {
+                assert!(tb.active_context_menu().is_none());
+            });
+        };
+
+        // Real UI right-click on untitled tab 1 must NOT render `tab_cm_open_containing_folder`.
+        let tab1_pos = tab_center(&tab_bar, 1, cx);
+        cx.simulate_mouse_down(tab1_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(tab1_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tab_cm_open_containing_folder").is_none());
+        tab_bar.read_with(cx, |tb, _| {
+            let cm = tb.active_context_menu().expect("tab context menu should open");
+            assert_eq!(cm.tab_idx, 1);
+            assert!(!cm.can_open_containing_folder);
+        });
+        dismiss_tab_menu(&ws, &tab_bar, cx);
+
+        // Real UI right-click on standalone tab 0 (`file_a`) and click `tab_cm_open_containing_folder`.
+        let tab0_pos = tab_center(&tab_bar, 0, cx);
+        cx.simulate_mouse_down(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        tab_bar.read_with(cx, |tb, _| {
+            let cm = tb.active_context_menu().expect("tab context menu should open");
+            assert_eq!(cm.tab_idx, 0);
+            assert!(cm.can_open_containing_folder);
+        });
+
+        let item_bounds = cx
+            .debug_bounds("tab_cm_open_containing_folder")
+            .expect("tab context menu should render open containing folder item");
+        cx.simulate_click(item_bounds.center(), gpui::Modifiers::default());
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.root_dir(), Some(dir_a.as_path()));
+            assert!(ws.persists_session());
+            assert_eq!(ws.tab_count(), 2);
+            assert!(!ws.get_tabs_meta(cx)[0].can_open_containing_folder);
+        });
+
+        // Open `file_b` (outside `dir_a`) into the empty untitled tab 1, then verify real UI
+        // right-clicks on tab 0 (`file_a`, inside `dir_a`) vs tab 1 (`file_b`, outside `dir_a`).
+        ws.update(cx, |ws, cx| ws.open_file(file_b.clone(), cx));
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            let meta = ws.get_tabs_meta(cx);
+            assert_eq!(meta.len(), 2);
+            assert!(!meta[0].can_open_containing_folder);
+            assert!(meta[1].can_open_containing_folder);
+        });
+
+        let tab0_pos = tab_center(&tab_bar, 0, cx);
+        cx.simulate_mouse_down(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        tab_bar.read_with(cx, |tb, _| {
+            let cm = tb.active_context_menu().expect("tab 0 context menu should open");
+            assert_eq!(cm.tab_idx, 0);
+            assert!(
+                !cm.can_open_containing_folder,
+                "tab 0 inside dir_a must pass can_open_containing_folder = false"
+            );
+        });
+        dismiss_tab_menu(&ws, &tab_bar, cx);
+
+        let tab1_pos = tab_center(&tab_bar, 1, cx);
+        cx.simulate_mouse_down(tab1_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(tab1_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        tab_bar.read_with(cx, |tb, _| {
+            let cm = tb.active_context_menu().expect("tab 1 context menu should open");
+            assert_eq!(cm.tab_idx, 1);
+            assert!(
+                cm.can_open_containing_folder,
+                "tab 1 outside dir_a must pass can_open_containing_folder = true"
+            );
+        });
+
+        // Clicking `tab_cm_open_containing_folder` for tab 1 switches workspace to `dir_b`,
+        // flipping tab 0 (`file_a`) back to eligible.
+        let item_b_bounds = cx
+            .debug_bounds("tab_cm_open_containing_folder")
+            .expect("tab 1 context menu should render open containing folder item");
+        cx.simulate_click(item_b_bounds.center(), gpui::Modifiers::default());
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.root_dir(), Some(dir_b.as_path()));
+            let meta = ws.get_tabs_meta(cx);
+            assert!(meta[0].can_open_containing_folder);
+            assert!(!meta[1].can_open_containing_folder);
+            assert!(
+                ws.tabs()[0]
+                    .editor
+                    .read(cx)
+                    .can_open_containing_folder_as_workspace()
+            );
+        });
+
+        let tab0_pos = tab_center(&tab_bar, 0, cx);
+        cx.simulate_mouse_down(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        tab_bar.read_with(cx, |tb, _| {
+            let cm = tb.active_context_menu().expect("tab 0 context menu should open");
+            assert!(cm.can_open_containing_folder);
+        });
+
+        // Also verify in a fresh window rooted at `dir_a` (no stale `debug_bounds` from prior frames)
+        // that right-clicking an inside tab omits `tab_cm_open_containing_folder` from rendered UI.
+        let (ws_fresh, fresh_cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            Workspace::new(Some(dir_a.clone()), cx)
+        });
+        fresh_cx.background_executor.run_until_parked();
+        fresh_cx.run_until_parked();
+
+        let fresh_tab_bar = ws_fresh.read_with(fresh_cx, |ws, _| ws.tab_bar().clone());
+        let fresh_tab0_pos = tab_center(&fresh_tab_bar, 0, fresh_cx);
+        fresh_cx.simulate_mouse_down(
+            fresh_tab0_pos,
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        fresh_cx.simulate_mouse_up(
+            fresh_tab0_pos,
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        fresh_cx.run_until_parked();
+        fresh_tab_bar.read_with(fresh_cx, |tb, _| {
+            let cm = tb
+                .active_context_menu()
+                .expect("fresh tab context menu should open");
+            assert_eq!(cm.tab_idx, 0);
+            assert!(!cm.can_open_containing_folder);
+        });
+        assert!(
+            fresh_cx
+                .debug_bounds("tab_cm_open_containing_folder")
+                .is_none(),
+            "inside-workspace tab must not render tab_cm_open_containing_folder"
+        );
+    }
+
+    #[gpui::test]
+    fn test_collocated_bundle_launch_and_open_containing_folder_opens_parent_dir(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::MouseButton;
+
+        init_globals(cx);
+        cx.update(|cx| {
+            let mut cfg = cx.global::<AppConfig>().clone();
+            cfg.collocated_mode = true;
+            cx.set_global(cfg);
+        });
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let parent_dir = temp_dir.path().join("notes");
+        let bundle_dir = parent_dir.join("my_note");
+        let other_bundle_dir = parent_dir.join("other_note");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        std::fs::create_dir_all(&other_bundle_dir).unwrap();
+        let index_md = bundle_dir.join("index.md");
+        let other_index_md = other_bundle_dir.join("index.md");
+        let sibling_md = parent_dir.join("sibling.md");
+        std::fs::write(&index_md, "# My Note").unwrap();
+        std::fs::write(&other_index_md, "# Other Note").unwrap();
+        std::fs::write(bundle_dir.join("image.png"), "png").unwrap();
+        std::fs::write(&sibling_md, "# Sibling").unwrap();
+
+        let (ws, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            Workspace::new(Some(bundle_dir.clone()), cx)
+        });
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.root_dir(), None);
+            assert!(!ws.persists_session());
+            assert_eq!(
+                ws.active_editor().and_then(|e| e.read(cx).file_path()),
+                Some(index_md.as_path())
+            );
+            let entries: Vec<(
+                std::path::PathBuf,
+                crate::fs::workspace_index::FileTreeEntryKind,
+            )> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|e| (e.path.clone(), e.kind))
+                .collect();
+            assert_eq!(
+                entries,
+                vec![(
+                    bundle_dir.clone(),
+                    crate::fs::workspace_index::FileTreeEntryKind::CollocatedDocument
+                )]
+            );
+        });
+
+        let click_pos = ws
+            .read_with(cx, |ws, _| ws.active_editor().unwrap().clone())
+            .read_with(cx, |ed, _| ed.viewport_bounds_val().center());
+        cx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        let open_ws_item = cx
+            .debug_bounds("editor_context_menu_open_containing_folder")
+            .expect("collocated bundle launched rootless should show open containing folder");
+        cx.simulate_click(open_ws_item.center(), gpui::Modifiers::default());
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(
+                ws.root_dir(),
+                Some(parent_dir.as_path()),
+                "collocated bundle must open parent directory, not the bundle itself"
+            );
+            assert!(ws.persists_session());
+            assert!(
+                !ws.active_editor()
+                    .unwrap()
+                    .read(cx)
+                    .can_open_containing_folder_as_workspace()
+            );
+            let names: Vec<&str> = ws
+                .project_panel()
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            assert!(names.contains(&"my_note"));
+            assert!(names.contains(&"other_note"));
+            assert!(!names.contains(&"sibling.md"));
+        });
+    }
+
+    #[gpui::test]
+    fn test_read_only_external_file_shows_open_containing_folder(cx: &mut TestAppContext) {
+        use gpui::MouseButton;
+
+        init_globals(cx);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let ext_dir = temp_dir.path().join("ext");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let ext_file = ext_dir.join("readonly.md");
+        std::fs::write(&ext_file, "# Read Only").unwrap();
+
+        let (ws, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            Workspace::new(Some(ext_file.clone()), cx)
+        });
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+        editor.update(cx, |ed, cx| {
+            ed.toggle_read_only();
+            cx.notify();
+        });
+        ws.update(cx, |ws, cx| ws.sync_tab_bar(cx));
+        cx.run_until_parked();
+
+        // Editor context menu shows the item even when read-only.
+        let click_pos = editor.read_with(cx, |ed, _| ed.viewport_bounds_val().center());
+        cx.simulate_mouse_down(click_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(click_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("editor_context_menu_open_containing_folder")
+                .is_some()
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Tab context menu also shows the item when read-only, and clicking it opens `ext_dir`.
+        let tab0_pos = ws
+            .read_with(cx, |ws, cx| {
+                ws.tab_bar().read(cx).scroll_handle().bounds_for_item(0)
+            })
+            .expect("tab 0 bounds should exist in TabBar")
+            .center();
+        cx.simulate_mouse_down(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        ws.read_with(cx, |ws, cx| {
+            let cm = ws
+                .tab_bar()
+                .read(cx)
+                .active_context_menu()
+                .expect("tab context menu should open");
+            assert!(cm.is_read_only);
+            assert!(cm.can_open_containing_folder);
+        });
+        let item_bounds = cx
+            .debug_bounds("tab_cm_open_containing_folder")
+            .expect("read-only external tab should render tab_cm_open_containing_folder");
+        cx.simulate_click(item_bounds.center(), gpui::Modifiers::default());
+        cx.background_executor.run_until_parked();
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.root_dir(), Some(ext_dir.as_path()));
+            assert!(ws.persists_session());
         });
     }
 }

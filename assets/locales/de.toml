@@ -179,6 +179,7 @@ tab_cm_reveal_explorer = "Im Explorer anzeigen"
 tab_cm_pin = "Tab anheften"
 tab_cm_unpin = "Tab lösen"
 tab_cm_reveal_in_panel = "Im Panel anzeigen"
+open_containing_folder_as_workspace = "Übergeordneten Ordner als Arbeitsbereich öffnen"
 
 project_explorer_header = "EXPLORER"
 project_filter_placeholder = "Dateien filtern"

@@ -260,7 +260,9 @@ impl MessageHistoryWindow {
             TextContextMenuAction::Copy => self.copy_selection(cx),
             TextContextMenuAction::SelectAll => self.select_all(cx),
             TextContextMenuAction::Clear => self.store.clear(),
-            TextContextMenuAction::Cut | TextContextMenuAction::Paste => {}
+            TextContextMenuAction::Cut
+            | TextContextMenuAction::Paste
+            | TextContextMenuAction::OpenContainingFolderAsWorkspace => {}
         }
         cx.notify();
     }

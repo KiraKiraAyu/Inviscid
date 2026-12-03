@@ -2537,6 +2537,7 @@ async fn test_tab_context_menu_action_reentrancy_close() {
                 tab_count: 1,
                 has_clean_tabs: true,
                 has_workspace_root: true,
+                can_open_containing_folder: false,
             };
             tb.open_context_menu(state, cx);
         });
@@ -2610,6 +2611,7 @@ async fn test_all_tab_context_menu_actions_reentrancy_free() {
                     tab_count: 3,
                     has_clean_tabs: true,
                     has_workspace_root: true,
+                    can_open_containing_folder: false,
                 },
                 cx,
             );
@@ -2643,6 +2645,7 @@ async fn test_all_tab_context_menu_actions_reentrancy_free() {
                     tab_count: 3,
                     has_clean_tabs: true,
                     has_workspace_root: true,
+                    can_open_containing_folder: false,
                 },
                 cx,
             );
@@ -2676,6 +2679,7 @@ async fn test_all_tab_context_menu_actions_reentrancy_free() {
                     tab_count: 3,
                     has_clean_tabs: true,
                     has_workspace_root: true,
+                    can_open_containing_folder: false,
                 },
                 cx,
             );
@@ -2740,6 +2744,7 @@ fn test_read_only_blocks_mutations_and_updates_tab_meta() {
                     tab_count: 1,
                     has_clean_tabs: true,
                     has_workspace_root: true,
+                    can_open_containing_folder: false,
                 },
                 cx,
             );
@@ -2868,6 +2873,7 @@ fn test_read_only_blocks_mutations_and_updates_tab_meta() {
                     tab_count: 1,
                     has_clean_tabs: true,
                     has_workspace_root: true,
+                    can_open_containing_folder: false,
                 },
                 cx,
             );

@@ -237,6 +237,7 @@ pub struct Editor {
 
     pub(crate) has_explicit_render_mode: bool,
     pub(crate) collocated_mode: bool,
+    pub(crate) workspace_root_dir: Option<PathBuf>,
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
     pub(crate) soft_wrap: bool,
@@ -276,6 +277,7 @@ pub enum EditorEvent {
     TitleChanged,
     CursorMoved,
     ScrollChanged,
+    OpenContainingFolderAsWorkspace(PathBuf),
 }
 
 struct SaveSnapshot {
@@ -529,15 +531,39 @@ impl Editor {
         self.collocated_mode = collocated_mode;
     }
 
+    pub(crate) fn set_workspace_root_dir(
+        &mut self,
+        root_dir: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_root_dir != root_dir {
+            self.workspace_root_dir = root_dir;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn can_open_containing_folder_as_workspace(&self) -> bool {
+        self.buffer.file_path().is_some_and(|path| {
+            crate::fs::can_open_containing_folder_as_workspace(
+                path,
+                self.collocated_mode,
+                self.workspace_root_dir.as_deref(),
+            )
+        })
+    }
+
     pub fn title(&self) -> String {
         crate::fs::resolve_document_title(self.buffer.file_path(), self.collocated_mode)
     }
 
     pub fn dir_hint(&self) -> Option<String> {
-        let parent = self
-            .buffer
-            .file_path()
-            .and_then(|p| crate::fs::resolve_document_parent_dir(p, self.collocated_mode, None))?;
+        let parent = self.buffer.file_path().and_then(|p| {
+            crate::fs::resolve_document_parent_dir(
+                p,
+                self.collocated_mode,
+                self.workspace_root_dir.as_deref(),
+            )
+        })?;
         parent
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -639,6 +665,7 @@ impl Editor {
             render_mode: default_mode,
             has_explicit_render_mode: false,
             collocated_mode,
+            workspace_root_dir: None,
             font_size,
             line_height,
             soft_wrap,
@@ -1079,6 +1106,11 @@ impl Editor {
             crate::ui::TextContextMenuAction::Paste => self.paste(cx),
             crate::ui::TextContextMenuAction::SelectAll => self.select_all(cx),
             crate::ui::TextContextMenuAction::Clear => {}
+            crate::ui::TextContextMenuAction::OpenContainingFolderAsWorkspace => {
+                if let Some(path) = self.file_path_buf() {
+                    cx.emit(EditorEvent::OpenContainingFolderAsWorkspace(path));
+                }
+            }
         }
         cx.notify();
     }
@@ -1728,6 +1760,7 @@ impl Render for Editor {
                 has_clipboard,
                 !self.buffer.is_empty(),
             )
+            .with_open_containing_folder(self.can_open_containing_folder_as_workspace())
         });
         let editor_entity = cx.entity().clone();
 

@@ -21,6 +21,7 @@ pub enum TextContextMenuAction {
     Paste,
     SelectAll,
     Clear,
+    OpenContainingFolderAsWorkspace,
 }
 
 /// Capability and state flags controlling which items appear and which are enabled.
@@ -41,6 +42,9 @@ pub struct TextContextMenuConfig {
     pub show_clear: bool,
     /// Whether the Clear item is enabled.
     pub can_clear: bool,
+    /// Whether to append "Open Containing Folder as Workspace" (for file-backed editors outside
+    /// the current workspace root, or when no workspace is open).
+    pub show_open_containing_folder: bool,
 }
 
 impl TextContextMenuConfig {
@@ -59,6 +63,7 @@ impl TextContextMenuConfig {
             can_select_all,
             show_clear: false,
             can_clear: false,
+            show_open_containing_folder: false,
         }
     }
 
@@ -77,7 +82,15 @@ impl TextContextMenuConfig {
             can_select_all,
             show_clear,
             can_clear,
+            show_open_containing_folder: false,
         }
+    }
+
+    /// Enables or disables the "Open Containing Folder as Workspace" item.
+    #[must_use]
+    pub fn with_open_containing_folder(mut self, show: bool) -> Self {
+        self.show_open_containing_folder = show;
+        self
     }
 }
 
@@ -181,6 +194,20 @@ pub fn render_text_context_menu(
                     &on_action,
                 );
         }
+    }
+
+    if config.show_open_containing_folder {
+        builder = builder
+            .separator(border_subtle)
+            .action_item_with_selector(
+                "text_cm_open_containing_folder",
+                cx.t(TextKey::OpenContainingFolderAsWorkspace).to_string(),
+                format!("{id_prefix}_open_containing_folder"),
+                String::new(),
+                TextContextMenuAction::OpenContainingFolderAsWorkspace,
+                false,
+                &on_action,
+            );
     }
 
     builder.into_anchored_element(

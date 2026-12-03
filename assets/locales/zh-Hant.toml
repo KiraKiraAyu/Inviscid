@@ -179,6 +179,7 @@ tab_cm_reveal_explorer = "在檔案總管中顯示"
 tab_cm_pin = "釘選分頁"
 tab_cm_unpin = "取消釘選分頁"
 tab_cm_reveal_in_panel = "在面板中顯示"
+open_containing_folder_as_workspace = "將所在資料夾開啟為工作區"
 
 project_explorer_header = "工作區"
 project_filter_placeholder = "篩選檔案"

@@ -17,6 +17,7 @@ pub struct TabContextMenuState {
     pub tab_count: usize,
     pub has_clean_tabs: bool,
     pub has_workspace_root: bool,
+    pub can_open_containing_folder: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub enum TabContextMenuAction {
     RevealInFileExplorer,
     TogglePin,
     RevealInProjectPanel,
+    OpenContainingFolderAsWorkspace,
 }
 
 pub fn render_tab_context_menu(
@@ -44,7 +46,8 @@ pub fn render_tab_context_menu(
     cx: &mut App,
 ) -> impl IntoElement {
     let theme = cx.global::<ThemeManager>().theme();
-    let on_action: Rc<dyn Fn(TabContextMenuAction, &mut Window, &mut App)> = Rc::new(on_action);
+    type TabActionCallback = Rc<dyn Fn(TabContextMenuAction, &mut Window, &mut App)>;
+    let on_action: TabActionCallback = Rc::new(on_action);
     let border_subtle = theme.border_subtle;
 
     let (ro_label, ro_disabled) = if !state.is_whitelisted {
@@ -67,7 +70,7 @@ pub fn render_tab_context_menu(
         cx.t(TextKey::TabCmPin).to_string()
     };
 
-    ContextMenuBuilder::new()
+    let mut builder = ContextMenuBuilder::new()
         .action_item(
             "tab_cm_close",
             cx.t(TextKey::TabCmClose).to_string(),
@@ -169,13 +172,28 @@ pub fn render_tab_context_menu(
             TabContextMenuAction::RevealInProjectPanel,
             !state.has_file_path || !state.has_workspace_root,
             &on_action,
-        )
-        .into_element(
-            "tab_context_menu",
-            state.position,
-            safe_bounds,
-            sidebar_width,
-            theme,
-            on_close,
-        )
+        );
+
+    if state.can_open_containing_folder {
+        builder = builder
+            .separator(border_subtle)
+            .action_item_with_selector(
+                "tab_cm_open_containing_folder",
+                cx.t(TextKey::OpenContainingFolderAsWorkspace).to_string(),
+                "tab_cm_open_containing_folder",
+                String::new(),
+                TabContextMenuAction::OpenContainingFolderAsWorkspace,
+                false,
+                &on_action,
+            );
+    }
+
+    builder.into_element(
+        "tab_context_menu",
+        state.position,
+        safe_bounds,
+        sidebar_width,
+        theme,
+        on_close,
+    )
 }

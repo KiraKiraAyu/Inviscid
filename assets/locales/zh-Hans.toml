@@ -179,6 +179,7 @@ tab_cm_reveal_explorer = "在文件管理器中显示"
 tab_cm_pin = "固定标签页"
 tab_cm_unpin = "取消固定标签页"
 tab_cm_reveal_in_panel = "在侧边栏中定位"
+open_containing_folder_as_workspace = "打开所在文件夹为工作区"
 
 project_explorer_header = "工作区"
 project_filter_placeholder = "筛选文件"
