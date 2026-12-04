@@ -52,9 +52,11 @@ memchr = "2.7"
 ignore = "0.4"
 notify = "8.2"
 ropey = "1.6"
+gif = "0.14"
 image = { version = "0.25.10", default-features = false, features = [
     "png",
     "bmp",
+    "gif",
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
