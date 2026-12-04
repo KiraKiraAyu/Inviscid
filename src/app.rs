@@ -21,7 +21,7 @@ pub(crate) mod update_modal;
 pub mod workspace;
 
 pub use about::AboutWindow;
-pub(crate) use image_cache::BoundedImageCache;
+pub(crate) use image_cache::{BoundedImageCache, bounded_image_cache};
 pub use menu::ActiveMenu;
 pub use message_history::MessageHistoryWindow;
 pub(crate) use outline_panel::{OutlinePanel, OutlinePanelEvent};

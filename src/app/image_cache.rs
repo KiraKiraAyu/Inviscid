@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use gpui::{
-    App, AppContext, Asset, AssetLogger, Entity, ImageAssetLoader, ImageCache, ImageCacheError,
-    ImageLoadingTask, RenderImage, Resource, WeakEntity, Window,
+    AnyElement, App, AppContext, Asset, AssetLogger, Bounds, Element, ElementId, Entity,
+    GlobalElementId, ImageAssetLoader, ImageCache, ImageCacheError, ImageLoadingTask,
+    InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, Resource, WeakEntity, Window,
 };
 
 pub const DEFAULT_MAX_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -85,13 +86,21 @@ impl BoundedImageCache {
         entity
     }
 
-    /// Advances the active frame marker, releases any atlas textures queued by an earlier
-    /// windowless `clear`, and reclaims any post-spike excess left over from previous frames.
+    /// Advances the active frame marker and releases any atlas textures queued by an earlier
+    /// windowless `clear`.
+    ///
+    /// Eviction is deferred to [`Self::end_frame`] so elements rendered later in the same frame can
+    /// mark `last_frame` before active-frame pinning is evaluated.
     pub fn begin_frame(&mut self, window: &mut Window, cx: &mut App) {
         self.frame_epoch = self.frame_epoch.wrapping_add(1);
         for image in self.pending_drops.drain(..) {
             cx.drop_image(image, Some(window));
         }
+    }
+
+    /// Reclaims any budget excess after all elements in the current frame have marked their active
+    /// images via [`Self::load`].
+    pub fn end_frame(&mut self, window: &mut Window, cx: &mut App) {
         self.evict_to_budget(window, cx);
     }
 
@@ -125,6 +134,11 @@ impl BoundedImageCache {
     #[cfg(test)]
     pub(crate) fn entry_count(&self) -> usize {
         self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn total_load_requests(&self) -> u64 {
+        self.next_load_id.saturating_sub(1)
     }
 
     #[cfg(test)]
@@ -197,7 +211,6 @@ impl BoundedImageCache {
                         entry.last_frame = self.frame_epoch;
                     }
                 }
-                self.evict_to_budget(window, cx);
                 return Some(result);
             }
             Some(HitAction::RetryExpiredFailed) => {
@@ -247,7 +260,6 @@ impl BoundedImageCache {
             })
             .detach();
 
-        self.evict_to_budget(window, cx);
         None
     }
 
@@ -423,6 +435,94 @@ impl ImageCache for BoundedImageCache {
     }
 }
 
+/// Scopes a [`BoundedImageCache`] over a subtree and guarantees `begin_frame`/`end_frame`
+/// bracket the entire layout, prepaint, and paint pass before budget eviction runs.
+pub struct BoundedImageCacheScope {
+    cache: Entity<BoundedImageCache>,
+    child: Option<AnyElement>,
+}
+
+pub fn bounded_image_cache(
+    cache: Entity<BoundedImageCache>,
+    child: impl IntoElement,
+) -> BoundedImageCacheScope {
+    BoundedImageCacheScope {
+        cache,
+        child: Some(child.into_any_element()),
+    }
+}
+
+impl IntoElement for BoundedImageCacheScope {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for BoundedImageCacheScope {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.cache
+            .update(cx, |cache, cx| cache.begin_frame(window, cx));
+        let mut child = self
+            .child
+            .take()
+            .expect("BoundedImageCacheScope child already taken");
+        let layout_id = window.with_image_cache(Some(self.cache.clone().into()), |window| {
+            child.request_layout(window, cx)
+        });
+        (layout_id, child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        child: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        window.with_image_cache(Some(self.cache.clone().into()), |window| {
+            child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        child: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_image_cache(Some(self.cache.clone().into()), |window| {
+            child.paint(window, cx);
+        });
+        self.cache
+            .update(cx, |cache, cx| cache.end_frame(window, cx));
+    }
+}
+
 fn render_image_bytes(image: &RenderImage) -> usize {
     (0..image.frame_count())
         .filter_map(|frame| image.as_bytes(frame))
@@ -433,7 +533,7 @@ fn render_image_bytes(image: &RenderImage) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{IntoElement, ParentElement, Render, Styled, TestAppContext, image_cache, img};
+    use gpui::{IntoElement, ParentElement, Render, Styled, TestAppContext, div, img};
     use std::path::{Path, PathBuf};
 
     struct CacheTestView {
@@ -444,14 +544,16 @@ mod tests {
     impl Render for CacheTestView {
         fn render(
             &mut self,
-            window: &mut Window,
-            cx: &mut gpui::Context<Self>,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            self.cache.update(cx, |c, cx| c.begin_frame(window, cx));
-            image_cache(self.cache.clone()).children(
-                self.sources
-                    .iter()
-                    .map(|path| img(path.clone()).w(gpui::px(16.0)).h(gpui::px(16.0))),
+            bounded_image_cache(
+                self.cache.clone(),
+                div().children(
+                    self.sources
+                        .iter()
+                        .map(|path| img(path.clone()).w(gpui::px(16.0)).h(gpui::px(16.0))),
+                ),
             )
         }
     }
@@ -573,6 +675,7 @@ mod tests {
         let anim_res: Resource = p_anim.clone().into();
         cache.read_with(cx, |c, _| {
             // Both visible in the same frame stay pinned even though 72 B > 70 B.
+            assert_eq!(c.total_load_requests(), 2);
             assert!(c.contains_path(&p_static));
             assert!(c.contains_path(&p_anim));
             assert_eq!(c.total_bytes, 72);
@@ -764,5 +867,92 @@ mod tests {
         });
         cx.run_until_parked();
         cache.read_with(cx, |c, _| assert!(c.pending_drops.is_empty()));
+    }
+
+    #[gpui::test]
+    fn oversized_animated_gif_is_not_evicted_or_reloaded_across_frames(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let p_anim = dir.path().join("anim.gif");
+        // 2 frames of 1x1 = 8 B, strictly exceeding the 4 B budget on its own.
+        write_two_frame_1x1_gif(&p_anim);
+
+        let (view, cx) = cx.add_window_view(|_, cx| CacheTestView {
+            cache: BoundedImageCache::with_limits(4, 16, cx),
+            sources: Vec::new(),
+        });
+        let cache = view.read_with(cx, |v, _| v.cache.clone());
+
+        render_sources(&view, vec![p_anim.clone()], cx);
+        let anim_res: Resource = p_anim.clone().into();
+        cache.read_with(cx, |c, _| {
+            assert_eq!(c.total_load_requests(), 1);
+            assert_eq!(c.total_bytes, 8);
+            assert!(matches!(
+                c.entries.get(&anim_res).map(|e| &e.state),
+                Some(EntryState::Loaded(_))
+            ));
+        });
+
+        // Simulate consecutive animation redraws while the oversized GIF stays visible.
+        for _ in 0..5 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            cx.run_until_parked();
+            cache.read_with(cx, |c, _| {
+                assert_eq!(
+                    c.total_load_requests(),
+                    1,
+                    "visible oversized GIF must not be evicted and re-decoded across frames"
+                );
+                assert!(matches!(
+                    c.entries.get(&anim_res).map(|e| &e.state),
+                    Some(EntryState::Loaded(_))
+                ));
+            });
+        }
+
+        // Once scrolled off-screen, the oversized GIF is evicted at the end of that frame.
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.sources.clear();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cache.read_with(cx, |c, _| {
+            assert!(!c.contains_path(&p_anim));
+            assert_eq!(c.total_bytes, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn new_above_fold_load_does_not_evict_later_cached_image_mid_frame(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let p_top = dir.path().join("top.bmp");
+        let p_bottom = dir.path().join("bottom.bmp");
+        // Each 8x8 BGRA = 256 B; budget 300 B fits only 1 image when unpinned.
+        write_bmp(&p_top, 8, 8);
+        write_bmp(&p_bottom, 8, 8);
+
+        let (view, cx) = cx.add_window_view(|_, cx| CacheTestView {
+            cache: BoundedImageCache::with_limits(300, 16, cx),
+            sources: Vec::new(),
+        });
+        let cache = view.read_with(cx, |v, _| v.cache.clone());
+
+        render_sources(&view, vec![p_bottom.clone()], cx);
+        cache.read_with(cx, |c, _| assert_eq!(c.total_load_requests(), 1));
+
+        // Now render `p_top` before `p_bottom` in the same frame: loading `p_top` must not
+        // evict `p_bottom` before `p_bottom` has a chance to touch its `last_frame`.
+        render_sources(&view, vec![p_top.clone(), p_bottom.clone()], cx);
+        cache.read_with(cx, |c, _| {
+            assert_eq!(c.total_load_requests(), 2);
+            assert!(c.contains_path(&p_top));
+            assert!(c.contains_path(&p_bottom));
+            assert_eq!(c.total_bytes, 512);
+        });
     }
 }

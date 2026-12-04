@@ -1914,9 +1914,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.image_cache
-            .update(cx, |cache, cx| cache.begin_frame(window, cx));
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_editor = self.active_editor().cloned();
         let active_is_search = self.active_tab_kind() == Some(TabKind::WorkspaceSearch);
         let sidebar_visible = self.sidebar_visible;
@@ -1943,8 +1941,7 @@ impl Render for Workspace {
             .unwrap_or(&DEFAULT_THEME)
             .clone();
 
-        div()
-            .image_cache(self.image_cache.clone())
+        let root = div()
             .key_context(crate::ui::key_context::WORKSPACE)
             .track_focus(&self.focus_handle)
             .font_family(crate::platform::platform_ui_font())
@@ -2048,7 +2045,8 @@ impl Render for Workspace {
                         ))
                     }),
             )
-            .child(self.status_bar.clone())
+            .child(self.status_bar.clone());
+        crate::app::bounded_image_cache(self.image_cache.clone(), root)
     }
 }
 
