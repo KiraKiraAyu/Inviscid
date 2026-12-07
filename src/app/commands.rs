@@ -20,7 +20,7 @@ pub fn main_window_options(
         titlebar: Some(TitlebarOptions {
             title: Some("Inviscid".into()),
             appears_transparent: true,
-            traffic_light_position: None,
+            traffic_light_position: Some(crate::ui::WindowTitleBar::traffic_light_position()),
         }),
         window_decorations: Some(WindowDecorations::Client),
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
@@ -723,7 +723,7 @@ pub fn open_message_history_window(cx: &mut App) {
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),
                 appears_transparent: true,
-                traffic_light_position: None,
+                traffic_light_position: Some(crate::ui::WindowTitleBar::traffic_light_position()),
             }),
             window_decorations: Some(WindowDecorations::Client),
             window_min_size: Some(size(px(460.0), px(320.0))),
