@@ -1,5 +1,5 @@
 use super::indent::leading_indent_len;
-use super::inline::{InlineSpan, parse_inline_spans_with_render, unescape_ascii_punctuation};
+use super::inline::{InlineSpan, parse_inline_spans_with_render, unescape_ascii_punctuation_chars};
 use super::prefix::{
     BlockPrefix, fence_info, is_fence_line, is_thematic_break, parse_block_prefix,
 };
@@ -348,51 +348,18 @@ fn shift_spans(spans: &mut [InlineSpan], offset: usize) {
 }
 
 fn parse_standalone_image(trimmed: &str) -> Option<(String, String)> {
-    let rest = trimmed.strip_prefix("![")?;
-    if !trimmed.ends_with(')') {
+    if !trimmed.starts_with("![") || !trimmed.ends_with(')') {
         return None;
     }
-    let mut chars = rest.char_indices().peekable();
-    let mut close_bracket = None;
-    while let Some((byte_idx, ch)) = chars.next() {
-        if ch == '\\' {
-            let _ = chars.next();
-            continue;
-        }
-        if ch == ']' {
-            close_bracket = Some(byte_idx);
-            break;
-        }
-    }
-    let close_bracket = close_bracket?;
-    let after_bracket = rest.get(close_bracket + 1..)?;
-    if !after_bracket.starts_with('(') {
+    let chars: Vec<char> = trimmed.chars().collect();
+    let (close_bracket, close_paren) = super::inline::parse_image_at(&chars, 0)?;
+    if close_paren + 1 != chars.len() {
         return None;
     }
-    let alt = unescape_ascii_punctuation(&rest[..close_bracket]);
-    let url_body = &after_bracket[1..];
-    let mut paren_depth = 1usize;
-    let mut url_chars = url_body.char_indices().peekable();
-    while let Some((byte_idx, ch)) = url_chars.next() {
-        if ch == '\\' {
-            let _ = url_chars.next();
-            continue;
-        }
-        match ch {
-            '(' => paren_depth += 1,
-            ')' => {
-                paren_depth -= 1;
-                if paren_depth == 0 {
-                    if byte_idx + 1 != url_body.len() {
-                        return None;
-                    }
-                    return Some((alt, unescape_ascii_punctuation(&url_body[..byte_idx])));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    Some((
+        unescape_ascii_punctuation_chars(&chars[2..close_bracket]),
+        unescape_ascii_punctuation_chars(&chars[(close_bracket + 2)..close_paren]),
+    ))
 }
 
 fn char_byte_offsets(s: &str) -> Vec<usize> {

@@ -270,6 +270,18 @@ impl InlineStyleContext<'_> {
         span
     }
 
+    fn apply_emphasis(&self, span: &mut InlineSpan) {
+        if self.is_bold {
+            span.is_bold = true;
+        }
+        if self.is_italic {
+            span.is_italic = true;
+        }
+        if self.is_strikethrough {
+            span.is_strikethrough = true;
+        }
+    }
+
     fn make_math_span(
         &self,
         source: String,
@@ -290,51 +302,90 @@ impl InlineStyleContext<'_> {
 }
 
 /// Removes CommonMark 2.4 escape backslashes immediately preceding ASCII punctuation.
-pub(crate) fn unescape_ascii_punctuation(text: &str) -> String {
-    if !text.contains('\\') {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\\'
-            && let Some(&next) = chars.peek()
-            && next.is_ascii_punctuation()
-        {
-            out.push(chars.next().unwrap());
+pub(crate) fn unescape_ascii_punctuation_chars(chars: &[char]) -> String {
+    let mut out = String::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1].is_ascii_punctuation() {
+            out.push(chars[i + 1]);
+            i += 2;
         } else {
-            out.push(ch);
+            out.push(chars[i]);
+            i += 1;
         }
     }
     out
 }
 
-fn find_unescaped_close(
-    chars: &[char],
-    start: usize,
-    target: char,
-    skip_code: bool,
-) -> Option<usize> {
+/// Removes CommonMark 2.4 escape backslashes immediately preceding ASCII punctuation.
+pub(crate) fn unescape_ascii_punctuation(text: &str) -> String {
+    if !text.contains('\\') {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    unescape_ascii_punctuation_chars(&chars)
+}
+
+fn find_balanced_bracket_close(chars: &[char], start: usize) -> Option<usize> {
     let len = chars.len();
     let mut j = start;
+    let mut bracket_depth = 1usize;
     while j < len {
         if chars[j] == '\\' && j + 1 < len && chars[j + 1].is_ascii_punctuation() {
             j += 2;
             continue;
         }
-        if skip_code
-            && chars[j] == '`'
+        if chars[j] == '`'
             && let Some(next_j) = find_matching_code_span(chars, j)
         {
             j = next_j;
             continue;
         }
-        if chars[j] == target {
-            return Some(j);
+        match chars[j] {
+            '[' => bracket_depth += 1,
+            ']' => {
+                bracket_depth -= 1;
+                if bracket_depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
         }
         j += 1;
     }
     None
+}
+
+/// Parses `[...](...)` or `![...](...)` starting at `start`, returning
+/// `(close_bracket_idx, close_paren_idx)` if valid.
+fn parse_bracket_destination(
+    chars: &[char],
+    start: usize,
+    is_image: bool,
+) -> Option<(usize, usize)> {
+    let len = chars.len();
+    let content_start = if is_image {
+        if start + 1 >= len || chars[start] != '!' || chars[start + 1] != '[' {
+            return None;
+        }
+        start + 2
+    } else {
+        if start >= len || chars[start] != '[' {
+            return None;
+        }
+        start + 1
+    };
+
+    let close_bracket = find_balanced_bracket_close(chars, content_start)?;
+    if close_bracket + 1 >= len || chars[close_bracket + 1] != '(' {
+        return None;
+    }
+    let close_paren = find_link_destination_end(chars, close_bracket + 2)?;
+    Some((close_bracket, close_paren))
+}
+
+pub(crate) fn parse_image_at(chars: &[char], start: usize) -> Option<(usize, usize)> {
+    parse_bracket_destination(chars, start, true)
 }
 
 fn find_link_destination_end(chars: &[char], start: usize) -> Option<usize> {
@@ -442,120 +493,476 @@ enum DelimiterStyle {
     Italic,
 }
 
-fn find_closing_delimiter(chars: &[char], start: usize, ch: char, m_len: usize) -> Option<usize> {
-    let len = chars.len();
-    let mut j = start;
+impl DelimiterStyle {
+    fn apply_to_context(self, ctx: &mut InlineStyleContext<'_>) {
+        match self {
+            DelimiterStyle::BoldItalic => {
+                ctx.is_bold = true;
+                ctx.is_italic = true;
+            }
+            DelimiterStyle::Bold => ctx.is_bold = true,
+            DelimiterStyle::Strikethrough => ctx.is_strikethrough = true,
+            DelimiterStyle::Italic => ctx.is_italic = true,
+        }
+    }
 
-    while j + m_len <= len {
-        if chars[j] == '\\' && j + 1 < len && chars[j + 1].is_ascii_punctuation() {
-            j += 2;
+    fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (DelimiterStyle::Bold, DelimiterStyle::Italic)
+            | (DelimiterStyle::Italic, DelimiterStyle::Bold)
+            | (DelimiterStyle::BoldItalic, _)
+            | (_, DelimiterStyle::BoldItalic) => DelimiterStyle::BoldItalic,
+            (DelimiterStyle::Bold, DelimiterStyle::Bold) => DelimiterStyle::Bold,
+            (DelimiterStyle::Italic, DelimiterStyle::Italic) => DelimiterStyle::Italic,
+            (DelimiterStyle::Strikethrough, _) | (_, DelimiterStyle::Strikethrough) => {
+                DelimiterStyle::Strikethrough
+            }
+        }
+    }
+}
+
+fn is_commonmark_whitespace(ch: Option<char>) -> bool {
+    match ch {
+        None => true,
+        Some(c) => c.is_whitespace(),
+    }
+}
+
+fn is_commonmark_punctuation(ch: Option<char>) -> bool {
+    let Some(c) = ch else {
+        return false;
+    };
+    if c.is_ascii_punctuation() {
+        return true;
+    }
+    matches!(
+        c,
+        '\u{00A1}'..='\u{00BF}'
+            | '\u{2000}'..='\u{206F}'
+            | '\u{2E00}'..='\u{2E7F}'
+            | '\u{3000}'..='\u{303F}'
+            | '\u{FE10}'..='\u{FE1F}'
+            | '\u{FE30}'..='\u{FE6F}'
+            | '\u{FF01}'..='\u{FF0F}'
+            | '\u{FF1A}'..='\u{FF20}'
+            | '\u{FF3B}'..='\u{FF40}'
+            | '\u{FF5B}'..='\u{FF65}'
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DelimiterRun {
+    ch: char,
+    orig_len: usize,
+    start: usize,
+    end: usize,
+    can_open: bool,
+    can_close: bool,
+    consumed_left: usize,
+    consumed_right: usize,
+}
+
+impl DelimiterRun {
+    fn remaining(&self) -> usize {
+        self.orig_len - self.consumed_left - self.consumed_right
+    }
+}
+
+enum InlinePiece {
+    Span(InlineSpan),
+    Link(Vec<InlineSpan>),
+    Delim(DelimiterRun),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EmphasisMatch {
+    open_piece: usize,
+    open_start: usize,
+    open_end: usize,
+    close_piece: usize,
+    close_start: usize,
+    close_end: usize,
+    style: DelimiterStyle,
+}
+
+struct StackNode {
+    piece_idx: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+    active: bool,
+}
+
+fn ch_slot(ch: char) -> usize {
+    match ch {
+        '*' => 0,
+        '_' => 1,
+        '~' => 2,
+        _ => unreachable!(),
+    }
+}
+
+fn process_emphasis(pieces: &mut [InlinePiece], delim_piece_indices: &[usize]) -> Vec<EmphasisMatch> {
+    if delim_piece_indices.is_empty() {
+        return Vec::new();
+    }
+
+    let mut nodes: Vec<StackNode> = delim_piece_indices
+        .iter()
+        .enumerate()
+        .map(|(idx, &piece_idx)| StackNode {
+            piece_idx,
+            prev: idx.checked_sub(1),
+            next: (idx + 1 < delim_piece_indices.len()).then_some(idx + 1),
+            active: true,
+        })
+        .collect();
+
+    let mut openers_bottom: [[[Option<usize>; 2]; 3]; 3] = [[[None; 2]; 3]; 3];
+    let mut matches: Vec<EmphasisMatch> = Vec::new();
+
+    let unlink = |nodes: &mut [StackNode], idx: usize| {
+        if !nodes[idx].active {
+            return;
+        }
+        nodes[idx].active = false;
+        let prev = nodes[idx].prev;
+        let next = nodes[idx].next;
+        if let Some(p) = prev {
+            nodes[p].next = next;
+        }
+        if let Some(n) = next {
+            nodes[n].prev = prev;
+        }
+    };
+
+    let mut curr_opt = Some(0usize);
+    while let Some(curr) = curr_opt {
+        let closer_piece = nodes[curr].piece_idx;
+        let closer = match &pieces[closer_piece] {
+            InlinePiece::Delim(d) => *d,
+            _ => unreachable!(),
+        };
+
+        if !closer.can_close || closer.remaining() == 0 {
+            curr_opt = nodes[curr].next;
             continue;
         }
 
-        if chars[j] == '`'
-            && let Some(next_j) = find_matching_code_span(chars, j)
-        {
-            j = next_j;
-            continue;
-        }
+        let slot = ch_slot(closer.ch);
+        let mod3 = closer.orig_len % 3;
+        let can_open_idx = closer.can_open as usize;
+        let bottom = openers_bottom[slot][mod3][can_open_idx];
 
-        if chars[j..j + m_len].iter().all(|&c| c == ch) {
-            let prev_is_same = j > 0 && chars[j - 1] == ch && !is_escaped(chars, j - 1);
-            let is_isolated = match m_len {
-                1 => !prev_is_same && (j + 1 == len || chars[j + 1] != ch),
-                2 if ch == '*' || ch == '_' => {
-                    !prev_is_same && (j + 2 == len || chars[j + 2] != ch)
+        let mut search = nodes[curr].prev;
+        let mut found_opener = None;
+        while let Some(s) = search {
+            let opener_piece = nodes[s].piece_idx;
+            if let Some(bottom_piece) = bottom
+                && opener_piece <= bottom_piece
+            {
+                break;
+            }
+            let opener = match &pieces[opener_piece] {
+                InlinePiece::Delim(d) => *d,
+                _ => unreachable!(),
+            };
+            if opener.can_open && opener.remaining() > 0 && opener.ch == closer.ch {
+                // CommonMark 6.2 Rule 9/10 (Rule of 3):
+                let rule_of_3_blocked = (opener.can_close || closer.can_open)
+                    && (opener.orig_len + closer.orig_len) % 3 == 0
+                    && (opener.orig_len % 3 != 0 || closer.orig_len % 3 != 0);
+                if !rule_of_3_blocked {
+                    found_opener = Some(s);
+                    break;
                 }
-                _ => true,
+            }
+            search = nodes[s].prev;
+        }
+
+        if let Some(opener_node) = found_opener {
+            let opener_piece = nodes[opener_node].piece_idx;
+            let closer_rem = closer.remaining();
+            let (open_start, open_end, opener_rem_after) = match &mut pieces[opener_piece] {
+                InlinePiece::Delim(opener) => {
+                    let use_delims = if closer.ch == '~' {
+                        2
+                    } else if opener.remaining() >= 2 && closer_rem >= 2 {
+                        2
+                    } else {
+                        1
+                    };
+                    let o_end = opener.end - opener.consumed_right;
+                    let o_start = o_end - use_delims;
+                    opener.consumed_right += use_delims;
+                    (o_start, o_end, opener.remaining())
+                }
+                _ => unreachable!(),
             };
 
-            if is_isolated {
-                return Some(j);
-            }
-        }
-        j += 1;
-    }
-    None
-}
+            let use_delims = open_end - open_start;
+            let (close_start, close_end, closer_rem_after) = match &mut pieces[closer_piece] {
+                InlinePiece::Delim(closer_mut) => {
+                    let c_start = closer_mut.start + closer_mut.consumed_left;
+                    let c_end = c_start + use_delims;
+                    closer_mut.consumed_left += use_delims;
+                    (c_start, c_end, closer_mut.remaining())
+                }
+                _ => unreachable!(),
+            };
 
-struct DelimitedSpan<'a> {
-    open_marker: &'a str,
-    close_marker: &'a str,
-    inner_text: &'a str,
-    start_idx: usize,
-    inner_start: usize,
-    inner_end: usize,
-    end_idx: usize,
-    marker_kind: MarkerKind,
-}
+            let style = match (closer.ch, use_delims) {
+                ('~', _) => DelimiterStyle::Strikethrough,
+                (_, 2) => DelimiterStyle::Bold,
+                _ => DelimiterStyle::Italic,
+            };
 
-fn push_delimited_with_nesting<'a, F>(
-    spans: &mut Vec<InlineSpan>,
-    delim: DelimitedSpan<'_>,
-    base_offset: usize,
-    ctx: InlineStyleContext<'a>,
-    style_update: F,
-    depth: usize,
-) where
-    F: FnOnce(&mut InlineStyleContext<'a>, (usize, usize)),
-{
-    let group_start = base_offset + delim.start_idx;
-    let group_end = base_offset + delim.end_idx;
-    let mut inner_ctx = ctx;
-    style_update(&mut inner_ctx, (group_start, group_end));
-
-    spans.push(inner_ctx.make_span(
-        delim.open_marker,
-        (group_start, group_end),
-        (
-            base_offset + delim.start_idx,
-            base_offset + delim.inner_start,
-        ),
-        Some(delim.marker_kind),
-    ));
-
-    if !delim.inner_text.is_empty() {
-        if depth < 8 {
-            let mut inner_spans = parse_inline_spans_internal(
-                delim.inner_text,
-                base_offset + delim.inner_start,
-                inner_ctx,
-                depth + 1,
-            );
-            if let Some(first) = inner_spans.first_mut()
-                && !first.is_marker()
+            // Coalesce adjacent matches on the same opener/closer delimiter runs (e.g. `***...***`).
+            if let Some(prev) = matches.last_mut()
+                && prev.open_piece == opener_piece
+                && prev.close_piece == closer_piece
+                && open_end == prev.open_start
+                && prev.close_end == close_start
             {
-                first.group_range.0 = group_start;
+                prev.open_start = open_start;
+                prev.close_end = close_end;
+                prev.style = prev.style.combine(style);
+            } else {
+                matches.push(EmphasisMatch {
+                    open_piece: opener_piece,
+                    open_start,
+                    open_end,
+                    close_piece: closer_piece,
+                    close_start,
+                    close_end,
+                    style,
+                });
             }
-            if let Some(last) = inner_spans.last_mut()
-                && !last.is_marker()
-            {
-                last.group_range.1 = group_end;
+
+            // Remove delimiters strictly between opener_node and curr.
+            let mut between = nodes[opener_node].next;
+            while let Some(b) = between {
+                if b == curr {
+                    break;
+                }
+                let next_b = nodes[b].next;
+                unlink(&mut nodes, b);
+                between = next_b;
             }
-            spans.append(&mut inner_spans);
+
+            if opener_rem_after == 0 {
+                unlink(&mut nodes, opener_node);
+            }
+            if closer_rem_after == 0 {
+                let next_curr = nodes[curr].next;
+                unlink(&mut nodes, curr);
+                curr_opt = next_curr;
+            }
         } else {
-            spans.push(inner_ctx.make_span(
-                delim.inner_text,
-                (group_start, group_end),
-                (
-                    base_offset + delim.inner_start,
-                    base_offset + delim.inner_end,
-                ),
-                None,
-            ));
+            openers_bottom[slot][mod3][can_open_idx] =
+                nodes[curr].prev.map(|p| nodes[p].piece_idx);
+            let next_curr = nodes[curr].next;
+            if !closer.can_open {
+                unlink(&mut nodes, curr);
+            }
+            curr_opt = next_curr;
         }
     }
 
-    spans.push(inner_ctx.make_span(
-        delim.close_marker,
-        (group_start, group_end),
-        (base_offset + delim.inner_end, base_offset + delim.end_idx),
-        Some(delim.marker_kind),
-    ));
+    matches.sort_by(|a, b| {
+        a.open_start
+            .cmp(&b.open_start)
+            .then_with(|| b.close_end.cmp(&a.close_end))
+    });
+    matches
+}
+
+fn emit_unmatched_delim_literal(
+    delim: &DelimiterRun,
+    chars: &[char],
+    emitted_until: &mut usize,
+    base_offset: usize,
+    ctx: InlineStyleContext,
+    out: &mut Vec<InlineSpan>,
+) {
+    let lit_start = delim.start + delim.consumed_left;
+    let lit_end = delim.end - delim.consumed_right;
+    let start = (*emitted_until).max(lit_start);
+    if start < lit_end {
+        let lit: String = chars[start..lit_end].iter().collect();
+        let range = (base_offset + start, base_offset + lit_end);
+        out.push(ctx.make_span(lit, range, range, None));
+        *emitted_until = lit_end;
+    }
+}
+
+fn emit_emphasis_range(
+    pieces: &[InlinePiece],
+    chars: &[char],
+    matches: &[EmphasisMatch],
+    match_cursor: &mut usize,
+    emitted_until: &mut usize,
+    mut piece_idx: usize,
+    piece_end: usize,
+    base_offset: usize,
+    ctx: InlineStyleContext,
+    out: &mut Vec<InlineSpan>,
+) {
+    while piece_idx < piece_end {
+        if *match_cursor < matches.len() && matches[*match_cursor].open_piece == piece_idx {
+            while *match_cursor < matches.len() && matches[*match_cursor].open_piece == piece_idx {
+                if let InlinePiece::Delim(delim) = &pieces[piece_idx] {
+                    emit_unmatched_delim_literal(
+                        delim,
+                        chars,
+                        emitted_until,
+                        base_offset,
+                        ctx,
+                        out,
+                    );
+                }
+
+                let m = matches[*match_cursor];
+                *match_cursor += 1;
+
+                let group = (base_offset + m.open_start, base_offset + m.close_end);
+                let mut inner_ctx = ctx;
+                m.style.apply_to_context(&mut inner_ctx);
+
+                let open_text: String = chars[m.open_start..m.open_end].iter().collect();
+                out.push(inner_ctx.make_span(
+                    open_text,
+                    group,
+                    (base_offset + m.open_start, base_offset + m.open_end),
+                    Some(MarkerKind::Syntax),
+                ));
+                *emitted_until = (*emitted_until).max(m.open_end);
+
+                let inner_out_start = out.len();
+                let next_piece = if *match_cursor < matches.len()
+                    && matches[*match_cursor].open_piece == piece_idx
+                {
+                    piece_idx
+                } else {
+                    piece_idx + 1
+                };
+                emit_emphasis_range(
+                    pieces,
+                    chars,
+                    matches,
+                    match_cursor,
+                    emitted_until,
+                    next_piece,
+                    m.close_piece,
+                    base_offset,
+                    inner_ctx,
+                    out,
+                );
+                let inner_out_end = out.len();
+                if inner_out_end > inner_out_start {
+                    if !out[inner_out_start].is_marker() {
+                        out[inner_out_start].group_range.0 = group.0;
+                    }
+                    if !out[inner_out_end - 1].is_marker() {
+                        out[inner_out_end - 1].group_range.1 = group.1;
+                    }
+                }
+
+                let close_text: String = chars[m.close_start..m.close_end].iter().collect();
+                out.push(inner_ctx.make_span(
+                    close_text,
+                    group,
+                    (base_offset + m.close_start, base_offset + m.close_end),
+                    Some(MarkerKind::Syntax),
+                ));
+                *emitted_until = (*emitted_until).max(m.close_end);
+
+                piece_idx = m.close_piece;
+                if piece_idx == piece_end {
+                    return;
+                }
+                if *match_cursor >= matches.len() || matches[*match_cursor].open_piece != piece_idx
+                {
+                    if let InlinePiece::Delim(delim) = &pieces[piece_idx] {
+                        emit_unmatched_delim_literal(
+                            delim,
+                            chars,
+                            emitted_until,
+                            base_offset,
+                            ctx,
+                            out,
+                        );
+                    }
+                    piece_idx += 1;
+                    break;
+                }
+            }
+            continue;
+        }
+
+        match &pieces[piece_idx] {
+            InlinePiece::Span(span) => {
+                let mut s = span.clone();
+                ctx.apply_emphasis(&mut s);
+                out.push(s);
+            }
+            InlinePiece::Link(link_spans) => {
+                for span in link_spans {
+                    let mut s = span.clone();
+                    ctx.apply_emphasis(&mut s);
+                    out.push(s);
+                }
+            }
+            InlinePiece::Delim(delim) => {
+                emit_unmatched_delim_literal(delim, chars, emitted_until, base_offset, ctx, out);
+            }
+        }
+        piece_idx += 1;
+    }
+}
+
+fn can_coalesce_plain(a: &InlineSpan, b: &InlineSpan) -> bool {
+    a.marker.is_none()
+        && b.marker.is_none()
+        && !a.is_code
+        && !b.is_code
+        && !a.is_image
+        && !b.is_image
+        && a.math.is_none()
+        && b.math.is_none()
+        && a.mermaid.is_none()
+        && b.mermaid.is_none()
+        && a.syntax_token.is_none()
+        && b.syntax_token.is_none()
+        && a.group_range == a.span_range
+        && b.group_range == b.span_range
+        && a.span_range.1 == b.span_range.0
+        && a.is_bold == b.is_bold
+        && a.is_italic == b.is_italic
+        && a.is_strikethrough == b.is_strikethrough
+        && a.is_link == b.is_link
+        && a.link_url == b.link_url
+        && a.link_range == b.link_range
+}
+
+fn coalesce_plain_spans(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
+    let mut out: Vec<InlineSpan> = Vec::with_capacity(spans.len());
+    for span in spans {
+        if let Some(prev) = out.last_mut()
+            && can_coalesce_plain(prev, &span)
+        {
+            prev.text.push_str(&span.text);
+            prev.span_range.1 = span.span_range.1;
+            prev.group_range.1 = span.group_range.1;
+        } else {
+            out.push(span);
+        }
+    }
+    out
 }
 
 pub fn parse_inline_spans(text: &str, base_offset: usize) -> Vec<InlineSpan> {
-    parse_inline_spans_internal(text, base_offset, InlineStyleContext::default(), 0)
+    let chars: Vec<char> = text.chars().collect();
+    parse_inline_chars_internal(&chars, base_offset, InlineStyleContext::default(), 0)
 }
 
 pub(crate) fn parse_inline_spans_with_render(
@@ -565,7 +972,8 @@ pub(crate) fn parse_inline_spans_with_render(
 ) -> Vec<InlineSpan> {
     let mut ctx = InlineStyleContext::default();
     ctx.skip_uncached_math = !allow_math_render;
-    parse_inline_spans_internal(text, base_offset, ctx, 0)
+    let chars: Vec<char> = text.chars().collect();
+    parse_inline_chars_internal(&chars, base_offset, ctx, 0)
 }
 
 #[cfg(test)]
@@ -609,45 +1017,51 @@ mod math_placeholder_tests {
     }
 }
 
-fn parse_inline_spans_internal(
-    text: &str,
+fn parse_inline_chars_internal(
+    chars: &[char],
     base_offset: usize,
     ctx: InlineStyleContext,
     depth: usize,
 ) -> Vec<InlineSpan> {
-    let mut spans = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
     let mut i = 0;
 
+    let mut pieces: Vec<InlinePiece> = Vec::new();
+    let mut delim_piece_indices: Vec<usize> = Vec::new();
     let mut normal_buffer = String::new();
     let mut normal_start = 0;
 
-    let flush_normal = |buf: &mut String, start: usize, end: usize, spans: &mut Vec<InlineSpan>| {
-        if !buf.is_empty() {
-            let range = (base_offset + start, base_offset + end);
-            spans.push(ctx.make_span(std::mem::take(buf), range, range, None));
-        }
-    };
+    let flush_normal =
+        |buf: &mut String, start: usize, end: usize, pieces: &mut Vec<InlinePiece>| {
+            if !buf.is_empty() {
+                let range = (base_offset + start, base_offset + end);
+                pieces.push(InlinePiece::Span(ctx.make_span(
+                    std::mem::take(buf),
+                    range,
+                    range,
+                    None,
+                )));
+            }
+        };
 
     while i < len {
         // CommonMark 2.4 backslash escape (`\` + ASCII punctuation).
         if chars[i] == '\\' && i + 1 < len && chars[i + 1].is_ascii_punctuation() {
-            flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
+            flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
             let group_start = base_offset + i;
             let group_end = base_offset + i + 2;
-            spans.push(ctx.make_span(
+            pieces.push(InlinePiece::Span(ctx.make_span(
                 "\\",
                 (group_start, group_end),
                 (group_start, base_offset + i + 1),
                 Some(MarkerKind::Escape),
-            ));
-            spans.push(ctx.make_span(
+            )));
+            pieces.push(InlinePiece::Span(ctx.make_span(
                 chars[i + 1].to_string(),
                 (group_start, group_end),
                 (base_offset + i + 1, group_end),
                 None,
-            ));
+            )));
             i += 2;
             normal_start = i;
             continue;
@@ -665,31 +1079,31 @@ fn parse_inline_spans_internal(
             if let Some(close_end) = find_matching_code_span(&chars, i) {
                 let end_idx = close_end - tick_count;
                 if end_idx > i + tick_count {
-                    flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
+                    flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
 
                     let marker_str = "`".repeat(tick_count);
                     let code_text: String = chars[(i + tick_count)..end_idx].iter().collect();
                     let group_start = base_offset + i;
                     let group_end = base_offset + close_end;
 
-                    spans.push(ctx.make_code_span(
+                    pieces.push(InlinePiece::Span(ctx.make_code_span(
                         marker_str.clone(),
                         (group_start, group_end),
                         (group_start, base_offset + i + tick_count),
                         Some(MarkerKind::Syntax),
-                    ));
-                    spans.push(ctx.make_code_span(
+                    )));
+                    pieces.push(InlinePiece::Span(ctx.make_code_span(
                         code_text,
                         (group_start, group_end),
                         (base_offset + i + tick_count, base_offset + end_idx),
                         None,
-                    ));
-                    spans.push(ctx.make_code_span(
+                    )));
+                    pieces.push(InlinePiece::Span(ctx.make_code_span(
                         marker_str,
                         (group_start, group_end),
                         (base_offset + end_idx, group_end),
                         Some(MarkerKind::Syntax),
-                    ));
+                    )));
 
                     i = close_end;
                     normal_start = i;
@@ -710,7 +1124,7 @@ fn parse_inline_spans_internal(
                 let tex: String = chars[i + delimiter_len..close_start].iter().collect();
                 let is_display = delimiter_len == 2;
                 let source: String = chars[i..end_idx].iter().collect();
-                flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
+                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
                 let range = (base_offset + i, base_offset + end_idx);
                 let rendered = if ctx.skip_uncached_math {
                     crate::math::get_cached_latex(&tex, is_display)
@@ -718,9 +1132,11 @@ fn parse_inline_spans_internal(
                     crate::math::prepare_latex(&tex, is_display)
                 };
                 if let Some(rendered) = rendered {
-                    spans.push(ctx.make_math_span(source, tex, range, rendered, is_display));
+                    pieces.push(InlinePiece::Span(
+                        ctx.make_math_span(source, tex, range, rendered, is_display),
+                    ));
                 } else {
-                    spans.push(ctx.make_span(source, range, range, None));
+                    pieces.push(InlinePiece::Span(ctx.make_span(source, range, range, None)));
                 }
                 i = end_idx;
                 normal_start = i;
@@ -729,24 +1145,16 @@ fn parse_inline_spans_internal(
         }
 
         // Inline images ![alt](url)
-        if i + 1 < len
-            && chars[i] == '!'
-            && chars[i + 1] == '['
-            && let Some(close_bracket) = find_unescaped_close(&chars, i + 2, ']', true)
-            && close_bracket + 1 < len
-            && chars[close_bracket + 1] == '('
-            && let Some(close_paren) = find_link_destination_end(&chars, close_bracket + 2)
-        {
-            flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
+        if let Some((close_bracket, close_paren)) = parse_bracket_destination(chars, i, true) {
+            flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
 
             let alt_text: String = chars[(i + 2)..close_bracket].iter().collect();
-            let raw_url: String = chars[(close_bracket + 2)..close_paren].iter().collect();
-            let url = unescape_ascii_punctuation(&raw_url);
+            let url = unescape_ascii_punctuation_chars(&chars[(close_bracket + 2)..close_paren]);
             let close_str: String = chars[close_bracket..=close_paren].iter().collect();
             let group_start = base_offset + i;
             let group_end = base_offset + close_paren + 1;
 
-            spans.push(InlineSpan {
+            pieces.push(InlinePiece::Span(InlineSpan {
                 text: "![".to_string(),
                 is_image: true,
                 image_url: Some(url.clone()),
@@ -754,20 +1162,20 @@ fn parse_inline_spans_internal(
                 group_range: (group_start, group_end),
                 span_range: (group_start, base_offset + i + 2),
                 ..Default::default()
-            });
+            }));
 
             if !alt_text.is_empty() {
-                spans.push(InlineSpan {
+                pieces.push(InlinePiece::Span(InlineSpan {
                     text: alt_text,
                     is_image: true,
                     image_url: Some(url.clone()),
                     group_range: (group_start, group_end),
                     span_range: (base_offset + i + 2, base_offset + close_bracket),
                     ..Default::default()
-                });
+                }));
             }
 
-            spans.push(InlineSpan {
+            pieces.push(InlinePiece::Span(InlineSpan {
                 text: close_str,
                 is_image: true,
                 image_url: Some(url),
@@ -775,7 +1183,7 @@ fn parse_inline_spans_internal(
                 group_range: (group_start, group_end),
                 span_range: (base_offset + close_bracket, group_end),
                 ..Default::default()
-            });
+            }));
 
             i = close_paren + 1;
             normal_start = i;
@@ -784,40 +1192,64 @@ fn parse_inline_spans_internal(
 
         // Links [text](url)
         if !ctx.is_link
-            && chars[i] == '['
-            && let Some(close_bracket) = find_unescaped_close(&chars, i + 1, ']', true)
-            && close_bracket + 1 < len
-            && chars[close_bracket + 1] == '('
-            && let Some(close_paren) = find_link_destination_end(&chars, close_bracket + 2)
+            && let Some((close_bracket, close_paren)) = parse_bracket_destination(chars, i, false)
         {
-            flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
+            flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
 
-            let link_text: String = chars[(i + 1)..close_bracket].iter().collect();
-            let raw_url: String = chars[(close_bracket + 2)..close_paren].iter().collect();
-            let url = unescape_ascii_punctuation(&raw_url);
+            let link_chars = &chars[(i + 1)..close_bracket];
+            let url = unescape_ascii_punctuation_chars(&chars[(close_bracket + 2)..close_paren]);
             let close_str: String = chars[close_bracket..=close_paren].iter().collect();
 
-            push_delimited_with_nesting(
-                &mut spans,
-                DelimitedSpan {
-                    open_marker: "[",
-                    close_marker: &close_str,
-                    inner_text: &link_text,
-                    start_idx: i,
-                    inner_start: i + 1,
-                    inner_end: close_bracket,
-                    end_idx: close_paren + 1,
-                    marker_kind: MarkerKind::Link,
-                },
-                base_offset,
-                ctx,
-                |c, link_range| {
-                    c.is_link = true;
-                    c.link_url = Some(&url);
-                    c.link_range = Some(link_range);
-                },
-                depth,
-            );
+            let group_start = base_offset + i;
+            let group_end = base_offset + close_paren + 1;
+            let mut inner_ctx = ctx;
+            inner_ctx.is_link = true;
+            inner_ctx.link_url = Some(&url);
+            inner_ctx.link_range = Some((group_start, group_end));
+
+            let mut link_spans = Vec::new();
+            link_spans.push(inner_ctx.make_span(
+                "[",
+                (group_start, group_end),
+                (group_start, base_offset + i + 1),
+                Some(MarkerKind::Link),
+            ));
+            if !link_chars.is_empty() {
+                if depth < 8 {
+                    let mut inner_spans = parse_inline_chars_internal(
+                        link_chars,
+                        base_offset + i + 1,
+                        inner_ctx,
+                        depth + 1,
+                    );
+                    if let Some(first) = inner_spans.first_mut()
+                        && !first.is_marker()
+                    {
+                        first.group_range.0 = group_start;
+                    }
+                    if let Some(last) = inner_spans.last_mut()
+                        && !last.is_marker()
+                    {
+                        last.group_range.1 = group_end;
+                    }
+                    link_spans.append(&mut inner_spans);
+                } else {
+                    let link_text: String = link_chars.iter().collect();
+                    link_spans.push(inner_ctx.make_span(
+                        link_text,
+                        (group_start, group_end),
+                        (base_offset + i + 1, base_offset + close_bracket),
+                        None,
+                    ));
+                }
+            }
+            link_spans.push(inner_ctx.make_span(
+                close_str,
+                (group_start, group_end),
+                (base_offset + close_bracket, group_end),
+                Some(MarkerKind::Link),
+            ));
+            pieces.push(InlinePiece::Link(link_spans));
 
             i = close_paren + 1;
             normal_start = i;
@@ -837,7 +1269,7 @@ fn parse_inline_spans_internal(
                 || inner.starts_with("mailto:")
                 || (inner.contains('@') && !inner.contains(' '))
             {
-                flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
+                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
 
                 let group_start = base_offset + i;
                 let group_end = base_offset + close_bracket + 1;
@@ -846,24 +1278,24 @@ fn parse_inline_spans_internal(
                 link_ctx.link_url = Some(&inner);
                 link_ctx.link_range = Some((group_start, group_end));
 
-                spans.push(link_ctx.make_span(
+                pieces.push(InlinePiece::Span(link_ctx.make_span(
                     "<",
                     (group_start, group_end),
                     (group_start, base_offset + i + 1),
                     Some(MarkerKind::Link),
-                ));
-                spans.push(link_ctx.make_span(
+                )));
+                pieces.push(InlinePiece::Span(link_ctx.make_span(
                     inner.clone(),
                     (group_start, group_end),
                     (base_offset + i + 1, base_offset + close_bracket),
                     None,
-                ));
-                spans.push(link_ctx.make_span(
+                )));
+                pieces.push(InlinePiece::Span(link_ctx.make_span(
                     ">",
                     (group_start, group_end),
                     (base_offset + close_bracket, group_end),
                     Some(MarkerKind::Link),
-                ));
+                )));
 
                 i = close_bracket + 1;
                 normal_start = i;
@@ -871,72 +1303,77 @@ fn parse_inline_spans_internal(
             }
         }
 
-        // Delimited inline styling: bold-italic (*** / ___), bold (** / __), strikethrough (~~), and italic (* / _)
-        let delim_candidate = if (!ctx.is_bold || !ctx.is_italic)
-            && i + 2 < len
-            && ((chars[i] == '*' && chars[i + 1] == '*' && chars[i + 2] == '*')
-                || (chars[i] == '_' && chars[i + 1] == '_' && chars[i + 2] == '_'))
-        {
-            Some((chars[i], 3, DelimiterStyle::BoldItalic))
-        } else if !ctx.is_bold
-            && i + 1 < len
-            && ((chars[i] == '*' && chars[i + 1] == '*')
-                || (chars[i] == '_' && chars[i + 1] == '_'))
-        {
-            Some((chars[i], 2, DelimiterStyle::Bold))
-        } else if !ctx.is_strikethrough && i + 1 < len && chars[i] == '~' && chars[i + 1] == '~' {
-            Some(('~', 2, DelimiterStyle::Strikethrough))
-        } else if !ctx.is_italic && (chars[i] == '*' || chars[i] == '_') {
-            Some((chars[i], 1, DelimiterStyle::Italic))
-        } else {
-            None
-        };
+        // CommonMark 6.2 & GFM 6.5 delimiter runs: `*`, `_`, and `~~`
+        if chars[i] == '*' || chars[i] == '_' || chars[i] == '~' {
+            let ch = chars[i];
+            let run_len = chars[i..].iter().take_while(|&&c| c == ch).count();
+            let run_end = i + run_len;
 
-        if let Some((ch, m_len, style)) = delim_candidate {
-            let inner_start = i + m_len;
-            if let Some(end_idx) = find_closing_delimiter(&chars, inner_start, ch, m_len)
-                && end_idx > inner_start
-            {
-                flush_normal(&mut normal_buffer, normal_start, i, &mut spans);
-                let marker_str: String = std::iter::repeat_n(ch, m_len).collect();
-                let inner_text: String = chars[inner_start..end_idx].iter().collect();
+            let before = (i > 0).then(|| chars[i - 1]);
+            let after = (run_end < len).then(|| chars[run_end]);
+            let before_ws = is_commonmark_whitespace(before);
+            let after_ws = is_commonmark_whitespace(after);
+            let before_punct = is_commonmark_punctuation(before);
+            let after_punct = is_commonmark_punctuation(after);
 
-                push_delimited_with_nesting(
-                    &mut spans,
-                    DelimitedSpan {
-                        open_marker: &marker_str,
-                        close_marker: &marker_str,
-                        inner_text: &inner_text,
-                        start_idx: i,
-                        inner_start,
-                        inner_end: end_idx,
-                        end_idx: end_idx + m_len,
-                        marker_kind: MarkerKind::Syntax,
-                    },
-                    base_offset,
-                    ctx,
-                    |c, _| match style {
-                        DelimiterStyle::BoldItalic => {
-                            c.is_bold = true;
-                            c.is_italic = true;
-                        }
-                        DelimiterStyle::Bold => c.is_bold = true,
-                        DelimiterStyle::Strikethrough => c.is_strikethrough = true,
-                        DelimiterStyle::Italic => c.is_italic = true,
-                    },
-                    depth,
-                );
+            let left_flanking = !after_ws && (!after_punct || before_ws || before_punct);
+            let right_flanking = !before_ws && (!before_punct || after_ws || after_punct);
 
-                i = end_idx + m_len;
+            let (can_open, can_close) = match ch {
+                '*' => (left_flanking, right_flanking),
+                '_' => (
+                    left_flanking && (!right_flanking || before_punct),
+                    right_flanking && (!left_flanking || after_punct),
+                ),
+                '~' if run_len == 2 => (left_flanking, right_flanking),
+                _ => (false, false),
+            };
+
+            if can_open || can_close {
+                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                let piece_idx = pieces.len();
+                pieces.push(InlinePiece::Delim(DelimiterRun {
+                    ch,
+                    orig_len: run_len,
+                    start: i,
+                    end: run_end,
+                    can_open,
+                    can_close,
+                    consumed_left: 0,
+                    consumed_right: 0,
+                }));
+                delim_piece_indices.push(piece_idx);
+                i = run_end;
                 normal_start = i;
                 continue;
             }
+
+            normal_buffer.extend(std::iter::repeat_n(ch, run_len));
+            i = run_end;
+            continue;
         }
 
         normal_buffer.push(chars[i]);
         i += 1;
     }
 
-    flush_normal(&mut normal_buffer, normal_start, len, &mut spans);
-    spans
+    flush_normal(&mut normal_buffer, normal_start, len, &mut pieces);
+
+    let matches = process_emphasis(&mut pieces, &delim_piece_indices);
+    let mut out = Vec::with_capacity(pieces.len());
+    let mut match_cursor = 0usize;
+    let mut emitted_until = 0usize;
+    emit_emphasis_range(
+        &pieces,
+        chars,
+        &matches,
+        &mut match_cursor,
+        &mut emitted_until,
+        0,
+        pieces.len(),
+        base_offset,
+        ctx,
+        &mut out,
+    );
+    coalesce_plain_spans(out)
 }

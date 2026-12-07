@@ -2365,3 +2365,143 @@ fn blockquote_delete_forward_and_navigation_respect_container_prefix() {
     LiveBuffer::new(&mut nav).move_right(false);
     assert_eq!(nav.cursor_pos(), Position::new(SourceLine::new(2), 4));
 }
+
+#[test]
+fn image_and_link_brackets_preserve_balanced_inner_brackets() {
+    let line = "![指令执行全过程跟踪：以执行地址 1 处的 ADD M[11] 为例](fig2_instruction_cycle_trace.png)";
+    let parsed = MarkdownScanner::scan_source(&[line.to_string()]);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(
+        parsed[0].kind,
+        BlockKind::Image {
+            alt: "指令执行全过程跟踪：以执行地址 1 处的 ADD M[11] 为例".to_string(),
+            url: "fig2_instruction_cycle_trace.png".to_string(),
+        }
+    );
+    assert_eq!(parsed[0].spans.len(), 3);
+    assert!(parsed[0].spans.iter().all(|s| s.is_image && !s.is_italic));
+    assert_eq!(
+        parsed[0].spans[1].text,
+        "指令执行全过程跟踪：以执行地址 1 处的 ADD M[11] 为例"
+    );
+
+    // Inline links also allow balanced `[...]` inside link text.
+    let link_spans = parse_inline_spans("[ADD M[11]](https://example.com)", 0);
+    let link_text: String = link_spans
+        .iter()
+        .filter(|s| !s.is_marker())
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(link_text, "ADD M[11]");
+    assert!(link_spans.iter().all(|s| s.is_link));
+
+    // Unclosed `[` in outer `![` falls back so inner `[bar](img.png)` still parses as a link.
+    let fallback_spans = parse_inline_spans("![foo [bar](img.png)", 0);
+    assert!(fallback_spans.iter().all(|s| !s.is_image));
+    assert!(
+        fallback_spans
+            .iter()
+            .any(|s| s.is_link && !s.is_marker() && s.text == "bar")
+    );
+}
+
+#[test]
+fn commonmark_emphasis_flanking_intraword_and_delimiter_stack_rules() {
+    // Intraword underscores must not open or close emphasis.
+    for ident in [
+        "fig2_instruction_cycle_trace.png",
+        "snake_case_identifier",
+        "foo__init__bar",
+    ] {
+        let spans = parse_inline_spans(ident, 0);
+        assert_eq!(spans.len(), 1, "expected single plain span for {ident}");
+        assert_eq!(spans[0].text, ident);
+        assert!(!spans[0].is_italic && !spans[0].is_bold && !spans[0].is_marker());
+    }
+
+    // Standalone `__init__` has whitespace boundaries on both ends, so CommonMark parses it as bold.
+    let dunder = parse_inline_spans("__init__", 0);
+    assert!(dunder.iter().any(|s| s.text == "init" && s.is_bold && !s.is_marker()));
+
+    // Intraword asterisks CAN open/close emphasis per CommonMark 6.2.
+    let intra_star = parse_inline_spans("foo*bar*baz", 0);
+    assert!(
+        intra_star
+            .iter()
+            .any(|s| s.text == "bar" && s.is_italic && !s.is_marker())
+    );
+
+    // CJK/Unicode punctuation flanking underscores CAN open/close emphasis.
+    let cjk_quoted = parse_inline_spans("这是“_斜体_”文本", 0);
+    assert!(
+        cjk_quoted
+            .iter()
+            .any(|s| s.text == "斜体" && s.is_italic && !s.is_marker())
+    );
+
+    // Partial delimiter run consumption (`***foo*` -> `**<em>foo</em>` and `*foo***` -> `<em>foo</em>**`).
+    let left_partial = parse_inline_spans("***foo*", 0);
+    assert_eq!(left_partial[0].text, "**");
+    assert!(!left_partial[0].is_italic && !left_partial[0].is_marker());
+    assert!(
+        left_partial
+            .iter()
+            .any(|s| s.text == "foo" && s.is_italic && !s.is_marker())
+    );
+
+    let right_partial = parse_inline_spans("*foo***", 0);
+    assert_eq!(right_partial.last().unwrap().text, "**");
+    assert!(!right_partial.last().unwrap().is_italic && !right_partial.last().unwrap().is_marker());
+    assert!(
+        right_partial
+            .iter()
+            .any(|s| s.text == "foo" && s.is_italic && !s.is_marker())
+    );
+
+    // Interleaved delimiters `*a **b* c**` resolve via delimiter stack without crossing.
+    let interleaved = parse_inline_spans("*a **b* c**", 0);
+    let visible: String = interleaved
+        .iter()
+        .filter(|s| !s.is_marker())
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(visible, "a b c");
+    assert!(
+        interleaved
+            .iter()
+            .filter(|s| !s.is_marker())
+            .all(|s| s.is_italic)
+    );
+
+    // Links take precedence over emphasis (`*a [b*](url)` leaves leading `*` literal).
+    let link_precedence = parse_inline_spans("*a [b*](https://example.com)", 0);
+    assert_eq!(link_precedence[0].text, "*a ");
+    assert!(!link_precedence[0].is_italic);
+    assert!(
+        link_precedence
+            .iter()
+            .any(|s| s.is_link && !s.is_marker() && s.text == "b*")
+    );
+
+    // Unmatched prefix + nested openers on the same delimiter run (`****foo* bar**`) must not duplicate `*`.
+    let nested_same_opener = parse_inline_spans("****foo* bar**", 0);
+    let raw_reconstructed: String = nested_same_opener.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(raw_reconstructed, "****foo* bar**");
+    let visible_nested: String = nested_same_opener
+        .iter()
+        .filter(|s| !s.is_marker())
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(visible_nested, "*foo bar");
+
+    // Unmatched middle + closer/opener on the same run (`*a **b******c*`) must not drop unmatched `**`.
+    let middle_unmatched = parse_inline_spans("*a **b******c*", 0);
+    let raw_middle: String = middle_unmatched.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(raw_middle, "*a **b******c*");
+    let visible_middle: String = middle_unmatched
+        .iter()
+        .filter(|s| !s.is_marker())
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(visible_middle, "a b**c");
+}
