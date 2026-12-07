@@ -1,96 +1,24 @@
 diff --git a/src/text_system/line.rs b/src/text_system/line.rs
 --- a/src/text_system/line.rs
 +++ b/src/text_system/line.rs
-@@ -204,15 +204,14 @@ fn paint_line(
+@@ -204,8 +204,7 @@ fn paint_line(
          ),
      );
      window.paint_layer(line_bounds, |window| {
 -        let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
 -        let baseline_offset = point(px(0.), padding_top + layout.ascent);
-+        let text_system = cx.text_system().clone();
-+        let baseline_offset = line_baseline_offset(layout, line_height, &text_system);
++        let baseline_offset = stable_baseline_offset(line_height, layout.ascent, layout.descent);
          let mut decoration_runs = decoration_runs.iter();
          let mut wraps = wrap_boundaries.iter().peekable();
          let mut run_end = 0;
-         let mut color = black();
-         let mut current_underline: Option<(Point<Pixels>, UnderlineStyle)> = None;
-         let mut current_strikethrough: Option<(Point<Pixels>, StrikethroughStyle)> = None;
--        let text_system = cx.text_system().clone();
-         let mut glyph_origin = point(
-             aligned_origin_x(
-                 origin,
-@@ -589,3 +588,129 @@ fn aligned_origin_x(
+@@ -589,3 +588,64 @@ fn aligned_origin_x(
          TextAlign::Right => origin.x + align_width - line_width,
      }
  }
 +
-+fn has_mixed_fonts(layout: &LineLayout) -> bool {
-+    let Some(first) = layout.runs.first() else {
-+        return false;
-+    };
-+    layout
-+        .runs
-+        .iter()
-+        .skip(1)
-+        .any(|run| run.font_id != first.font_id)
-+}
-+
 +fn stable_baseline_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Point<Pixels> {
 +    let padding_top = (line_height - ascent - descent) / 2.;
 +    point(px(0.), padding_top + ascent)
-+}
-+
-+fn line_baseline_offset(
-+    layout: &LineLayout,
-+    line_height: Pixels,
-+    text_system: &crate::TextSystem,
-+) -> Point<Pixels> {
-+    // DirectWrite layouts already carry stable metrics from the requested font.
-+    if !cfg!(target_os = "windows") && has_mixed_fonts(layout) {
-+        let run = &layout.runs[0];
-+        stable_baseline_offset(
-+            line_height,
-+            text_system.ascent(run.font_id, layout.font_size),
-+            text_system.descent(run.font_id, layout.font_size),
-+        )
-+    } else {
-+        stable_baseline_offset(line_height, layout.ascent, layout.descent)
-+    }
-+}
-+
-+#[cfg(test)]
-+mod baseline_tests {
-+    use super::*;
-+
-+    #[test]
-+    fn baseline_only_changes_for_mixed_fonts() {
-+        let layout = LineLayout {
-+            runs: vec![
-+                crate::ShapedRun {
-+                    font_id: crate::FontId(1),
-+                    glyphs: Vec::new(),
-+                },
-+                crate::ShapedRun {
-+                    font_id: crate::FontId(1),
-+                    glyphs: Vec::new(),
-+                },
-+            ],
-+            ..Default::default()
-+        };
-+        assert!(!has_mixed_fonts(&layout));
-+
-+        let mixed = LineLayout {
-+            runs: vec![
-+                layout.runs[0].clone(),
-+                crate::ShapedRun {
-+                    font_id: crate::FontId(2),
-+                    glyphs: Vec::new(),
-+                },
-+            ],
-+            ..Default::default()
-+        };
-+        assert!(has_mixed_fonts(&mixed));
-+    }
 +}
 +
 +#[cfg(all(test, target_os = "windows"))]
@@ -102,7 +30,6 @@ diff --git a/src/text_system/line.rs b/src/text_system/line.rs
 +    fn windows_baseline_is_stable_when_editing_cjk_text() {
 +        let devices = crate::platform::DirectXDevices::new().unwrap();
 +        let system = Arc::new(crate::platform::DirectWriteTextSystem::new(&devices).unwrap());
-+        let text_system = crate::TextSystem::new(system.clone());
 +        let cjk = "\u{4e2d}\u{6587}\u{6bb5}\u{843d}";
 +        let edits = [
 +            cjk.to_string(),
@@ -138,7 +65,7 @@ diff --git a/src/text_system/line.rs b/src/text_system/line.rs
 +                        );
 +                        for line_height in [font_size, font_size * 1.6, font_size * 2.0] {
 +                            assert_eq!(
-+                                line_baseline_offset(&layout, line_height, &text_system).y,
++                                stable_baseline_offset(line_height, layout.ascent, layout.descent).y,
 +                                (line_height + expected_ascent - expected_descent) / 2.0,
 +                                "painted baseline changed for {family}: {text}"
 +                            );
@@ -175,3 +102,87 @@ diff --git a/src/platform/windows/direct_write.rs b/src/platform/windows/direct_
                      continue;
                  }
                  let font_info = &self.fonts[run.font_id.0];
+diff --git a/src/platform/mac/text_system.rs b/src/platform/mac/text_system.rs
+--- a/src/platform/mac/text_system.rs
++++ b/src/platform/mac/text_system.rs
+@@ -438,8 +438,18 @@ impl MacTextState {
+         self.zwnjs_scratch_space.clear();
+         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
+         let mut string = CFMutableAttributedString::new();
+-        let mut max_ascent = 0.0f32;
+-        let mut max_descent = 0.0f32;
++        // Anchor the line box to the requested primary font so fallback or
++        // secondary runs do not shift the line baseline.
++        let (ascent, descent) = if let Some(first_run) = font_runs.first() {
++            let font_metrics = self.fonts[first_run.font_id.0].metrics();
++            let font_scale = font_size.0 / font_metrics.units_per_em as f32;
++            (
++                font_metrics.ascent * font_scale,
++                -font_metrics.descent * font_scale,
++            )
++        } else {
++            (0.0f32, 0.0f32)
++        };
+ 
+         {
+             let mut ix_converter = StringIndexConverter::new(&text);
+@@ -468,11 +477,6 @@ impl MacTextState {
+                 let cf_range = CFRange::init(utf16_start, utf16_end - utf16_start);
+                 let font = &self.fonts[run.font_id.0];
+ 
+-                let font_metrics = font.metrics();
+-                let font_scale = font_size.0 / font_metrics.units_per_em as f32;
+-                max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
+-                max_descent = max_descent.max(-font_metrics.descent * font_scale);
+-
+                 unsafe {
+                     string.set_attribute(
+                         cf_range,
+@@ -541,8 +545,8 @@ impl MacTextState {
+             runs,
+             font_size,
+             width: typographic_bounds.width.into(),
+-            ascent: max_ascent.into(),
+-            descent: max_descent.into(),
++            ascent: ascent.into(),
++            descent: descent.into(),
+             len: text.len(),
+         }
+     }
+diff --git a/src/platform/linux/text_system.rs b/src/platform/linux/text_system.rs
+--- a/src/platform/linux/text_system.rs
++++ b/src/platform/linux/text_system.rs
+@@ -373,6 +373,16 @@ impl CosmicTextState {
+ 
+     #[profiling::function]
+     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
++        // Anchor the line box to the requested primary font so fallback glyphs
++        // do not shift the line baseline when the script mix changes.
++        let anchored_metrics = font_runs.first().map(|first_run| {
++            let metrics = self.loaded_font(first_run.font_id).font.as_swash().metrics(&[]);
++            let scale = font_size.0 / metrics.units_per_em as f32;
++            (
++                Pixels(metrics.ascent * scale),
++                Pixels(metrics.descent * scale),
++            )
++        });
+         let mut attrs_list = AttrsList::new(&Attrs::new());
+         let mut offs = 0;
+         for run in font_runs {
+@@ -446,11 +456,14 @@ impl CosmicTextState {
+             }
+         }
+ 
++        let (ascent, descent) = anchored_metrics
++            .unwrap_or_else(|| (layout.max_ascent.into(), layout.max_descent.into()));
++
+         LineLayout {
+             font_size,
+             width: layout.w.into(),
+-            ascent: layout.max_ascent.into(),
+-            descent: layout.max_descent.into(),
++            ascent,
++            descent,
+             runs,
+             len: text.len(),
+         }
