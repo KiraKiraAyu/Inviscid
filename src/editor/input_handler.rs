@@ -59,6 +59,7 @@ impl EntityInputHandler for Editor {
         if self.marked_range.is_some() {
             self.marked_range = None;
         }
+        self.track_buffer_change(cx, |this| this.buffer.end_composition());
         cx.notify();
     }
 
@@ -113,6 +114,8 @@ impl EntityInputHandler for Editor {
             } else {
                 this.buffer.insert_text(text);
             }
+            // Committing IME text closes the composition as one undo step.
+            this.buffer.end_composition();
         });
         if !is_source {
             crate::markdown::normalize_buffer_math_cursor(&mut self.buffer);
@@ -139,6 +142,9 @@ impl EntityInputHandler for Editor {
             return;
         }
         let fallback_marked = self.marked_range.clone();
+        if fallback_marked.is_none() {
+            self.buffer.begin_composition();
+        }
 
         self.track_buffer_change(cx, |this| {
             if this.render_mode == RenderMode::LivePreview && fallback_marked.is_none() {
@@ -173,6 +179,10 @@ impl EntityInputHandler for Editor {
                 new_selected_range,
             );
         });
+        if self.marked_range.is_none() {
+            // Empty pre-edit text cancels the composition.
+            self.track_buffer_change(cx, |this| this.buffer.end_composition());
+        }
 
         self.pixel_column_goal = None;
         self.last_cursor_action = std::time::Instant::now();

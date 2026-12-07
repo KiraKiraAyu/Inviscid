@@ -72,6 +72,22 @@ pub struct SavedBaseline {
     pub is_empty_doc: bool,
 }
 
+/// Document state captured when an IME composition starts.
+#[derive(Clone, Debug)]
+struct CompositionCheckpoint {
+    rope: Rope,
+    selection: Selection,
+    version: usize,
+    empty_doc: bool,
+    line_count: usize,
+    /// Non-coalesced history steps pushed since the checkpoint.
+    steps: usize,
+    /// Lines before this index were untouched by every composition step.
+    min_start: usize,
+    /// Trailing lines untouched by every composition step.
+    min_suffix: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct TextBuffer {
     /// Normalized document text; line strings are materialized only on demand.
@@ -92,6 +108,8 @@ pub struct TextBuffer {
     pub(in crate::buffer) revision: u64,
     last_edit_time: Option<Instant>,
     is_empty_doc: bool,
+    /// Active IME composition; its pre-edit history steps are squashed on end.
+    composition: Option<CompositionCheckpoint>,
 
     pub(in crate::buffer) line_index_cache: RefCell<Option<movement::LineIndex>>,
     pub(in crate::buffer) last_edit_delta: Option<EditDelta>,
@@ -205,6 +223,7 @@ impl TextBuffer {
             revision: 0,
             last_edit_time: None,
             is_empty_doc,
+            composition: None,
             line_index_cache: RefCell::new(None),
             last_edit_delta: None,
             total_word_count,
@@ -1031,7 +1050,13 @@ impl TextBuffer {
             .unwrap_or(false);
 
         // A new edit after clearing the document starts a distinct history step.
-        let coalesced = if is_single_char_insert && time_ok && !step.old_empty_doc {
+        // Never merge a composition's first step into history that predates it.
+        let opens_composition = self.composition.as_ref().is_some_and(|c| c.steps == 0);
+        let coalesced = if is_single_char_insert
+            && time_ok
+            && !step.old_empty_doc
+            && !opens_composition
+        {
             if let Some(top) = self.undo_stack.back_mut() {
                 top.try_coalesce_single_char(
                     step.start_line,
@@ -1045,6 +1070,15 @@ impl TextBuffer {
         } else {
             false
         };
+
+        if let Some(composition) = self.composition.as_mut() {
+            composition.steps += usize::from(!coalesced);
+            composition.min_start = composition.min_start.min(step.start_line.index());
+            let suffix = step
+                .new_document_line_count
+                .saturating_sub(step.start_line.index() + step.new_lines.len());
+            composition.min_suffix = composition.min_suffix.min(suffix);
+        }
 
         if !coalesced {
             self.undo_stack.push_back(step);
@@ -1207,7 +1241,82 @@ impl TextBuffer {
         }
     }
 
+    /// Starts grouping edits as one IME composition (marked/pre-edit text).
+    pub fn begin_composition(&mut self) {
+        if self.composition.is_some() {
+            return;
+        }
+        // The first pre-edit character must not coalesce into earlier typing.
+        self.last_edit_time = None;
+        self.composition = Some(CompositionCheckpoint {
+            rope: self.rope.clone(),
+            selection: self.selection,
+            version: self.version,
+            empty_doc: self.is_empty_doc,
+            line_count: self.line_count(),
+            steps: 0,
+            min_start: usize::MAX,
+            min_suffix: usize::MAX,
+        });
+    }
+
+    /// Squashes every history step since `begin_composition` into a single step
+    /// from the pre-composition state to the current state, so undo never
+    /// restores intermediate pre-edit text. A cancelled composition leaves no step.
+    pub fn end_composition(&mut self) {
+        let Some(checkpoint) = self.composition.take() else {
+            return;
+        };
+        let squashed = checkpoint.steps.min(self.undo_stack.len());
+        if squashed == 0 {
+            return;
+        }
+        self.undo_stack.truncate(self.undo_stack.len() - squashed);
+
+        let old_doc_lines = checkpoint.line_count;
+        let new_doc_lines = self.line_count();
+        let (start, old_count, new_count) = if checkpoint.empty_doc || self.is_empty_doc {
+            (0, old_doc_lines, new_doc_lines)
+        } else {
+            let start = checkpoint.min_start.min(old_doc_lines).min(new_doc_lines);
+            let suffix = checkpoint
+                .min_suffix
+                .min(old_doc_lines - start)
+                .min(new_doc_lines - start);
+            (
+                start,
+                old_doc_lines - start - suffix,
+                new_doc_lines - start - suffix,
+            )
+        };
+        let old_lines =
+            UndoLines::capture(&checkpoint.rope, start, old_count, checkpoint.empty_doc);
+        let new_lines = UndoLines::capture(&self.rope, start, new_count, self.is_empty_doc);
+
+        if old_lines != new_lines || checkpoint.empty_doc != self.is_empty_doc {
+            self.undo_stack.push_back(UndoStep {
+                start_line: SourceLine::new(start),
+                old_lines,
+                new_lines,
+                old_empty_doc: checkpoint.empty_doc,
+                new_empty_doc: self.is_empty_doc,
+                old_document_line_count: old_doc_lines,
+                new_document_line_count: new_doc_lines,
+                cursor_before: checkpoint.selection,
+                cursor_after: self.selection,
+                version_before: checkpoint.version,
+                version_after: self.version,
+            });
+            while self.undo_stack.len() > MAX_UNDO_STEPS {
+                self.undo_stack.pop_front();
+            }
+        }
+        self.update_empty_doc_state();
+        self.update_dirty_state();
+    }
+
     pub fn undo(&mut self) {
+        self.end_composition();
         self.column_goal = None;
         self.last_edit_time = None;
         if let Some(step) = self.undo_stack.pop_back() {
@@ -1230,6 +1339,7 @@ impl TextBuffer {
     }
 
     pub fn redo(&mut self) {
+        self.end_composition();
         self.column_goal = None;
         self.last_edit_time = None;
         if let Some(step) = self.redo_stack.pop_back() {
