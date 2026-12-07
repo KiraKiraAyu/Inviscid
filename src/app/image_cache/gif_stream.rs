@@ -219,6 +219,9 @@ impl GifStreamDecoder {
         if self.frame_scratch.len() < needed {
             self.frame_scratch.resize(needed, 0);
         }
+        // Clear reused scratch memory: `gif`'s RGBA converter leaves destination bytes
+        // untouched if a frame references an out-of-range palette index.
+        self.frame_scratch[..needed].fill(0);
         self.decoder
             .read_into_buffer(&mut self.frame_scratch[..needed])
             .map_err(|err| ImageCacheError::Other(Arc::new(anyhow::Error::new(err))))?;
@@ -404,5 +407,37 @@ pub(crate) fn load_gif_bytes(
         GifStep::Finished => Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
             "GIF contains no frames"
         )))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reused_frame_scratch_is_cleared_for_out_of_range_palette_indices() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut bytes, 4, 4, &[255, 0, 0, 0, 0, 0]).unwrap();
+            let mut frame0 = gif::Frame::from_indexed_pixels(4, 4, vec![0; 16], None);
+            frame0.dispose = DisposalMethod::Background;
+            encoder.write_frame(&frame0).unwrap();
+
+            // Index 2 is outside the 2-color palette; `gif`'s RGBA converter skips
+            // writing those pixels, so stale bytes in `frame_scratch` must not leak.
+            let mut frame1 = gif::Frame::from_indexed_pixels(2, 2, vec![2; 4], None);
+            frame1.left = 1;
+            frame1.top = 1;
+            encoder.write_frame(&frame1).unwrap();
+        }
+
+        let mut stream =
+            GifStreamDecoder::new(bytes.into(), 4, 4, 4, 4, Repeat::Infinite).unwrap();
+        let _ = stream.decode_raw_frame_into_bgra().unwrap().unwrap();
+        let (frame1_bgra, _) = stream.decode_raw_frame_into_bgra().unwrap().unwrap();
+        assert!(
+            frame1_bgra.as_raw().iter().all(|&b| b == 0),
+            "stale pixels from frame 0 leaked into frame 1"
+        );
     }
 }
