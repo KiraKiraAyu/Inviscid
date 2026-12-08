@@ -25,6 +25,8 @@ pub fn parse_open_url_path(raw: &str) -> Option<PathBuf> {
         let without_fragment = rest.split(['?', '#']).next().unwrap_or("");
         let encoded_path = if without_fragment.starts_with('/') {
             without_fragment.to_string()
+        } else if cfg!(windows) && is_windows_drive_path(without_fragment) {
+            without_fragment.to_string()
         } else {
             let (authority, path_part) = without_fragment.split_once('/')?;
             if authority.eq_ignore_ascii_case("localhost") {
@@ -98,6 +100,14 @@ fn has_non_file_uri_scheme(s: &str) -> bool {
 fn is_slash_prefixed_windows_drive(path: &str) -> bool {
     let bytes = path.as_bytes();
     bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':'
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
 }
 
 fn decode_hex_nibble(b: u8) -> Option<u8> {
@@ -468,6 +478,40 @@ mod tests {
             ]),
             vec![PathBuf::from("/tmp/a.md"), PathBuf::from("/tmp/b.md")]
         );
+        assert_eq!(
+            parse_open_url_path("file://fileserver/notes/readme.md"),
+            Some(PathBuf::from("//fileserver/notes/readme.md"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parse_open_url_path_handles_windows_file_urls() {
+        assert_eq!(
+            parse_open_url_path("file:///C:/Users/alice/doc.md"),
+            Some(PathBuf::from("C:/Users/alice/doc.md"))
+        );
+        assert_eq!(
+            parse_open_url_path("file://localhost/C:/Users/alice/doc.md"),
+            Some(PathBuf::from("C:/Users/alice/doc.md"))
+        );
+        assert_eq!(
+            parse_open_url_path("file://C:/Users/alice/doc.md"),
+            Some(PathBuf::from("C:/Users/alice/doc.md"))
+        );
+        assert_eq!(
+            parse_open_url_path(r"file://C:\Users\alice\doc.md"),
+            Some(PathBuf::from(r"C:\Users\alice\doc.md"))
+        );
+    }
+
+    fn path_to_file_url(path: &Path) -> String {
+        let raw = path.to_string_lossy().replace('\\', "/");
+        if raw.starts_with('/') {
+            format!("file://{raw}")
+        } else {
+            format!("file:///{raw}")
+        }
     }
 
     #[gpui::test]
@@ -791,7 +835,7 @@ mod tests {
         });
 
         let (tx, rx) = futures::channel::mpsc::unbounded();
-        tx.unbounded_send(vec![format!("file://{}", bundle_dir.display())])
+        tx.unbounded_send(vec![path_to_file_url(&bundle_dir)])
             .unwrap();
         cx.update(|cx| {
             start_external_open_pipeline(Vec::new(), rx, Some(Duration::from_millis(50)), cx);
