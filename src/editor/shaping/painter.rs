@@ -48,9 +48,7 @@ pub(crate) fn aligned_position_in_wrapped_line(
     text_align: TextAlign,
 ) -> Option<Point<Pixels>> {
     let pos = wrapped_line.position_for_index(target_byte, line_height)?;
-    let row_idx = ((f32::from(pos.y) / f32::from(line_height))
-        .floor()
-        .max(0.0) as usize)
+    let row_idx = ((f32::from(pos.y) / f32::from(line_height)).floor().max(0.0) as usize)
         .min(wrapped_line.wrap_boundaries.len());
     let layout = &wrapped_line.unwrapped_layout;
     let row_start = if row_idx == 0 {
@@ -1028,10 +1026,7 @@ pub fn render_shaped_cell_canvas(
                     let (caret_w, caret_h) = calculate_caret_size(font_size, line_height);
                     let caret_x = caret_pos.x.round();
                     let caret_y = (caret_pos.y + (line_height - caret_h) / 2.0).round();
-                    Bounds::new(
-                        point(caret_x, caret_y),
-                        size(caret_w, caret_h.round()),
-                    )
+                    Bounds::new(point(caret_x, caret_y), size(caret_w, caret_h.round()))
                 })
             } else {
                 None

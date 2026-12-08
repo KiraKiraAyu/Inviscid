@@ -85,9 +85,7 @@ fn find_builtin_theme_by_name(name: &str) -> Option<ThemeConfig> {
 pub(crate) fn load_default_theme() -> Theme {
     let default_name = crate::config::UserPreferences::DEFAULT_THEME;
     let config = find_builtin_theme_by_name(default_name).unwrap_or_else(|| {
-        panic!(
-            "[theme] Default theme '{default_name}' was not found among built-in theme assets"
-        )
+        panic!("[theme] Default theme '{default_name}' was not found among built-in theme assets")
     });
 
     match config.into_standalone() {
@@ -245,7 +243,10 @@ impl ThemeRegistry {
                         Err(e) => {
                             crate::notifications::warn(
                                 "theme",
-                                format!("Failed to parse custom theme file '{}': {e}", path.display()),
+                                format!(
+                                    "Failed to parse custom theme file '{}': {e}",
+                                    path.display()
+                                ),
                             );
                         }
                     },
@@ -267,7 +268,10 @@ impl ThemeRegistry {
             None => {
                 crate::notifications::warn(
                     "theme",
-                    format!("Unknown theme '{name}', falling back to '{}'", DEFAULT_THEME.name),
+                    format!(
+                        "Unknown theme '{name}', falling back to '{}'",
+                        DEFAULT_THEME.name
+                    ),
                 );
                 Theme::default()
             }

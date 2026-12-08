@@ -8,8 +8,8 @@
 use gpui::prelude::*;
 use gpui::*;
 
-use super::persistence::{update_config, update_config_all_windows};
 use super::SettingsWindow;
+use super::persistence::{update_config, update_config_all_windows};
 use crate::config::AppConfig;
 use crate::editor::RenderMode;
 use crate::i18n::{ActiveLocale, LanguagePreference, LocaleId, LocaleManager, TextKey};
@@ -248,11 +248,7 @@ impl SettingsWindow {
         .description(cx.t(TextKey::SettingsToastLevelDesc).to_string())
     }
 
-    pub(crate) fn select_toast_level(
-        &mut self,
-        level: ToastLevelSetting,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn select_toast_level(&mut self, level: ToastLevelSetting, cx: &mut Context<Self>) {
         self.active_input = None;
         update_config_all_windows(cx, move |cfg| cfg.toast_level = level);
     }
@@ -335,10 +331,12 @@ impl SettingsWindow {
                                 cx.t(TextKey::SettingsGrammarOffline).to_string(),
                                 is_offline,
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_grammar_source(GrammarSource::Offline, cx);
-                                this.focus(window);
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_grammar_source(GrammarSource::Offline, cx);
+                                    this.focus(window);
+                                },
+                            )),
                         )
                         .child(
                             OptionPill::new(
@@ -346,9 +344,11 @@ impl SettingsWindow {
                                 cx.t(TextKey::SettingsGrammarCustom).to_string(),
                                 is_custom,
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_custom_grammar_mode(window, cx);
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_custom_grammar_mode(window, cx);
+                                },
+                            )),
                         ),
                 )
                 .description(cx.t(TextKey::SettingsGrammarSourceDesc).to_string()),
@@ -356,11 +356,7 @@ impl SettingsWindow {
             .child(url_bar)
     }
 
-    pub(crate) fn select_grammar_source(
-        &mut self,
-        source: GrammarSource,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn select_grammar_source(&mut self, source: GrammarSource, cx: &mut Context<Self>) {
         self.active_input = None;
         update_config(cx, move |cfg| {
             cfg.grammar_source = source;
@@ -454,10 +450,12 @@ impl SettingsWindow {
                                 cx.t(TextKey::SettingsUpdateSourceGitHub).to_string(),
                                 is_github,
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_update_source(UpdateSource::GitHub, cx);
-                                this.focus(window);
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_update_source(UpdateSource::GitHub, cx);
+                                    this.focus(window);
+                                },
+                            )),
                         )
                         .child(
                             OptionPill::new(
@@ -465,10 +463,12 @@ impl SettingsWindow {
                                 cx.t(TextKey::SettingsUpdateSourceDisabled).to_string(),
                                 is_disabled,
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_update_source(UpdateSource::Disabled, cx);
-                                this.focus(window);
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.select_update_source(UpdateSource::Disabled, cx);
+                                    this.focus(window);
+                                },
+                            )),
                         ),
                 )
                 .description(cx.t(TextKey::SettingsUpdateSourceDesc).to_string()),
@@ -476,11 +476,7 @@ impl SettingsWindow {
             .child(url_bar)
     }
 
-    pub(crate) fn select_update_source(
-        &mut self,
-        source: UpdateSource,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn select_update_source(&mut self, source: UpdateSource, cx: &mut Context<Self>) {
         self.active_input = None;
         update_config(cx, move |cfg| cfg.update_source = source);
         cx.notify();
@@ -637,7 +633,10 @@ mod tests {
         // Initial source switching
         cx.update(|_window, cx| {
             settings.update(cx, |s, cx| {
-                assert_eq!(cx.global::<AppConfig>().grammar_source, GrammarSource::JsDelivr);
+                assert_eq!(
+                    cx.global::<AppConfig>().grammar_source,
+                    GrammarSource::JsDelivr
+                );
                 assert_eq!(
                     cx.global::<AppConfig>().effective_grammar_base_url(),
                     GrammarSource::JSDELIVR_URL
@@ -645,7 +644,10 @@ mod tests {
 
                 // Switch to Unpkg
                 s.select_grammar_source(GrammarSource::Unpkg, cx);
-                assert_eq!(cx.global::<AppConfig>().grammar_source, GrammarSource::Unpkg);
+                assert_eq!(
+                    cx.global::<AppConfig>().grammar_source,
+                    GrammarSource::Unpkg
+                );
                 assert_eq!(
                     cx.global::<AppConfig>().effective_grammar_base_url(),
                     GrammarSource::UNPKG_URL
@@ -653,7 +655,10 @@ mod tests {
 
                 // Switch to Offline
                 s.select_grammar_source(GrammarSource::Offline, cx);
-                assert_eq!(cx.global::<AppConfig>().grammar_source, GrammarSource::Offline);
+                assert_eq!(
+                    cx.global::<AppConfig>().grammar_source,
+                    GrammarSource::Offline
+                );
                 assert_eq!(cx.global::<AppConfig>().effective_grammar_base_url(), "");
             });
         });
@@ -662,7 +667,10 @@ mod tests {
         let field = cx.update(|window, cx| {
             settings.update(cx, |s, cx| {
                 s.select_custom_grammar_mode(window, cx);
-                assert_eq!(cx.global::<AppConfig>().grammar_source, GrammarSource::Custom);
+                assert_eq!(
+                    cx.global::<AppConfig>().grammar_source,
+                    GrammarSource::Custom
+                );
                 assert_eq!(s.grammar_url_field.read(cx).text(cx), "");
                 s.grammar_url_field.clone()
             })
@@ -752,7 +760,10 @@ mod tests {
             GrammarSource::Unpkg
         );
         assert_eq!(
-            cx.read(|cx| cx.global::<AppConfig>().effective_grammar_base_url().to_string()),
+            cx.read(|cx| cx
+                .global::<AppConfig>()
+                .effective_grammar_base_url()
+                .to_string()),
             GrammarSource::UNPKG_URL
         );
         assert_eq!(
@@ -924,7 +935,10 @@ mod tests {
                 );
 
                 s.select_update_source(UpdateSource::Disabled, cx);
-                assert_eq!(cx.global::<AppConfig>().update_source, UpdateSource::Disabled);
+                assert_eq!(
+                    cx.global::<AppConfig>().update_source,
+                    UpdateSource::Disabled
+                );
                 assert_eq!(cx.global::<AppConfig>().effective_update_base_url(), "");
 
                 s.select_update_source(UpdateSource::GitHub, cx);

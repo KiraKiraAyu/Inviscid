@@ -159,7 +159,10 @@ fn init_disk_cache(dir: &Path) -> Option<wasmtime::Cache> {
     if let Err(err) = std::fs::create_dir_all(dir) {
         crate::notifications::warn(
             "wasm",
-            format!("Failed to create wasmtime cache directory {:?}: {}", dir, err),
+            format!(
+                "Failed to create wasmtime cache directory {:?}: {}",
+                dir, err
+            ),
         );
         return None;
     }

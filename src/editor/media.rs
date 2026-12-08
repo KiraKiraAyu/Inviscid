@@ -4,7 +4,12 @@ use std::path::PathBuf;
 use crate::markdown::ImageInsertionTarget;
 
 impl super::Editor {
-    pub fn show_notice(&mut self, message: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+    pub fn show_notice(
+        &mut self,
+        message: impl Into<String>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.notice_epoch = self.notice_epoch.wrapping_add(1);
         let epoch = self.notice_epoch;
         self.notice = Some(super::EditorNotice {
@@ -53,11 +58,7 @@ impl super::Editor {
         let anchor = self.scroll.anchor_line;
         let doc_y = mouse_pos.y - viewport.origin.y + self.scroll.current_scroll_top;
 
-        let first_visible = if layout
-            .metrics
-            .height(0)
-            .is_some_and(|h| h > px(0.0))
-        {
+        let first_visible = if layout.metrics.height(0).is_some_and(|h| h > px(0.0)) {
             Some(0)
         } else {
             layout.metrics.next_visible_line_after(0)
@@ -137,7 +138,10 @@ impl super::Editor {
             }
         }
 
-        let top = layout.metrics.top_relative(raw_idx, anchor).unwrap_or(px(0.0));
+        let top = layout
+            .metrics
+            .top_relative(raw_idx, anchor)
+            .unwrap_or(px(0.0));
         let h = layout.metrics.height(raw_idx).unwrap_or(px(0.0));
         if doc_y < top + h / 2.0 {
             raw_idx
@@ -155,8 +159,7 @@ impl super::Editor {
         let line_count = self.buffer.line_count();
         let scroll_top = self.scroll.current_scroll_top;
         if line_count == 0 {
-            return viewport.origin.y
-                + crate::editor::line_metrics::DOCUMENT_TOP_PADDING
+            return viewport.origin.y + crate::editor::line_metrics::DOCUMENT_TOP_PADDING
                 - scroll_top;
         }
 
@@ -168,11 +171,7 @@ impl super::Editor {
             .rev()
             .find(|&idx| layout.metrics.height(idx).is_some_and(|h| h > px(0.0)));
         let next_visible = if clamped < line_count {
-            if layout
-                .metrics
-                .height(clamped)
-                .is_some_and(|h| h > px(0.0))
-            {
+            if layout.metrics.height(clamped).is_some_and(|h| h > px(0.0)) {
                 Some(clamped)
             } else {
                 layout.metrics.next_visible_line_after(clamped)
@@ -191,7 +190,10 @@ impl super::Editor {
                     .unwrap_or(prev_bottom);
                 (prev_bottom + next_top) / 2.0
             }
-            (None, Some(next)) => layout.metrics.top_relative(next, anchor).unwrap_or(px(24.0)),
+            (None, Some(next)) => layout
+                .metrics
+                .top_relative(next, anchor)
+                .unwrap_or(px(24.0)),
             (Some(prev), None) => {
                 layout.metrics.top_relative(prev, anchor).unwrap_or(px(0.0))
                     + layout.metrics.height(prev).unwrap_or(px(0.0))
@@ -219,7 +221,9 @@ impl super::Editor {
         cx: &mut Context<Self>,
     ) {
         if !self.can_edit()
-            || !paths.iter().any(|p| crate::media::is_supported_image_path(p))
+            || !paths
+                .iter()
+                .any(|p| crate::media::is_supported_image_path(p))
             || !bounds.contains(&position)
         {
             self.clear_external_drop_target(cx);
@@ -289,14 +293,14 @@ impl super::Editor {
             .map(|cfg| cfg.asset_dir.clone())
             .unwrap_or_else(|| crate::config::UserPreferences::DEFAULT_ASSET_DIR.to_string());
         let doc_path = self.file_path_buf();
-        let resolved_dir = match crate::media::resolve_asset_dir(&configured_dir, doc_path.as_deref())
-        {
-            Ok(dir) => dir,
-            Err(err) => {
-                self.show_notice(err.to_string(), true, cx);
-                return;
-            }
-        };
+        let resolved_dir =
+            match crate::media::resolve_asset_dir(&configured_dir, doc_path.as_deref()) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    self.show_notice(err.to_string(), true, cx);
+                    return;
+                }
+            };
 
         let work = cx.background_executor().spawn(async move {
             let mut saved = Vec::with_capacity(paths.len());
@@ -336,14 +340,14 @@ impl super::Editor {
             .map(|cfg| cfg.asset_dir.clone())
             .unwrap_or_else(|| crate::config::UserPreferences::DEFAULT_ASSET_DIR.to_string());
         let doc_path = self.file_path_buf();
-        let resolved_dir = match crate::media::resolve_asset_dir(&configured_dir, doc_path.as_deref())
-        {
-            Ok(dir) => dir,
-            Err(err) => {
-                self.show_notice(err.to_string(), true, cx);
-                return;
-            }
-        };
+        let resolved_dir =
+            match crate::media::resolve_asset_dir(&configured_dir, doc_path.as_deref()) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    self.show_notice(err.to_string(), true, cx);
+                    return;
+                }
+            };
 
         let work = cx.background_executor().spawn(async move {
             crate::media::store_clipboard_image(&bytes, format, &resolved_dir)
@@ -353,13 +357,9 @@ impl super::Editor {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |editor, cx| match result {
-                Ok(asset) => editor.apply_saved_images(
-                    vec![asset],
-                    None,
-                    doc_path.as_deref(),
-                    target,
-                    cx,
-                ),
+                Ok(asset) => {
+                    editor.apply_saved_images(vec![asset], None, doc_path.as_deref(), target, cx)
+                }
                 Err(err) => {
                     use crate::i18n::{ActiveLocale, TextKey};
                     let msg = cx.tf(TextKey::EditorSaveImageError, &[("error", &err)]);

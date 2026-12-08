@@ -541,9 +541,7 @@ impl Element for EditorElement {
                       phase: DispatchPhase,
                       _window: &mut Window,
                       cx: &mut App| {
-                    if phase == DispatchPhase::Capture
-                        && matches!(event, FileDropEvent::Exited)
-                    {
+                    if phase == DispatchPhase::Capture && matches!(event, FileDropEvent::Exited) {
                         entity_drop_exit.update(cx, |this, cx| {
                             this.clear_external_drop_target(cx);
                         });

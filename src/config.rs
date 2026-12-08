@@ -907,7 +907,10 @@ mod tests {
             ..WorkspaceState::default()
         };
         config.update_last_workspace(workspace_state.clone());
-        assert_eq!(config.recent_workspaces(), std::slice::from_ref(&workspace_state));
+        assert_eq!(
+            config.recent_workspaces(),
+            std::slice::from_ref(&workspace_state)
+        );
 
         let another_loose_file_state = WorkspaceState {
             root_dir: None,
@@ -917,7 +920,10 @@ mod tests {
         };
         config.update_last_workspace(another_loose_file_state.clone());
 
-        assert_eq!(config.recent_workspaces(), std::slice::from_ref(&workspace_state));
+        assert_eq!(
+            config.recent_workspaces(),
+            std::slice::from_ref(&workspace_state)
+        );
         assert_eq!(config.last_workspace(), Some(&another_loose_file_state));
     }
 
@@ -1170,7 +1176,10 @@ mod tests {
         )
         .unwrap();
         let separated = AppConfig::load_from_paths(config_path.clone(), state_path.clone());
-        assert_eq!(separated.grammar_source, crate::syntax::GrammarSource::Unpkg);
+        assert_eq!(
+            separated.grammar_source,
+            crate::syntax::GrammarSource::Unpkg
+        );
         assert_eq!(
             separated.effective_grammar_base_url(),
             crate::syntax::GrammarSource::UNPKG_URL

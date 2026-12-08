@@ -268,7 +268,8 @@ mod tests {
         cx.update(|window, cx| {
             field.update(cx, |f, cx| {
                 f.focus(window, cx);
-                f.input().update(cx, |ti, cx| ti.set_text("  updated  ", cx));
+                f.input()
+                    .update(cx, |ti, cx| ti.set_text("  updated  ", cx));
             });
         });
         cx.run_until_parked();

@@ -34,9 +34,7 @@ impl KeybindingMeta {
     }
 
     pub fn display_name<'a>(&self, cx: &'a App) -> &'a str {
-        self.name_key
-            .map(|key| cx.t(key))
-            .unwrap_or(self.name)
+        self.name_key.map(|key| cx.t(key)).unwrap_or(self.name)
     }
 
     pub fn display_category<'a>(&self, cx: &'a App) -> &'a str {

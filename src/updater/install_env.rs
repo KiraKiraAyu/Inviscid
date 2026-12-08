@@ -241,7 +241,9 @@ mod tests {
         // macOS AppTranslocation / Volumes / Homebrew / /Applications writable
         assert!(matches!(
             detect_install_capability_for(
-                Path::new("/private/var/folders/xx/AppTranslocation/123/d/Inviscid.app/Contents/MacOS/inviscid"),
+                Path::new(
+                    "/private/var/folders/xx/AppTranslocation/123/d/Inviscid.app/Contents/MacOS/inviscid"
+                ),
                 false,
                 false,
                 true,
@@ -254,7 +256,9 @@ mod tests {
         ));
         assert_eq!(
             detect_install_capability_for(
-                Path::new("/opt/homebrew/Caskroom/inviscid/0.1.0/Inviscid.app/Contents/MacOS/inviscid"),
+                Path::new(
+                    "/opt/homebrew/Caskroom/inviscid/0.1.0/Inviscid.app/Contents/MacOS/inviscid"
+                ),
                 false,
                 false,
                 true,

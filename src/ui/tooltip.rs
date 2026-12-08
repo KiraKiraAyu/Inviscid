@@ -16,7 +16,9 @@ impl Tooltip {
     }
 
     /// Returns a GPUI tooltip builder closure that renders a single-line text tooltip.
-    pub fn text(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    pub fn text(
+        text: impl Into<SharedString>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
         let text: SharedString = text.into();
         move |_window, cx| {
             let text = text.clone();

@@ -423,10 +423,9 @@ mod tests {
 
         assert!(!mgr.set_preference(LanguagePreference::Locale(LocaleId::ZhHans)));
 
-        let expanded = mgr.catalog().format(
-            TextKey::StatusLineCol,
-            &[("line", "{col}"), ("col", "9")],
-        );
+        let expanded = mgr
+            .catalog()
+            .format(TextKey::StatusLineCol, &[("line", "{col}"), ("col", "9")]);
         assert_eq!(expanded, "第 {col} 行，第 9 列");
     }
 

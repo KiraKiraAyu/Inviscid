@@ -664,10 +664,7 @@ fn render_view_dropdown(view_state: Option<ViewMenuState>, cx: &mut App) -> impl
             message_history_label,
             "",
             |_, window, cx| {
-                window.dispatch_action(
-                    crate::app::actions::OpenMessageHistory.boxed_clone(),
-                    cx,
-                );
+                window.dispatch_action(crate::app::actions::OpenMessageHistory.boxed_clone(), cx);
             },
         )
         .into_any_element(),

@@ -213,11 +213,8 @@ impl SearchPanel {
 
     fn results_summary(&self, cx: &App) -> String {
         let cap = if self.results.is_capped() { "+" } else { "" };
-        let matches = cx.t_plural_with(
-            MATCH_PLURALS,
-            self.results.total_matches(),
-            &[("cap", cap)],
-        );
+        let matches =
+            cx.t_plural_with(MATCH_PLURALS, self.results.total_matches(), &[("cap", cap)]);
         let files = cx.t_plural(FILE_PLURALS, self.results.files().len());
         cx.tf(
             TextKey::SearchResultsSummary,

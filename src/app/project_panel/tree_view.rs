@@ -337,8 +337,7 @@ pub fn build_tree_items(
                                     || viewport.contains(&event.event.position);
                                 if can_expand && in_viewport {
                                     this.update_drag_hover_dir(Some(dir_path.clone()), cx);
-                                } else if this.drag_hover_dir.as_deref()
-                                    == Some(dir_path.as_path())
+                                } else if this.drag_hover_dir.as_deref() == Some(dir_path.as_path())
                                 {
                                     this.update_drag_hover_dir(None, cx);
                                 }

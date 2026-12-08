@@ -103,7 +103,10 @@ fn render_image_preview_card(
     let accent_color = theme.text_accent;
     let muted_color = theme.text_muted;
     let failed_text: SharedString = catalog
-        .format(crate::i18n::TextKey::EditorImageLoadFailed, &[("alt", &alt_string)])
+        .format(
+            crate::i18n::TextKey::EditorImageLoadFailed,
+            &[("alt", &alt_string)],
+        )
         .into();
 
     let img_element = img(image_source)

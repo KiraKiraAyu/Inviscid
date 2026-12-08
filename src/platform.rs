@@ -248,7 +248,10 @@ pub fn open_url_in_browser(url: &str) {
                 );
             });
         if let Err(e) = spawned {
-            crate::notifications::error("platform", format!("Failed to open URL in browser: {}", e));
+            crate::notifications::error(
+                "platform",
+                format!("Failed to open URL in browser: {}", e),
+            );
         }
     }
     #[cfg(target_os = "macos")]
@@ -512,7 +515,9 @@ pub fn detect_system_locale() -> Option<String> {
         {
             let text = String::from_utf8_lossy(&output.stdout);
             for line in text.lines() {
-                let candidate = line.trim().trim_matches(|c| c == '"' || c == ',' || c == '(' || c == ')');
+                let candidate = line
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == ',' || c == '(' || c == ')');
                 if !candidate.is_empty() && candidate.chars().any(|c| c.is_ascii_alphabetic()) {
                     return Some(candidate.to_string());
                 }

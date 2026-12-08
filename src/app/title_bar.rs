@@ -61,10 +61,7 @@ fn render_capsule_half_button(
     .into_any_element()
 }
 
-fn render_capsule_half_progress(
-    tooltip: String,
-    child: AnyElement,
-) -> AnyElement {
+fn render_capsule_half_progress(tooltip: String, child: AnyElement) -> AnyElement {
     div()
         .id("titlebar_update_progress")
         .debug_selector(|| "titlebar_update_progress".to_string())

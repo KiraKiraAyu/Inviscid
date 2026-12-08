@@ -727,11 +727,9 @@ impl Editor {
                     this.handle_external_drag_move(event, cx);
                 },
             ))
-            .on_drop::<ExternalPaths>(cx.listener(
-                |this, paths: &ExternalPaths, window, cx| {
-                    this.handle_external_drop(paths, window, cx);
-                },
-            ))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_external_drop(paths, window, cx);
+            }))
     }
 
     pub fn handle_scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {

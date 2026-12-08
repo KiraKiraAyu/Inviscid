@@ -601,7 +601,10 @@ fn ch_slot(ch: char) -> usize {
     }
 }
 
-fn process_emphasis(pieces: &mut [InlinePiece], delim_piece_indices: &[usize]) -> Vec<EmphasisMatch> {
+fn process_emphasis(
+    pieces: &mut [InlinePiece],
+    delim_piece_indices: &[usize],
+) -> Vec<EmphasisMatch> {
     if delim_piece_indices.is_empty() {
         return Vec::new();
     }
@@ -758,8 +761,7 @@ fn process_emphasis(pieces: &mut [InlinePiece], delim_piece_indices: &[usize]) -
                 curr_opt = next_curr;
             }
         } else {
-            openers_bottom[slot][mod3][can_open_idx] =
-                nodes[curr].prev.map(|p| nodes[p].piece_idx);
+            openers_bottom[slot][mod3][can_open_idx] = nodes[curr].prev.map(|p| nodes[p].piece_idx);
             let next_curr = nodes[curr].next;
             if !closer.can_open {
                 unlink(&mut nodes, curr);

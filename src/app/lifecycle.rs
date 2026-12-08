@@ -35,9 +35,11 @@ pub enum QuitOutcome {
 
 /// Returns `true` when `workspace` has at least one dirty editor tab.
 pub fn has_unsaved_documents(workspace: &Entity<Workspace>, cx: &App) -> bool {
-    workspace.read(cx).tabs().iter().any(|tab| {
-        tab.kind == TabKind::Editor && tab.editor.read(cx).is_dirty()
-    })
+    workspace
+        .read(cx)
+        .tabs()
+        .iter()
+        .any(|tab| tab.kind == TabKind::Editor && tab.editor.read(cx).is_dirty())
 }
 
 /// Collects every dirty editor tab inside `workspace` owned by `window_handle`.
@@ -536,7 +538,10 @@ mod tests {
         assert_eq!(outcome, QuitOutcome::Proceeded);
         assert!(confirmed.load(Ordering::SeqCst));
         let saved_disk = std::fs::read_to_string(&file_path).unwrap();
-        assert!(saved_disk.contains("updated"), "disk content was: {saved_disk:?}");
+        assert!(
+            saved_disk.contains("updated"),
+            "disk content was: {saved_disk:?}"
+        );
         cx.read(|cx| assert!(!editor.read(cx).is_dirty()));
     }
 

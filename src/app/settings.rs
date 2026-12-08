@@ -58,7 +58,12 @@ impl SettingsWindow {
         let (initial_custom_grammar_url, initial_asset_dir) = cx
             .try_global::<AppConfig>()
             .map(|cfg| (cfg.custom_grammar_url.clone(), cfg.asset_dir.clone()))
-            .unwrap_or_else(|| (String::new(), UserPreferences::DEFAULT_ASSET_DIR.to_string()));
+            .unwrap_or_else(|| {
+                (
+                    String::new(),
+                    UserPreferences::DEFAULT_ASSET_DIR.to_string(),
+                )
+            });
 
         let grammar_url_field = cx.new(|cx| {
             SettingTextField::new("grammar_url_field", initial_custom_grammar_url, cx)
@@ -369,7 +374,10 @@ mod tests {
                 // Entering Custom grammar URL mode interrupts and drops keybinding recording
                 s.select_custom_grammar_mode(window, cx);
                 assert_eq!(s.recording_action_id(), None);
-                assert_eq!(cx.global::<AppConfig>().grammar_source, GrammarSource::Custom);
+                assert_eq!(
+                    cx.global::<AppConfig>().grammar_source,
+                    GrammarSource::Custom
+                );
 
                 // 2. Switching categories drops any active input
                 s.set_category(SettingsCategory::Appearance, cx);
@@ -468,9 +476,6 @@ mod tests {
         cx.update(|window, _cx| window.remove_window());
         cx.run_until_parked();
 
-        assert_eq!(
-            cx.read(|cx| cx.global::<AppConfig>().asset_dir.clone()),
-            ""
-        );
+        assert_eq!(cx.read(|cx| cx.global::<AppConfig>().asset_dir.clone()), "");
     }
 }

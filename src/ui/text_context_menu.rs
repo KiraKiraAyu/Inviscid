@@ -182,32 +182,28 @@ pub fn render_text_context_menu(
             );
 
         if config.show_clear {
-            builder = builder
-                .separator(border_subtle)
-                .action_item_with_selector(
-                    "text_cm_clear",
-                    cx.t(TextKey::MessageHistoryClear).to_string(),
-                    format!("{id_prefix}_clear"),
-                    String::new(),
-                    TextContextMenuAction::Clear,
-                    !config.can_clear,
-                    &on_action,
-                );
+            builder = builder.separator(border_subtle).action_item_with_selector(
+                "text_cm_clear",
+                cx.t(TextKey::MessageHistoryClear).to_string(),
+                format!("{id_prefix}_clear"),
+                String::new(),
+                TextContextMenuAction::Clear,
+                !config.can_clear,
+                &on_action,
+            );
         }
     }
 
     if config.show_open_containing_folder {
-        builder = builder
-            .separator(border_subtle)
-            .action_item_with_selector(
-                "text_cm_open_containing_folder",
-                cx.t(TextKey::OpenContainingFolderAsWorkspace).to_string(),
-                format!("{id_prefix}_open_containing_folder"),
-                String::new(),
-                TextContextMenuAction::OpenContainingFolderAsWorkspace,
-                false,
-                &on_action,
-            );
+        builder = builder.separator(border_subtle).action_item_with_selector(
+            "text_cm_open_containing_folder",
+            cx.t(TextKey::OpenContainingFolderAsWorkspace).to_string(),
+            format!("{id_prefix}_open_containing_folder"),
+            String::new(),
+            TextContextMenuAction::OpenContainingFolderAsWorkspace,
+            false,
+            &on_action,
+        );
     }
 
     builder.into_anchored_element(

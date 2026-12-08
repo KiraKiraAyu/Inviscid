@@ -2223,9 +2223,7 @@ mod tests {
         ws.update(cx, |ws, cx| ws.new_tab(cx));
         let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
         editor.update(cx, |editor, _| {
-            editor
-                .buffer_mut()
-                .insert_text("# First\nbody\n## Second");
+            editor.buffer_mut().insert_text("# First\nbody\n## Second");
             editor.ensure_layout_cache();
         });
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.toggle_outline_panel(window, cx)));
@@ -2242,7 +2240,9 @@ mod tests {
         editor.update(cx, |editor, cx| {
             editor
                 .buffer_mut()
-                .record_single_line_edit(SourceLine::new(1), |line, _| *line = "body edited".into());
+                .record_single_line_edit(SourceLine::new(1), |line, _| {
+                    *line = "body edited".into()
+                });
             cx.emit(crate::editor::EditorEvent::CursorMoved);
         });
         ws.read_with(cx, |ws, cx| {
@@ -2256,7 +2256,9 @@ mod tests {
         editor.update(cx, |editor, cx| {
             editor
                 .buffer_mut()
-                .record_single_line_edit(SourceLine::new(0), |line, _| *line = "# First edited".into());
+                .record_single_line_edit(SourceLine::new(0), |line, _| {
+                    *line = "# First edited".into()
+                });
             cx.emit(crate::editor::EditorEvent::CursorMoved);
         });
         ws.read_with(cx, |ws, cx| {
@@ -2351,7 +2353,8 @@ mod tests {
         // Undo + new branch edit reusing buffer_version() still refreshes outline via revision().
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.toggle_outline_panel(window, cx)));
         ed0.update(cx, |ed, cx| {
-            ed.buffer_mut().set_cursor(Position::new(SourceLine::new(0), 0));
+            ed.buffer_mut()
+                .set_cursor(Position::new(SourceLine::new(0), 0));
             ed.buffer_mut()
                 .record_single_line_edit(SourceLine::new(0), |line, _| *line = "# Top v2".into());
             cx.emit(crate::editor::EditorEvent::CursorMoved);
@@ -2367,10 +2370,7 @@ mod tests {
             cx.emit(crate::editor::EditorEvent::CursorMoved);
         });
         ws.read_with(cx, |ws, cx| {
-            assert_eq!(
-                ws.outline_panel.read(cx).entries()[0].title,
-                "Top branched"
-            );
+            assert_eq!(ws.outline_panel.read(cx).entries()[0].title, "Top branched");
         });
     }
 
@@ -2919,9 +2919,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_background_tab_load_does_not_reset_active_editor_cursor_blink(
-        cx: &mut TestAppContext,
-    ) {
+    fn test_background_tab_load_does_not_reset_active_editor_cursor_blink(cx: &mut TestAppContext) {
         init_globals(cx);
         let temp_dir = tempfile::tempdir().unwrap();
         let root = temp_dir.path().to_path_buf();
@@ -2931,7 +2929,8 @@ mod tests {
         // Large enough (> 64 KiB) to stream multiple chunks through DocumentSession.
         std::fs::write(&bg_path, "background line\n".repeat(12_000)).unwrap();
 
-        let (ws, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(active_path.clone()), cx));
+        let (ws, cx) =
+            cx.add_window_view(|_window, cx| Workspace::new(Some(active_path.clone()), cx));
         cx.background_executor.run_until_parked();
         cx.run_until_parked();
 
@@ -3166,7 +3165,10 @@ mod tests {
             assert_eq!(ws.tab_count(), 1);
             let active_ed = ws.active_editor().unwrap().read(cx);
             assert!(active_ed.is_dirty());
-            assert_eq!(active_ed.workspace_root_dir.as_deref(), Some(dir_a.as_path()));
+            assert_eq!(
+                active_ed.workspace_root_dir.as_deref(),
+                Some(dir_a.as_path())
+            );
             assert!(!active_ed.can_open_containing_folder_as_workspace());
             let entries: Vec<&str> = ws
                 .project_panel()
@@ -3258,8 +3260,16 @@ mod tests {
         let click_untitled = ws
             .read_with(cx, |ws, _| ws.active_editor().unwrap().clone())
             .read_with(cx, |ed, _| ed.viewport_bounds_val().center());
-        cx.simulate_mouse_down(click_untitled, MouseButton::Right, gpui::Modifiers::default());
-        cx.simulate_mouse_up(click_untitled, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_down(
+            click_untitled,
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            click_untitled,
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
         cx.run_until_parked();
         assert!(cx.debug_bounds("editor_context_menu").is_some());
         assert!(
@@ -3331,7 +3341,9 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("tab_cm_open_containing_folder").is_none());
         tab_bar.read_with(cx, |tb, _| {
-            let cm = tb.active_context_menu().expect("tab context menu should open");
+            let cm = tb
+                .active_context_menu()
+                .expect("tab context menu should open");
             assert_eq!(cm.tab_idx, 1);
             assert!(!cm.can_open_containing_folder);
         });
@@ -3343,7 +3355,9 @@ mod tests {
         cx.simulate_mouse_up(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
         tab_bar.read_with(cx, |tb, _| {
-            let cm = tb.active_context_menu().expect("tab context menu should open");
+            let cm = tb
+                .active_context_menu()
+                .expect("tab context menu should open");
             assert_eq!(cm.tab_idx, 0);
             assert!(cm.can_open_containing_folder);
         });
@@ -3379,7 +3393,9 @@ mod tests {
         cx.simulate_mouse_up(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
         tab_bar.read_with(cx, |tb, _| {
-            let cm = tb.active_context_menu().expect("tab 0 context menu should open");
+            let cm = tb
+                .active_context_menu()
+                .expect("tab 0 context menu should open");
             assert_eq!(cm.tab_idx, 0);
             assert!(
                 !cm.can_open_containing_folder,
@@ -3393,7 +3409,9 @@ mod tests {
         cx.simulate_mouse_up(tab1_pos, MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
         tab_bar.read_with(cx, |tb, _| {
-            let cm = tb.active_context_menu().expect("tab 1 context menu should open");
+            let cm = tb
+                .active_context_menu()
+                .expect("tab 1 context menu should open");
             assert_eq!(cm.tab_idx, 1);
             assert!(
                 cm.can_open_containing_folder,
@@ -3428,7 +3446,9 @@ mod tests {
         cx.simulate_mouse_up(tab0_pos, MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
         tab_bar.read_with(cx, |tb, _| {
-            let cm = tb.active_context_menu().expect("tab 0 context menu should open");
+            let cm = tb
+                .active_context_menu()
+                .expect("tab 0 context menu should open");
             assert!(cm.can_open_containing_folder);
         });
 

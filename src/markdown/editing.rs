@@ -580,8 +580,7 @@ impl<'a> LiveBuffer<'a> {
             let canonical = canonical_quote_prefix(&line[..quote_bytes]);
             let canonical_chars = canonical.chars().count();
             let blank_after = self.is_blank_at_depth(pos.line + 2, quote_depth);
-            let blank_before =
-                start.index() > 0 && self.is_blank_at_depth(start - 1, quote_depth);
+            let blank_before = start.index() > 0 && self.is_blank_at_depth(start - 1, quote_depth);
             let target_line = if blank_before { start - 1 } else { start };
             let target_col = if blank_before {
                 let prev = self.buffer.source_line(target_line);
@@ -852,8 +851,8 @@ impl<'a> LiveBuffer<'a> {
                 if self.buffer.line_index().structure().quote_depth(next_line) >= block.quote_depth
                 {
                     let next_text = self.buffer.source_line(next_line);
-                    let strip =
-                        quote_prefix_len_for_depth(&next_text, block.quote_depth).min(next_text.len());
+                    let strip = quote_prefix_len_for_depth(&next_text, block.quote_depth)
+                        .min(next_text.len());
                     let next_col = next_text[..strip].chars().count();
                     self.buffer
                         .replace_range((pos, Position::new(next_line, next_col)), "");
@@ -1446,24 +1445,24 @@ fn newline_edit_in_container(
 
     let edit_start_idx = inner_edit.start.index();
     let cursor_inner_idx = inner_edit.cursor.line.index();
-    let cursor_quote_chars =
-        if cursor_inner_idx >= edit_start_idx && cursor_inner_idx < edit_start_idx + inserted.len()
-        {
-            let inserted_idx = cursor_inner_idx - edit_start_idx;
-            prefix_for(inserted_idx, &inner_edit.inserted[inserted_idx])
-                .chars()
-                .count()
+    let cursor_quote_chars = if cursor_inner_idx >= edit_start_idx
+        && cursor_inner_idx < edit_start_idx + inserted.len()
+    {
+        let inserted_idx = cursor_inner_idx - edit_start_idx;
+        prefix_for(inserted_idx, &inner_edit.inserted[inserted_idx])
+            .chars()
+            .count()
+    } else {
+        let orig_idx = if cursor_inner_idx < edit_start_idx {
+            fence_hint.container_start.index() + cursor_inner_idx
         } else {
-            let orig_idx = if cursor_inner_idx < edit_start_idx {
-                fence_hint.container_start.index() + cursor_inner_idx
-            } else {
-                fence_hint.container_start.index() + cursor_inner_idx + inner_edit.remove_count
-                    - inserted.len()
-            };
-            let orig = lines.source_line(SourceLine::new(orig_idx));
-            let strip = quote_prefix_len_for_depth(&orig, fence_hint.quote_depth).min(orig.len());
-            orig[..strip].chars().count()
+            fence_hint.container_start.index() + cursor_inner_idx + inner_edit.remove_count
+                - inserted.len()
         };
+        let orig = lines.source_line(SourceLine::new(orig_idx));
+        let strip = quote_prefix_len_for_depth(&orig, fence_hint.quote_depth).min(orig.len());
+        orig[..strip].chars().count()
+    };
 
     NewlineEdit {
         start: fence_hint.container_start + edit_start_idx,
@@ -1832,9 +1831,7 @@ pub fn insert_image_blocks(
         block_body.push(line.clone());
     }
     let last_body_offset = block_body.len() - 1;
-    let last_img_col = image_lines
-        .last()
-        .map_or(0, |line| line.chars().count());
+    let last_img_col = image_lines.last().map_or(0, |line| line.chars().count());
 
     let line_count = buffer.line_count();
     let is_blank = |idx: usize| -> bool {

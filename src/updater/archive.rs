@@ -31,7 +31,10 @@ impl fmt::Display for ArchiveError {
                 write!(f, "Expected entry '{entry}' was not found in archive")
             }
             Self::UnsupportedFormat(fmt_kind) => {
-                write!(f, "Archive format {fmt_kind:?} is not supported on this platform")
+                write!(
+                    f,
+                    "Archive format {fmt_kind:?} is not supported on this platform"
+                )
             }
             Self::Io(err) => write!(f, "Archive I/O error: {err}"),
             Self::Format(msg) => write!(f, "Archive format error: {msg}"),
@@ -405,13 +408,9 @@ mod tests {
         let slip_zip = dir.path().join("slip.zip");
         write_test_zip(&slip_zip, &[("../escaped.exe", b"bad")]);
         let staging_slip = dir.path().join("staging_slip");
-        let err = extract_archive_safely(
-            &slip_zip,
-            ArchiveFormat::Zip,
-            &staging_slip,
-            "inviscid.exe",
-        )
-        .unwrap_err();
+        let err =
+            extract_archive_safely(&slip_zip, ArchiveFormat::Zip, &staging_slip, "inviscid.exe")
+                .unwrap_err();
         assert!(matches!(err, ArchiveError::InvalidPath(_)));
         assert!(!dir.path().join("escaped.exe").exists());
 

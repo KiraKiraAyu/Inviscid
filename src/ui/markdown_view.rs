@@ -352,7 +352,8 @@ mod tests {
 
     #[test]
     fn inline_projection_hides_markers_and_maps_styles() {
-        let lines = vec!["- **Dual-Mode**: toggle `Ctrl+E` and [docs](https://example.com)".to_string()];
+        let lines =
+            vec!["- **Dual-Mode**: toggle `Ctrl+E` and [docs](https://example.com)".to_string()];
         let parsed = MarkdownScanner::scan_source(&lines);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].kind, BlockKind::BulletList);

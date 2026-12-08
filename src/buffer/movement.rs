@@ -207,7 +207,9 @@ mod structure_cache_tests {
         assert_ne!(rev1, rev0);
 
         // Editing a heading line bumps outline_revision.
-        buffer.record_single_line_edit(SourceLine::new(0), |line, _| *line = "# First edited".into());
+        buffer.record_single_line_edit(SourceLine::new(0), |line, _| {
+            *line = "# First edited".into()
+        });
         let rev2 = buffer.outline_revision();
         assert_ne!(rev2, rev1);
     }

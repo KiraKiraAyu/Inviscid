@@ -1259,9 +1259,8 @@ fn test_mouse_hit_testing_line_index_resolution() {
         "Second regular paragraph.".to_string(),
     ];
     let buf = crate::buffer::TextBuffer::from_str(&lines.join("\n"), None);
-    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(
-        &buf.lines(),
-    ));
+    let parsed_doc =
+        std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(&buf.lines()));
 
     let mut cache = crate::editor::layout::DocumentLayoutCache {
         parsed_lines: parsed_doc.clone().into(),
@@ -1344,9 +1343,8 @@ fn test_source_mode_line_index_resolution() {
         "}".to_string(),
     ];
     let buf = crate::buffer::TextBuffer::from_str(&lines.join("\n"), None);
-    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(
-        &buf.lines(),
-    ));
+    let parsed_doc =
+        std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(&buf.lines()));
 
     let mut cache = crate::editor::layout::DocumentLayoutCache {
         parsed_lines: parsed_doc.clone().into(),
@@ -1409,9 +1407,8 @@ fn test_hit_testing_monotonicity_and_strict_boundary_invariants() {
         "Final paragraph line.".to_string(),
     ];
     let buf = crate::buffer::TextBuffer::from_str(&lines.join("\n"), None);
-    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(
-        &buf.lines(),
-    ));
+    let parsed_doc =
+        std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(&buf.lines()));
 
     let mut cache = crate::editor::layout::DocumentLayoutCache {
         parsed_lines: parsed_doc.clone().into(),
@@ -1623,9 +1620,8 @@ fn test_image_layout_invalidates_and_resizes_on_cache_update() {
     let markdown = format!("# Title\n\n![Header]({})\n\nFooter paragraph.", url);
     let buf = crate::buffer::TextBuffer::from_str(&markdown, None);
 
-    let parsed_doc = std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(
-        &buf.lines(),
-    ));
+    let parsed_doc =
+        std::sync::Arc::new(crate::markdown::MarkdownScanner::scan_source(&buf.lines()));
     let content_width = px(800.0);
     let cursor_line = 0;
 
@@ -7141,7 +7137,10 @@ fn test_external_image_drag_drop_indicator_and_insertion(cx: &mut gpui::TestAppC
 
     let mut png_bytes = Vec::new();
     image::DynamicImage::new_rgba8(6, 4)
-        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
         .unwrap();
     std::fs::write(&img_path, &png_bytes).unwrap();
     std::fs::write(&non_img_path, b"hello").unwrap();
@@ -7255,10 +7254,8 @@ fn test_external_image_drag_drop_indicator_and_insertion(cx: &mut gpui::TestAppC
 
     // 4. Paste image bytes while cursor is mid-paragraph inserts independent block below without splitting
     cx.update(|_window, cx| {
-        let item = gpui::ClipboardItem::new_image(&Image::from_bytes(
-            ImageFormat::Png,
-            png_bytes.clone(),
-        ));
+        let item =
+            gpui::ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png_bytes.clone()));
         cx.write_to_clipboard(item);
     });
     editor.update(cx, |ed, cx| {
@@ -7295,9 +7292,7 @@ fn test_external_image_drag_drop_indicator_and_insertion(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-fn test_unsaved_doc_blocks_relative_asset_dir_and_allows_absolute(
-    cx: &mut gpui::TestAppContext,
-) {
+fn test_unsaved_doc_blocks_relative_asset_dir_and_allows_absolute(cx: &mut gpui::TestAppContext) {
     use crate::buffer::TextBuffer;
     use crate::config::AppConfig;
     use crate::editor::Editor;
@@ -7307,7 +7302,10 @@ fn test_unsaved_doc_blocks_relative_asset_dir_and_allows_absolute(
     let abs_dir = tempfile::tempdir().unwrap();
     let mut png_bytes = Vec::new();
     image::DynamicImage::new_rgba8(2, 2)
-        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
         .unwrap();
 
     cx.update(|cx| {
@@ -7359,7 +7357,9 @@ fn test_unsaved_doc_blocks_relative_asset_dir_and_allows_absolute(
 }
 
 #[gpui::test]
-fn test_editor_context_menu_preserves_selection_and_executes_actions(cx: &mut gpui::TestAppContext) {
+fn test_editor_context_menu_preserves_selection_and_executes_actions(
+    cx: &mut gpui::TestAppContext,
+) {
     use gpui::MouseButton;
 
     cx.update(|cx| {
@@ -7370,10 +7370,7 @@ fn test_editor_context_menu_preserves_selection_and_executes_actions(cx: &mut gp
 
     let (editor, cx) = cx.add_window_view(|window, cx| {
         window.activate_window();
-        super::Editor::new_with_buffer(
-            crate::buffer::TextBuffer::from_str("hello world", None),
-            cx,
-        )
+        super::Editor::new_with_buffer(crate::buffer::TextBuffer::from_str("hello world", None), cx)
     });
     cx.run_until_parked();
 
@@ -7582,10 +7579,10 @@ fn test_read_only_editor_allows_cursor_navigation_and_selection_without_mutating
 
 #[test]
 fn escape_backslash_uses_escape_marker_color_without_background_and_discloses_near_cursor() {
-    use super::shaping::{LineShapingContext, build_line_runs};
     use super::shaping::runs::{
         raw_col_to_visible_byte_with_selection, visible_byte_to_raw_col_with_selection,
     };
+    use super::shaping::{LineShapingContext, build_line_runs};
 
     let raw = r"图谱\[16,46]";
     let spans = crate::markdown::parse_inline_spans(raw, 0);
@@ -7680,10 +7677,16 @@ fn nested_link_hover_underlines_entire_link_but_keeps_escape_marker_unstyled() {
         if slice == "\\" {
             assert_eq!(run.color, theme.escape_marker);
             assert_eq!(run.background_color, None);
-            assert!(run.underline.is_none(), "escape backslash should not inherit link underline");
+            assert!(
+                run.underline.is_none(),
+                "escape backslash should not inherit link underline"
+            );
             saw_slash = true;
         } else {
-            assert_eq!(run.color, theme.link_fg, "slice {slice:?} should use link color");
+            assert_eq!(
+                run.color, theme.link_fg,
+                "slice {slice:?} should use link color"
+            );
             assert!(
                 run.underline.is_some(),
                 "slice {slice:?} should be underlined when any part of nested link is hovered"
@@ -7787,7 +7790,10 @@ fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::
         let c1_end = cells[1].col_range.1;
         let c2_end = cells[2].col_range.1;
         let r3 = layout.parsed_lines.row(row3.index()).unwrap();
-        let crate::markdown::BlockKind::Table { cells: r3_cells, .. } = &r3.kind else {
+        let crate::markdown::BlockKind::Table {
+            cells: r3_cells, ..
+        } = &r3.kind
+        else {
             panic!("row 3 must be a table row");
         };
         (c1_end, c2_end, r3_cells[0].col_range.0)
@@ -7810,9 +7816,15 @@ fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::
     let (cell0_bounds, cell1_painted, cell2_painted, row2_bounds) = cx.update(|window, cx| {
         editor.update(cx, |ed, cx| {
             let vp = ed.viewport_bounds_val();
-            let c0 = ed.painted_cell_geometry(row2, 0, false).expect("cell 0 painted");
-            let c1 = ed.painted_cell_geometry(row2, 1, true).expect("cell 1 painted");
-            let c2 = ed.painted_cell_geometry(row2, 2, false).expect("cell 2 painted");
+            let c0 = ed
+                .painted_cell_geometry(row2, 0, false)
+                .expect("cell 0 painted");
+            let c1 = ed
+                .painted_cell_geometry(row2, 1, true)
+                .expect("cell 1 painted");
+            let c2 = ed
+                .painted_cell_geometry(row2, 2, false)
+                .expect("cell 2 painted");
             let utf16 = ed
                 .buffer()
                 .pos_to_utf16_offset(crate::buffer::SourcePosition::new(row2, cell1_end_col));
@@ -7844,7 +7856,10 @@ fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::
         editor.update(cx, |ed, cx| {
             let vp = ed.viewport_bounds_val();
             ed.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
-            let marked = ed.marked_range.clone().expect("marked_range must be active");
+            let marked = ed
+                .marked_range
+                .clone()
+                .expect("marked_range must be active");
             let preedit_bounds = ed
                 .bounds_for_range(marked, vp, window, cx)
                 .expect("bounds_for_range must resolve synchronously during IME preedit");
@@ -7877,7 +7892,9 @@ fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::
         window.draw(cx).clear();
         editor.update(cx, |ed, cx| {
             let vp = ed.viewport_bounds_val();
-            let c2 = ed.painted_cell_geometry(row2, 2, true).expect("cell 2 painted");
+            let c2 = ed
+                .painted_cell_geometry(row2, 2, true)
+                .expect("cell 2 painted");
             let utf16 = ed
                 .buffer()
                 .pos_to_utf16_offset(crate::buffer::SourcePosition::new(row2, cell2_end_col));
@@ -8160,8 +8177,7 @@ fn clicking_tall_table_and_wrapped_paragraph_keeps_scroll_stable_without_flash_o
     // 4. Tall soft-wrapped prose paragraph: scroll_to_cursor at EOF keeps bottom visible.
     let long_para = "word ".repeat(900);
     let (para_ed, para_cx) = cx.add_window_view(|_, cx| {
-        let mut ed =
-            super::Editor::new_with_buffer(TextBuffer::from_str(&long_para, None), cx);
+        let mut ed = super::Editor::new_with_buffer(TextBuffer::from_str(&long_para, None), cx);
         ed.render_mode = super::RenderMode::LivePreview;
         ed.has_explicit_render_mode = true;
         ed
@@ -8191,9 +8207,7 @@ fn clicking_tall_table_and_wrapped_paragraph_keeps_scroll_stable_without_flash_o
 }
 
 #[gpui::test]
-fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(
-    cx: &mut gpui::TestAppContext,
-) {
+fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(cx: &mut gpui::TestAppContext) {
     use crate::buffer::{Position, SourceLine, TextBuffer};
     use gpui::{EntityInputHandler as _, px, size};
 

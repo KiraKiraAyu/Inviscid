@@ -111,7 +111,9 @@ impl OutlinePanel {
         }
         self.loading_state = LoadingIndicatorState::Pending;
         self.loading_delay_task = Some(cx.spawn(async move |panel, cx| {
-            cx.background_executor().timer(LOADING_INDICATOR_DELAY).await;
+            cx.background_executor()
+                .timer(LOADING_INDICATOR_DELAY)
+                .await;
             let _ = panel.update(cx, |panel, cx| {
                 if panel.loading_state == LoadingIndicatorState::Pending {
                     panel.loading_state = LoadingIndicatorState::Visible;
@@ -198,12 +200,8 @@ impl OutlinePanel {
     }
 
     pub fn set_active_line(&mut self, line: Option<SourceLine>, cx: &mut Context<Self>) {
-        let active_heading = line.and_then(|line| {
-            self.document
-                .as_ref()?
-                .index
-                .heading_at_or_before(line)
-        });
+        let active_heading =
+            line.and_then(|line| self.document.as_ref()?.index.heading_at_or_before(line));
         if self.active_line != active_heading {
             self.active_line = active_heading;
             cx.notify();
@@ -229,22 +227,26 @@ impl OutlinePanel {
             if cache.len() + (end - start) > MAX_CACHED_VISIBLE_ROWS {
                 cache.clear();
             }
-            for (offset, (source_line, quote_prefix)) in
-                doc.index.heading_entries_in_range(start..end).into_iter().enumerate()
+            for (offset, (source_line, quote_prefix)) in doc
+                .index
+                .heading_entries_in_range(start..end)
+                .into_iter()
+                .enumerate()
             {
                 let ordinal = start + offset;
                 if cache.contains_key(&ordinal) {
                     continue;
                 }
                 let raw_line = doc.source.source_line(source_line);
-                let (level, title) = parse_heading_line(&raw_line, quote_prefix).unwrap_or_else(|| {
-                    let fallback = raw_line
-                        .get(quote_prefix..)
-                        .unwrap_or(raw_line.as_ref())
-                        .trim()
-                        .to_string();
-                    (1, fallback)
-                });
+                let (level, title) =
+                    parse_heading_line(&raw_line, quote_prefix).unwrap_or_else(|| {
+                        let fallback = raw_line
+                            .get(quote_prefix..)
+                            .unwrap_or(raw_line.as_ref())
+                            .trim()
+                            .to_string();
+                        (1, fallback)
+                    });
                 cache.insert(
                     ordinal,
                     CachedHeadingRow {
@@ -283,7 +285,8 @@ impl OutlinePanel {
                     this.rows_for_range(range)
                         .into_iter()
                         .map(|(index, entry)| {
-                            let selected = active_line.is_some_and(|line| line == entry.source_line);
+                            let selected =
+                                active_line.is_some_and(|line| line == entry.source_line);
                             let indent = px(10.0 + (entry.level.saturating_sub(1) as f32 * 14.0));
                             let panel_click = panel.downgrade();
                             let editor_focus_handle = editor_focus_handle.clone();

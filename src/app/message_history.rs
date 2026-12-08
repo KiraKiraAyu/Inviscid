@@ -444,11 +444,11 @@ impl MessageHistoryWindow {
                     .items_center()
                     .gap(Spacing::XS)
                     .children(filter_options.into_iter().map(|(id, label, level)| {
-                        OptionPill::new(id, label, active_filter == level).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        OptionPill::new(id, label, active_filter == level).on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 this.set_filter(level, cx);
-                            }),
-                        )
+                            },
+                        ))
                     })),
             )
             .child(
@@ -478,15 +478,13 @@ impl MessageHistoryWindow {
                     .flex_row()
                     .items_center()
                     .gap(Spacing::XS)
-                    .child(
-                        Icon::new(IconName::Trash)
-                            .size(IconSize::XSmall)
-                            .color(if has_any_entries {
-                                theme.text_danger
-                            } else {
-                                theme.text_muted
-                            }),
-                    )
+                    .child(Icon::new(IconName::Trash).size(IconSize::XSmall).color(
+                        if has_any_entries {
+                            theme.text_danger
+                        } else {
+                            theme.text_muted
+                        },
+                    ))
                     .child(clear_label)
                     .on_click(move |_, _, _| {
                         if has_any_entries {
@@ -536,9 +534,8 @@ impl MessageHistoryWindow {
         }
         *shaped_out.borrow_mut() = shaped_vec.clone();
 
-        let content_height = px(
-            (lines.len() as f32 * TERMINAL_LINE_HEIGHT_PX + TERMINAL_PAD_Y_PX * 2.0).max(160.0),
-        );
+        let content_height =
+            px((lines.len() as f32 * TERMINAL_LINE_HEIGHT_PX + TERMINAL_PAD_Y_PX * 2.0).max(160.0));
         let content_width = max_line_width + px(TERMINAL_PAD_X_PX * 2.0);
 
         div()
@@ -857,7 +854,10 @@ mod tests {
         cx.run_until_parked();
 
         assert!(cx.debug_bounds("message_history_window").is_some());
-        assert!(cx.debug_bounds("message_history_terminal_surface").is_some());
+        assert!(
+            cx.debug_bounds("message_history_terminal_surface")
+                .is_some()
+        );
 
         // Select all & copy via keyboard shortcut logic.
         view.update(cx, |win, cx| {
@@ -927,11 +927,26 @@ mod tests {
         cx.simulate_mouse_up(surface_pos, MouseButton::Right, Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("message_history_context_menu").is_some());
-        assert!(cx.debug_bounds("message_history_context_menu_copy").is_some());
-        assert!(cx.debug_bounds("message_history_context_menu_select_all").is_some());
-        assert!(cx.debug_bounds("message_history_context_menu_clear").is_some());
-        assert!(cx.debug_bounds("message_history_context_menu_cut").is_none());
-        assert!(cx.debug_bounds("message_history_context_menu_paste").is_none());
+        assert!(
+            cx.debug_bounds("message_history_context_menu_copy")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("message_history_context_menu_select_all")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("message_history_context_menu_clear")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("message_history_context_menu_cut")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("message_history_context_menu_paste")
+                .is_none()
+        );
 
         // Select All via context menu.
         let select_all_pos = cx
@@ -942,14 +957,21 @@ mod tests {
         cx.run_until_parked();
         assert!(view.read_with(cx, |win, _| win.context_menu.is_none()));
         let selected_before = view.read_with(cx, |win, _| win.selected_text());
-        assert!(selected_before.as_deref().is_some_and(|s| s.contains("PDF write failed")));
+        assert!(
+            selected_before
+                .as_deref()
+                .is_some_and(|s| s.contains("PDF write failed"))
+        );
 
         // Right-click preserves existing selection; Copy copies it to clipboard.
         cx.simulate_mouse_down(surface_pos, MouseButton::Right, Modifiers::default());
         cx.simulate_mouse_up(surface_pos, MouseButton::Right, Modifiers::default());
         cx.run_until_parked();
         assert!(view.read_with(cx, |win, _| win.context_menu.is_some()));
-        assert_eq!(view.read_with(cx, |win, _| win.selected_text()), selected_before);
+        assert_eq!(
+            view.read_with(cx, |win, _| win.selected_text()),
+            selected_before
+        );
 
         let copy_pos = cx
             .debug_bounds("message_history_context_menu_copy")
@@ -961,7 +983,9 @@ mod tests {
         assert!(
             cx.read_from_clipboard()
                 .and_then(|c| c.text())
-                .is_some_and(|text| text.contains("Saved notes.md") && text.contains("PDF write failed"))
+                .is_some_and(
+                    |text| text.contains("Saved notes.md") && text.contains("PDF write failed")
+                )
         );
 
         // Escape closes context menu without closing the window.

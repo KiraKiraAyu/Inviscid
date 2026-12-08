@@ -12,8 +12,8 @@ use crate::wasm::WasmHost;
 
 use super::builtins::{GrammarSpec, resolve_grammar_spec};
 use super::loader::{
-    DebouncedGrammarLoader, GrammarSource, has_grammar_in_dirs_by_id,
-    normalize_grammar_base_url, spawn_local_grammar_loader,
+    DebouncedGrammarLoader, GrammarSource, has_grammar_in_dirs_by_id, normalize_grammar_base_url,
+    spawn_local_grammar_loader,
 };
 use super::queries::{compile_resilient_query, normalize_language_id, synthesize_highlights_scm};
 use super::token::SyntaxToken;

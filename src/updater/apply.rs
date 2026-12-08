@@ -20,7 +20,11 @@ impl fmt::Display for ApplyError {
         match self {
             Self::InvalidArtifact(msg) => write!(f, "Invalid update artifact: {msg}"),
             Self::BundleNotFound(path) => {
-                write!(f, "Could not locate application bundle for {}", path.display())
+                write!(
+                    f,
+                    "Could not locate application bundle for {}",
+                    path.display()
+                )
             }
             Self::ReplaceFailed(msg) => write!(f, "Failed to replace application: {msg}"),
             Self::RelaunchFailed(err) => write!(f, "Failed to relaunch updated application: {err}"),
@@ -165,7 +169,9 @@ pub(crate) fn swap_macos_bundle_dirs(
     if fs::rename(staged_app, &temp_new).is_err() {
         copy_dir_recursive(staged_app, &temp_new).map_err(|err| {
             let _ = fs::remove_dir_all(&temp_new);
-            ApplyError::ReplaceFailed(format!("Failed preparing bundle in target directory: {err}"))
+            ApplyError::ReplaceFailed(format!(
+                "Failed preparing bundle in target directory: {err}"
+            ))
         })?;
     }
 
@@ -217,10 +223,7 @@ pub fn apply_staged_update(staged: &StagedUpdate) -> Result<ApplyOutcome, ApplyE
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(
-                &staged.extracted_entry,
-                fs::Permissions::from_mode(0o755),
-            );
+            let _ = fs::set_permissions(&staged.extracted_entry, fs::Permissions::from_mode(0o755));
         }
 
         // Capture the running executable path BEFORE self_replace unlinks the old binary;
@@ -259,7 +262,9 @@ mod tests {
     #[test]
     fn test_locate_macos_app_bundle() {
         assert_eq!(
-            locate_macos_app_bundle(Path::new("/Applications/Inviscid.app/Contents/MacOS/inviscid")),
+            locate_macos_app_bundle(Path::new(
+                "/Applications/Inviscid.app/Contents/MacOS/inviscid"
+            )),
             Some(PathBuf::from("/Applications/Inviscid.app"))
         );
         assert_eq!(
@@ -293,13 +298,10 @@ mod tests {
             b"new_plist"
         );
 
-        let leftover_temp = fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .any(|e| {
-                let name = e.file_name().to_string_lossy().to_string();
-                name.starts_with(".Inviscid.app.")
-            });
+        let leftover_temp = fs::read_dir(dir.path()).unwrap().flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.starts_with(".Inviscid.app.")
+        });
         assert!(!leftover_temp);
     }
 

@@ -33,7 +33,10 @@ impl fmt::Display for DownloadError {
             Self::Cancelled => write!(f, "Download cancelled"),
             Self::HttpStatus(status) => write!(f, "HTTP status {status}"),
             Self::SizeExceeded { actual, limit } => {
-                write!(f, "Download size {actual} bytes exceeded limit of {limit} bytes")
+                write!(
+                    f,
+                    "Download size {actual} bytes exceeded limit of {limit} bytes"
+                )
             }
             Self::SizeMismatch { actual, expected } => {
                 write!(
@@ -376,14 +379,9 @@ mod tests {
             ..Default::default()
         };
 
-        let err = stream_to_file_with_sha256(
-            Cursor::new(b"0123456789"),
-            &dest,
-            Some(10),
-            &opts,
-            |_| {},
-        )
-        .unwrap_err();
+        let err =
+            stream_to_file_with_sha256(Cursor::new(b"0123456789"), &dest, Some(10), &opts, |_| {})
+                .unwrap_err();
 
         assert!(matches!(err, DownloadError::SizeExceeded { limit: 5, .. }));
         assert!(!dest.exists());
@@ -490,9 +488,8 @@ mod tests {
             remaining: 4096,
             cancel_token: mid_token,
         };
-        let err_mid =
-            stream_to_file_with_sha256(reader, &dest_mid, Some(4096), &opts_mid, |_| {})
-                .unwrap_err();
+        let err_mid = stream_to_file_with_sha256(reader, &dest_mid, Some(4096), &opts_mid, |_| {})
+            .unwrap_err();
         assert!(matches!(err_mid, DownloadError::Cancelled));
         assert!(!dest_mid.exists());
     }
@@ -521,8 +518,8 @@ mod tests {
 
         let dest = dir.path().join("http_ok.bin");
         let url = format!("http://{addr}/hello.bin");
-        let res = download_to_file_streaming(&url, &dest, &DownloadOptions::default(), |_| {})
-            .unwrap();
+        let res =
+            download_to_file_streaming(&url, &dest, &DownloadOptions::default(), |_| {}).unwrap();
         server.join().unwrap();
         assert_eq!(res.bytes_written, 11);
         assert_eq!(
@@ -547,13 +544,9 @@ mod tests {
 
         let dest_404 = dir.path().join("http_404.bin");
         let url_404 = format!("http://{addr_404}/missing.bin");
-        let err = download_to_file_streaming(
-            &url_404,
-            &dest_404,
-            &DownloadOptions::default(),
-            |_| {},
-        )
-        .unwrap_err();
+        let err =
+            download_to_file_streaming(&url_404, &dest_404, &DownloadOptions::default(), |_| {})
+                .unwrap_err();
         server_404.join().unwrap();
         assert!(matches!(err, DownloadError::HttpStatus(404)));
         assert!(!dest_404.exists());

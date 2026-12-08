@@ -225,7 +225,10 @@ pub fn save_file(app: &mut InviscidWindow, cx: &mut Context<InviscidWindow>) {
             match task_res {
                 Ok(Ok(task)) => {
                     if let Err(e) = task.await {
-                        crate::notifications::error("editor", format!("Failed to save file: {}", e));
+                        crate::notifications::error(
+                            "editor",
+                            format!("Failed to save file: {}", e),
+                        );
                     } else {
                         let _ = this.update(cx, |app, cx| {
                             crate::notifications::info(
@@ -349,7 +352,10 @@ impl ExportTargetKind {
 
     fn file_filter(self, cx: &App) -> (String, &'static [&'static str]) {
         match self {
-            Self::Html => (cx.t(TextKey::DialogFilterHtml).to_string(), &["html", "htm"]),
+            Self::Html => (
+                cx.t(TextKey::DialogFilterHtml).to_string(),
+                &["html", "htm"],
+            ),
             Self::Pdf => (cx.t(TextKey::DialogFilterPdf).to_string(), &["pdf"]),
         }
     }
@@ -714,7 +720,10 @@ impl gpui::Global for MessageHistoryWindowState {}
 
 pub fn open_message_history_window(cx: &mut App) {
     let title = cx.t(TextKey::MessageHistoryTitle).to_string();
-    open_singleton_window::<MessageHistoryWindowState, crate::app::message_history::MessageHistoryWindow>(
+    open_singleton_window::<
+        MessageHistoryWindowState,
+        crate::app::message_history::MessageHistoryWindow,
+    >(
         cx,
         |state| &mut state.handle,
         size(px(680.0), px(460.0)),

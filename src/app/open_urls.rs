@@ -116,8 +116,10 @@ fn percent_decode_utf8(input: &str) -> Option<String> {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) =
-                (decode_hex_nibble(bytes[i + 1]), decode_hex_nibble(bytes[i + 2]))
+            && let (Some(hi), Some(lo)) = (
+                decode_hex_nibble(bytes[i + 1]),
+                decode_hex_nibble(bytes[i + 2]),
+            )
         {
             out.push((hi << 4) | lo);
             i += 3;
@@ -506,8 +508,15 @@ mod tests {
             assert_eq!(windows.len(), 1);
             let app = windows[0].read(cx).unwrap();
             let ws = app.workspace().read(cx);
-            assert!(!ws.persists_session(), "single-file launch must stay temporary");
-            assert_eq!(ws.root_dir(), None, "single-file launch must not open parent dir as workspace");
+            assert!(
+                !ws.persists_session(),
+                "single-file launch must stay temporary"
+            );
+            assert_eq!(
+                ws.root_dir(),
+                None,
+                "single-file launch must not open parent dir as workspace"
+            );
             assert_eq!(
                 ws.active_editor().and_then(|e| e.read(cx).file_path()),
                 Some(external_file.as_path())

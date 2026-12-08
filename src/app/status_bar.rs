@@ -491,8 +491,7 @@ impl Render for StatusBar {
                 })
             });
 
-        let right_group = right_group
-            .when_some(fps_label, |this, label| {
+        let right_group = right_group.when_some(fps_label, |this, label| {
             this.child(
                 div()
                     .debug_selector(|| "status_bar_fps".to_string())
@@ -765,9 +764,8 @@ mod tests {
             cx.set_global(cfg);
         });
 
-        let (status_bar, cx) = cx.add_window_view(|_, _| {
-            StatusBar::with_notification_store(None, None, store)
-        });
+        let (status_bar, cx) =
+            cx.add_window_view(|_, _| StatusBar::with_notification_store(None, None, store));
         cx.run_until_parked();
 
         // Initially idle: center slot stays completely clean (history opens from View menu).

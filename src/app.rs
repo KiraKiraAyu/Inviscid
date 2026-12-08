@@ -522,9 +522,15 @@ mod tests {
         let download_bounds_avail = cx
             .debug_bounds("titlebar_update_download_btn")
             .expect("titlebar download btn bounds");
-        assert_eq!(download_bounds_avail.origin.x, container_bounds_avail.origin.x);
+        assert_eq!(
+            download_bounds_avail.origin.x,
+            container_bounds_avail.origin.x
+        );
         assert_eq!(download_bounds_avail.right(), changelog_bounds_avail.left());
-        assert_eq!(changelog_bounds_avail.right(), container_bounds_avail.right());
+        assert_eq!(
+            changelog_bounds_avail.right(),
+            container_bounds_avail.right()
+        );
         assert_eq!(download_bounds_avail.size, changelog_bounds_avail.size);
         assert_eq!(
             download_bounds_avail.size.height,
@@ -603,7 +609,11 @@ mod tests {
         assert!(!cx.read(|cx| app.read(cx).is_update_changelog_open()));
         assert!(matches!(mgr.status(), UpdateStatus::Idle));
         assert_eq!(
-            cx.read(|cx| cx.global::<AppConfig>().session.skipped_update_version.clone())
+            cx.read(|cx| cx
+                .global::<AppConfig>()
+                .session
+                .skipped_update_version
+                .clone())
                 .as_deref(),
             Some("0.2.0")
         );

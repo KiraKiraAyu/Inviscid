@@ -163,7 +163,9 @@ impl ToastTickerState {
                     // Shorten remaining dwell time when another toast is waiting behind this one.
                     let queued_cap = hold_duration(item.level, true);
                     let current_remaining = match *resumed_at {
-                        Some(start) => remaining.saturating_sub(now.saturating_duration_since(start)),
+                        Some(start) => {
+                            remaining.saturating_sub(now.saturating_duration_since(start))
+                        }
                         None => *remaining,
                     };
                     *remaining = current_remaining.min(queued_cap);
@@ -486,7 +488,10 @@ mod tests {
 
         // After roll finishes, second item holds at center.
         let t_second_hold = t_roll_start + ROLL_DURATION;
-        assert!(matches!(ticker.tick(t_second_hold), TickSchedule::WaitTimer(_)));
+        assert!(matches!(
+            ticker.tick(t_second_hold),
+            TickSchedule::WaitTimer(_)
+        ));
         let frame = ticker.render_frame(t_second_hold);
         assert_eq!(frame.slots.len(), 1);
         assert_eq!(frame.slots[0].entry.id, 2);
@@ -509,8 +514,15 @@ mod tests {
         // Hover after 1s of holding.
         let t_hover = t_hold + Duration::from_secs(1);
         assert!(ticker.set_hovered(true, t_hover));
-        assert_eq!(ticker.tick(t_hover + Duration::from_secs(60)), TickSchedule::Idle);
-        assert!(!ticker.render_frame(t_hover + Duration::from_secs(60)).is_idle());
+        assert_eq!(
+            ticker.tick(t_hover + Duration::from_secs(60)),
+            TickSchedule::Idle
+        );
+        assert!(
+            !ticker
+                .render_frame(t_hover + Duration::from_secs(60))
+                .is_idle()
+        );
 
         // Unhover resumes remaining ~1.8s.
         let t_leave = t_hover + Duration::from_secs(60);

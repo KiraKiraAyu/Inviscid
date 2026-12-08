@@ -1132,7 +1132,10 @@ impl MarkdownScanner {
                 let source = source_lines.source_line(SourceLine::new(source_idx));
                 let prefix_chars = source[..prefix_bytes].chars().count();
                 parsed.quote = Some(QuoteContext {
-                    depth: source[..prefix_bytes].bytes().filter(|&b| b == b'>').count(),
+                    depth: source[..prefix_bytes]
+                        .bytes()
+                        .filter(|&b| b == b'>')
+                        .count(),
                     content_indent: leading_indent_len(&lines[source_idx]),
                     is_start: source_idx == 0 || quote_prefixes[source_idx - 1].is_none(),
                     is_end: source_idx + 1 == source_lines.line_count()

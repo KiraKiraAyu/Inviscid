@@ -56,7 +56,12 @@ impl ConfirmModalState {
     }
 
     fn message_with_catalog(&self, catalog: &MessageCatalog) -> String {
-        match (self.kind, self.is_collocated_doc, self.is_dir, self.item_name()) {
+        match (
+            self.kind,
+            self.is_collocated_doc,
+            self.is_dir,
+            self.item_name(),
+        ) {
             (ConfirmModalKind::Trash, true, _, Some(name)) => {
                 catalog.format(TextKey::ConfirmTrashCollocatedNamed, &[("name", &name)])
             }

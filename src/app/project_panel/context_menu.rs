@@ -187,10 +187,7 @@ pub fn render_context_menu(
         )
 }
 
-pub fn contextual_action_keys(
-    is_dir: bool,
-    collocated_mode: bool,
-) -> (TextKey, TextKey, TextKey) {
+pub fn contextual_action_keys(is_dir: bool, collocated_mode: bool) -> (TextKey, TextKey, TextKey) {
     match (is_dir, collocated_mode) {
         (true, false) => (
             TextKey::ProjectCmNewFile,

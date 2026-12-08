@@ -161,7 +161,12 @@ impl NotificationStore {
     }
 
     /// Pushes a message into the ring buffer, coalescing rapid consecutive duplicates.
-    pub fn push(&self, level: MessageLevel, source: &'static str, message: impl Into<String>) -> u64 {
+    pub fn push(
+        &self,
+        level: MessageLevel,
+        source: &'static str,
+        message: impl Into<String>,
+    ) -> u64 {
         let now_epoch = current_unix_epoch_secs();
         let local_hms = LocalHms::now();
         self.push_with_timestamp(level, source, message.into(), now_epoch, local_hms)
@@ -399,8 +404,10 @@ mod tests {
             minute: 30,
             second: 0,
         };
-        let id1 = store.push_with_timestamp(MessageLevel::Error, "editor", "disk full".into(), 100, hms);
-        let id2 = store.push_with_timestamp(MessageLevel::Error, "editor", "disk full".into(), 103, hms);
+        let id1 =
+            store.push_with_timestamp(MessageLevel::Error, "editor", "disk full".into(), 100, hms);
+        let id2 =
+            store.push_with_timestamp(MessageLevel::Error, "editor", "disk full".into(), 103, hms);
         assert_eq!(id1, id2);
 
         let snap = store.snapshot();
@@ -408,7 +415,8 @@ mod tests {
         assert_eq!(snap[0].repeat_count, 2);
 
         // Outside coalesce window: allocates a fresh entry.
-        let id3 = store.push_with_timestamp(MessageLevel::Error, "editor", "disk full".into(), 110, hms);
+        let id3 =
+            store.push_with_timestamp(MessageLevel::Error, "editor", "disk full".into(), 110, hms);
         assert!(id3 > id1);
         assert_eq!(store.snapshot().len(), 2);
     }

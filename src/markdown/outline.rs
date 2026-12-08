@@ -23,10 +23,12 @@ pub(crate) fn parse_heading_line(raw_line: &str, quote_prefix: usize) -> Option<
     let (level, prefix_len) = super::prefix::parse_heading_prefix(trimmed)?;
     let content = &trimmed[prefix_len..];
 
-    if !content
-        .bytes()
-        .any(|b| matches!(b, b'\\' | b'`' | b'$' | b'!' | b'[' | b'<' | b'*' | b'_' | b'~'))
-    {
+    if !content.bytes().any(|b| {
+        matches!(
+            b,
+            b'\\' | b'`' | b'$' | b'!' | b'[' | b'<' | b'*' | b'_' | b'~'
+        )
+    }) {
         return Some((level, clean_heading_title(content)));
     }
 
@@ -188,7 +190,10 @@ mod tests {
             Some((2, "Plain title".to_string()))
         );
         assert_eq!(
-            super::parse_heading_line("> ### *Quoted* `code` [link](https://example.com) ~~old~~", 2),
+            super::parse_heading_line(
+                "> ### *Quoted* `code` [link](https://example.com) ~~old~~",
+                2
+            ),
             Some((3, "Quoted code link old".to_string()))
         );
         assert_eq!(
@@ -203,10 +208,7 @@ mod tests {
             super::parse_heading_line(r"# Section 1\.2 \[draft\] \& notes", 0),
             Some((1, "Section 1.2 [draft] & notes".to_string()))
         );
-        assert_eq!(
-            super::parse_heading_line("# ", 0),
-            Some((1, String::new()))
-        );
+        assert_eq!(super::parse_heading_line("# ", 0), Some((1, String::new())));
         assert_eq!(super::parse_heading_line("not a heading", 0), None);
     }
 

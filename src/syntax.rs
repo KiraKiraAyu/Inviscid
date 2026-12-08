@@ -424,7 +424,10 @@ mod tests {
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].level, MessageLevel::Info);
         assert_eq!(snap[0].source, "syntax");
-        assert_eq!(snap[0].message.as_ref(), "Downloading rust syntax grammar...");
+        assert_eq!(
+            snap[0].message.as_ref(),
+            "Downloading rust syntax grammar..."
+        );
 
         // 404 and cancellation errors remain silent.
         loader::notify_remote_download_error(&store, "unknown_lang", "HTTP 404 Not Found");

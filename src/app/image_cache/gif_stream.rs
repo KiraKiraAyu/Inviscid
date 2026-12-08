@@ -431,8 +431,7 @@ mod tests {
             encoder.write_frame(&frame1).unwrap();
         }
 
-        let mut stream =
-            GifStreamDecoder::new(bytes.into(), 4, 4, 4, 4, Repeat::Infinite).unwrap();
+        let mut stream = GifStreamDecoder::new(bytes.into(), 4, 4, 4, 4, Repeat::Infinite).unwrap();
         let _ = stream.decode_raw_frame_into_bgra().unwrap().unwrap();
         let (frame1_bgra, _) = stream.decode_raw_frame_into_bgra().unwrap().unwrap();
         assert!(

@@ -175,17 +175,15 @@ pub fn render_tab_context_menu(
         );
 
     if state.can_open_containing_folder {
-        builder = builder
-            .separator(border_subtle)
-            .action_item_with_selector(
-                "tab_cm_open_containing_folder",
-                cx.t(TextKey::OpenContainingFolderAsWorkspace).to_string(),
-                "tab_cm_open_containing_folder",
-                String::new(),
-                TabContextMenuAction::OpenContainingFolderAsWorkspace,
-                false,
-                &on_action,
-            );
+        builder = builder.separator(border_subtle).action_item_with_selector(
+            "tab_cm_open_containing_folder",
+            cx.t(TextKey::OpenContainingFolderAsWorkspace).to_string(),
+            "tab_cm_open_containing_folder",
+            String::new(),
+            TabContextMenuAction::OpenContainingFolderAsWorkspace,
+            false,
+            &on_action,
+        );
     }
 
     builder.into_element(

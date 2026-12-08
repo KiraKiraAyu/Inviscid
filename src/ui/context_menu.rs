@@ -258,16 +258,9 @@ impl ContextMenuBuilder {
         let menu_div = build_menu_container(id, items, theme, on_close)
             .debug_selector(move || debug_selector.to_string());
 
-        deferred(
-            anchored()
-                .position(coords)
-                .snap_to_window()
-                .child(ClampedMenuContainer::anchored(
-                    menu_div,
-                    click_pos,
-                    safe_bounds,
-                )),
-        )
+        deferred(anchored().position(coords).snap_to_window().child(
+            ClampedMenuContainer::anchored(menu_div, click_pos, safe_bounds),
+        ))
     }
 }
 
@@ -379,8 +372,11 @@ impl Element for ClampedMenuContainer {
         let actual_height = child_bounds.size.height;
         let offset = match self.mode {
             MenuClampMode::Anchored => {
-                let target_win =
-                    compute_window_context_menu_coords(self.click_pos, self.safe_bounds, actual_height);
+                let target_win = compute_window_context_menu_coords(
+                    self.click_pos,
+                    self.safe_bounds,
+                    actual_height,
+                );
                 target_win - child_bounds.origin
             }
             MenuClampMode::Local {
@@ -662,16 +658,8 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let (win_bounds, menu_h) = cx.update(|window, _| {
-            (
-                window.bounds(),
-                window
-                    .bounds()
-                    .size
-                    .height
-                    .min(px(1000.0)),
-            )
-        });
+        let (win_bounds, menu_h) =
+            cx.update(|window, _| (window.bounds(), window.bounds().size.height.min(px(1000.0))));
         let _ = menu_h;
         let menu_bounds = cx
             .debug_bounds("anchored_bottom_cm")
@@ -894,16 +882,22 @@ mod tests {
                         |_, _| {},
                     ))
                 } else {
-                    div().size_full().pt(px(34.0)).child(
-                        div().relative().size_full().child(deferred(builder.into_element(
-                            "hit_test_local",
-                            click_pos,
-                            safe_bounds,
-                            px(0.0),
-                            &crate::theme::DEFAULT_THEME,
-                            |_, _| {},
-                        ))),
-                    )
+                    div()
+                        .size_full()
+                        .pt(px(34.0))
+                        .child(
+                            div()
+                                .relative()
+                                .size_full()
+                                .child(deferred(builder.into_element(
+                                    "hit_test_local",
+                                    click_pos,
+                                    safe_bounds,
+                                    px(0.0),
+                                    &crate::theme::DEFAULT_THEME,
+                                    |_, _| {},
+                                ))),
+                        )
                 }
             }
         }

@@ -1052,24 +1052,21 @@ impl TextBuffer {
         // A new edit after clearing the document starts a distinct history step.
         // Never merge a composition's first step into history that predates it.
         let opens_composition = self.composition.as_ref().is_some_and(|c| c.steps == 0);
-        let coalesced = if is_single_char_insert
-            && time_ok
-            && !step.old_empty_doc
-            && !opens_composition
-        {
-            if let Some(top) = self.undo_stack.back_mut() {
-                top.try_coalesce_single_char(
-                    step.start_line,
-                    step.new_lines.clone(),
-                    step.cursor_after,
-                    step.version_after,
-                )
+        let coalesced =
+            if is_single_char_insert && time_ok && !step.old_empty_doc && !opens_composition {
+                if let Some(top) = self.undo_stack.back_mut() {
+                    top.try_coalesce_single_char(
+                        step.start_line,
+                        step.new_lines.clone(),
+                        step.cursor_after,
+                        step.version_after,
+                    )
+                } else {
+                    false
+                }
             } else {
                 false
-            }
-        } else {
-            false
-        };
+            };
 
         if let Some(composition) = self.composition.as_mut() {
             composition.steps += usize::from(!coalesced);

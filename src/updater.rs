@@ -163,12 +163,7 @@ impl UpdateManager {
     }
 
     /// Starts a background update check unless a check/download/apply is already active.
-    pub fn start_check(
-        &self,
-        source: UpdateSource,
-        skipped_version: Option<String>,
-        manual: bool,
-    ) {
+    pub fn start_check(&self, source: UpdateSource, skipped_version: Option<String>, manual: bool) {
         if source == UpdateSource::Disabled {
             if manual {
                 self.set_status(UpdateStatus::Failed {
@@ -236,9 +231,8 @@ impl UpdateManager {
         let _ = std::thread::Builder::new()
             .name("inviscid-update-download".to_string())
             .spawn(move || {
-                let updates_root = cache_dir.unwrap_or_else(|| {
-                    std::env::temp_dir().join("inviscid").join("updates")
-                });
+                let updates_root = cache_dir
+                    .unwrap_or_else(|| std::env::temp_dir().join("inviscid").join("updates"));
                 let result = download_and_stage_sync(
                     &release,
                     &updates_root,
@@ -552,7 +546,9 @@ mod tests {
         cursor.into_inner()
     }
 
-    fn spawn_mock_server(routes: HashMap<String, Vec<u8>>) -> (String, std::thread::JoinHandle<()>) {
+    fn spawn_mock_server(
+        routes: HashMap<String, Vec<u8>>,
+    ) -> (String, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let expected_requests = routes.len();
@@ -647,8 +643,14 @@ mod tests {
         .unwrap();
         server.join().unwrap();
 
-        assert_eq!(phases, vec![StagingPhase::Verifying, StagingPhase::Extracting]);
-        assert_eq!(fs::read(&staged.extracted_entry).unwrap(), b"MZfake-new-binary");
+        assert_eq!(
+            phases,
+            vec![StagingPhase::Verifying, StagingPhase::Extracting]
+        );
+        assert_eq!(
+            fs::read(&staged.extracted_entry).unwrap(),
+            b"MZfake-new-binary"
+        );
     }
 
     #[test]
@@ -709,7 +711,12 @@ mod tests {
         server.join().unwrap();
 
         assert!(matches!(err, StageError::Failed(msg) if msg.contains("SHA-256")));
-        assert!(!temp_cache.path().join("downloads/inviscid-v0.2.0.zip").exists());
+        assert!(
+            !temp_cache
+                .path()
+                .join("downloads/inviscid-v0.2.0.zip")
+                .exists()
+        );
         assert!(!temp_cache.path().join("staging/0.2.0").exists());
     }
 
@@ -750,7 +757,10 @@ mod tests {
             false,
         );
         s1.join().unwrap();
-        assert!(matches!(silent, UpdateStatus::UpToDate { manual: false, .. }));
+        assert!(matches!(
+            silent,
+            UpdateStatus::UpToDate { manual: false, .. }
+        ));
 
         // Manual check ignores skipped_version and surfaces ManualUpdateOnly when read-only
         let mut routes2 = HashMap::new();

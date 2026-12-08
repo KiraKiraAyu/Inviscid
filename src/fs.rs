@@ -534,29 +534,79 @@ mod tests {
         fs::write(&collocated_outside, "# Bundle Outside").unwrap();
 
         // Rootless: any file with a parent folder is eligible.
-        assert!(can_open_containing_folder_as_workspace(&inside_file, false, None));
-        assert!(can_open_containing_folder_as_workspace(&collocated_inside, true, None));
+        assert!(can_open_containing_folder_as_workspace(
+            &inside_file,
+            false,
+            None
+        ));
+        assert!(can_open_containing_folder_as_workspace(
+            &collocated_inside,
+            true,
+            None
+        ));
 
         // Open workspace: inside files are ineligible; outside files are eligible.
-        assert!(!can_open_containing_folder_as_workspace(&inside_file, false, Some(&root)));
-        assert!(can_open_containing_folder_as_workspace(&outside_file, false, Some(&root)));
-        assert!(!can_open_containing_folder_as_workspace(&collocated_inside, true, Some(&root)));
-        assert!(can_open_containing_folder_as_workspace(&collocated_outside, true, Some(&root)));
+        assert!(!can_open_containing_folder_as_workspace(
+            &inside_file,
+            false,
+            Some(&root)
+        ));
+        assert!(can_open_containing_folder_as_workspace(
+            &outside_file,
+            false,
+            Some(&root)
+        ));
+        assert!(!can_open_containing_folder_as_workspace(
+            &collocated_inside,
+            true,
+            Some(&root)
+        ));
+        assert!(can_open_containing_folder_as_workspace(
+            &collocated_outside,
+            true,
+            Some(&root)
+        ));
 
         // `<root>/index.md` in collocated mode stays treated as an inside workspace file
         // (and its logical parent dir stays `<root>` rather than escaping to `<root>`'s parent).
         let root_index = root.join("index.md");
         fs::write(&root_index, "# Root Index").unwrap();
-        assert!(!can_open_containing_folder_as_workspace(&root_index, true, Some(&root)));
-        assert!(can_open_containing_folder_as_workspace(&root_index, true, None));
-        assert_eq!(resolve_document_parent_dir(&root_index, true, Some(&root)), Some(root.as_path()));
-        assert_eq!(resolve_document_parent_dir(&root_index, true, None), root.parent());
+        assert!(!can_open_containing_folder_as_workspace(
+            &root_index,
+            true,
+            Some(&root)
+        ));
+        assert!(can_open_containing_folder_as_workspace(
+            &root_index,
+            true,
+            None
+        ));
+        assert_eq!(
+            resolve_document_parent_dir(&root_index, true, Some(&root)),
+            Some(root.as_path())
+        );
+        assert_eq!(
+            resolve_document_parent_dir(&root_index, true, None),
+            root.parent()
+        );
 
         // `file_path == root` and bare relative filenames without a parent directory.
         assert!(path_is_within(&root, &root));
-        assert!(!can_open_containing_folder_as_workspace(&root, false, Some(&root)));
-        assert!(!can_open_containing_folder_as_workspace(Path::new("bare.md"), false, None));
-        assert!(!can_open_containing_folder_as_workspace(Path::new("bare.md"), false, Some(&root)));
+        assert!(!can_open_containing_folder_as_workspace(
+            &root,
+            false,
+            Some(&root)
+        ));
+        assert!(!can_open_containing_folder_as_workspace(
+            Path::new("bare.md"),
+            false,
+            None
+        ));
+        assert!(!can_open_containing_folder_as_workspace(
+            Path::new("bare.md"),
+            false,
+            Some(&root)
+        ));
 
         // Non-existent paths: lexical `starts_with` matches inside root; outside/distinct missing roots do not.
         assert!(path_is_within(&root.join("missing.md"), &root));

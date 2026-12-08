@@ -341,10 +341,8 @@ fn test_clicking_find_bar_does_not_pass_through_to_editor() {
     // Place cursor at (0, 0) and open the FindBar.
     cx.update(|_window, cx| {
         editor.update(cx, |ed, cx| {
-            ed.buffer_mut().set_cursor(Position::new(
-                inviscid::buffer::SourceLine::new(0),
-                0,
-            ));
+            ed.buffer_mut()
+                .set_cursor(Position::new(inviscid::buffer::SourceLine::new(0), 0));
             cx.notify();
         });
     });

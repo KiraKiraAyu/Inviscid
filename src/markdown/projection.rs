@@ -250,11 +250,7 @@ pub(crate) fn block_at(
     Some(classify_single_line_block(line, inner, quote_depth))
 }
 
-fn classify_single_line_block(
-    line: SourceLine,
-    inner: &str,
-    quote_depth: usize,
-) -> ProjectedBlock {
+fn classify_single_line_block(line: SourceLine, inner: &str, quote_depth: usize) -> ProjectedBlock {
     let kind = if is_thematic_break(inner.trim()) {
         ProjectedBlockKind::ThematicBreak
     } else if let Some(prefix) = parse_block_prefix(inner) {

@@ -1052,7 +1052,9 @@ mod tests {
         assert!(html.contains(
             "<p><a href=\"https://example.com/a)b\">foo <strong>bar</strong> [1]</a></p>"
         ));
-        assert!(html.contains("<p><a href=\"https://x.com\">a</a><a href=\"https://x.com\">b</a></p>"));
+        assert!(
+            html.contains("<p><a href=\"https://x.com\">a</a><a href=\"https://x.com\">b</a></p>")
+        );
         assert!(html.contains("alt=\"alt [1]\""));
     }
 

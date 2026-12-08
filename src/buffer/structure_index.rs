@@ -449,8 +449,7 @@ impl StructureIndex {
         let mut new_has_marker = false;
         tree.extend(
             StructureLine::runs(new.clone().map(|line| {
-                let structure_line =
-                    StructureLine::new(&source.source_line(SourceLine::new(line)));
+                let structure_line = StructureLine::new(&source.source_line(SourceLine::new(line)));
                 new_has_marker |= structure_line.is_boundary || structure_line.projected.is_heading;
                 structure_line
             })),

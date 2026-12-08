@@ -123,9 +123,7 @@ impl RenderOnce for IconButton {
             .when_some(self.debug_selector, |this, selector| {
                 this.debug_selector(move || selector.to_string())
             })
-            .when_some(self.tooltip, |this, tip| {
-                this.tooltip(Tooltip::text(tip))
-            })
+            .when_some(self.tooltip, |this, tip| this.tooltip(Tooltip::text(tip)))
             .when(stop_propagation, |this| {
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })

@@ -700,8 +700,10 @@ fn test_nested_inline_code_inside_bold() {
     assert_eq!(code.text, "app.js");
     assert!(code.is_bold);
 
-    let code_markers: Vec<&InlineSpan> =
-        spans.iter().filter(|s| s.is_code && s.is_marker()).collect();
+    let code_markers: Vec<&InlineSpan> = spans
+        .iter()
+        .filter(|s| s.is_code && s.is_marker())
+        .collect();
     assert_eq!(code_markers.len(), 2);
 }
 
@@ -1745,9 +1747,7 @@ fn indented_code_fence_preserves_full_source_char_columns() {
 #[test]
 fn insert_image_blocks_inserts_independent_paragraphs_and_supports_undo() {
     use crate::buffer::{Position, SourceLine, TextBuffer};
-    use crate::markdown::{
-        ImageInsertionTarget, insert_image_blocks, resolve_paste_image_target,
-    };
+    use crate::markdown::{ImageInsertionTarget, insert_image_blocks, resolve_paste_image_target};
 
     // 1. Empty document
     let mut empty = TextBuffer::from_str("", None);
@@ -1755,7 +1755,10 @@ fn insert_image_blocks_inserts_independent_paragraphs_and_supports_undo() {
     let target = resolve_paste_image_target(&empty);
     insert_image_blocks(&mut empty, target, &[img1.clone()]);
     assert_eq!(empty.to_string_normalized(), "![a](assets/a.png)");
-    assert_eq!(empty.cursor_pos(), Position::new(SourceLine::new(0), img1.chars().count()));
+    assert_eq!(
+        empty.cursor_pos(),
+        Position::new(SourceLine::new(0), img1.chars().count())
+    );
 
     // 2. Cursor in the middle of a paragraph places image below without splitting text
     let mut mid_para = TextBuffer::from_str("Hello world\nNext line", None);
@@ -1875,7 +1878,11 @@ fn backslash_escapes_interact_cleanly_with_code_math_emphasis_links_and_blocks()
     assert_eq!(code_span.text, r"\[raw\");
 
     let slash_before_code = parse_inline_spans(r"\\`code`", 0);
-    assert!(slash_before_code.iter().any(|s| s.is_code && s.text == "code"));
+    assert!(
+        slash_before_code
+            .iter()
+            .any(|s| s.is_code && s.text == "code")
+    );
     assert_eq!(visible_text(r"\\`code`"), r"\code");
 
     // Escaped dollars do not open math; even backslashes before `$` still allow math.
@@ -1895,7 +1902,12 @@ fn backslash_escapes_interact_cleanly_with_code_math_emphasis_links_and_blocks()
     assert_eq!(visible_text(r"\*not italic\*"), "*not italic*");
 
     let italic_inner = parse_inline_spans(r"*foo \*bar\* baz*", 0);
-    assert!(italic_inner.iter().filter(|s| !s.is_marker()).all(|s| s.is_italic));
+    assert!(
+        italic_inner
+            .iter()
+            .filter(|s| !s.is_marker())
+            .all(|s| s.is_italic)
+    );
     assert_eq!(visible_text(r"*foo \*bar\* baz*"), "foo *bar* baz");
 
     let italic_trailing_escaped = parse_inline_spans(r"*foo \**", 0);
@@ -1929,8 +1941,16 @@ fn backslash_escapes_interact_cleanly_with_code_math_emphasis_links_and_blocks()
     let link_input = r"[ref \[1\]](https://example.com/a\)b)";
     let link_spans = parse_inline_spans(link_input, 0);
     let total_chars = link_input.chars().count();
-    assert!(link_spans.iter().any(|s| s.marker == Some(MarkerKind::Link)));
-    assert!(link_spans.iter().any(|s| s.marker == Some(MarkerKind::Escape)));
+    assert!(
+        link_spans
+            .iter()
+            .any(|s| s.marker == Some(MarkerKind::Link))
+    );
+    assert!(
+        link_spans
+            .iter()
+            .any(|s| s.marker == Some(MarkerKind::Escape))
+    );
     for span in &link_spans {
         assert!(span.is_link);
         assert_eq!(span.link_url.as_deref(), Some("https://example.com/a)b"));
@@ -1944,7 +1964,11 @@ fn backslash_escapes_interact_cleanly_with_code_math_emphasis_links_and_blocks()
     assert_eq!(visible_text(r"\![alt](https://example.com)"), "!alt");
 
     let escaped_img_bracket = parse_inline_spans(r"!\[alt](https://example.com)", 0);
-    assert!(escaped_img_bracket.iter().all(|s| !s.is_image && !s.is_link));
+    assert!(
+        escaped_img_bracket
+            .iter()
+            .all(|s| !s.is_image && !s.is_link)
+    );
     assert_eq!(
         visible_text(r"!\[alt](https://example.com)"),
         "![alt](https://example.com)"
@@ -1953,17 +1977,27 @@ fn backslash_escapes_interact_cleanly_with_code_math_emphasis_links_and_blocks()
     // Escaped autolink `<` stays plain text.
     let escaped_auto = parse_inline_spans(r"\<https://example.com>", 0);
     assert!(escaped_auto.iter().all(|s| !s.is_link));
-    assert_eq!(visible_text(r"\<https://example.com>"), "<https://example.com>");
+    assert_eq!(
+        visible_text(r"\<https://example.com>"),
+        "<https://example.com>"
+    );
 
     // Block-level markers preceded by backslash become ordinary paragraphs with unescaped text.
-    let blocks: Vec<String> = [r"\# Heading", r"\> Quote", r"\- Bullet", r"1\. Item", r"\---"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    let blocks: Vec<String> = [
+        r"\# Heading",
+        r"\> Quote",
+        r"\- Bullet",
+        r"1\. Item",
+        r"\---",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     let parsed = MarkdownScanner::scan_source(&blocks);
-    for (line, expected) in parsed
-        .iter()
-        .zip(["# Heading", "> Quote", "- Bullet", "1. Item", "---"])
+    for (line, expected) in
+        parsed
+            .iter()
+            .zip(["# Heading", "> Quote", "- Bullet", "1. Item", "---"])
     {
         assert_eq!(line.kind, BlockKind::Paragraph);
         assert_eq!(line.visible_text(false, 0, false), expected);
@@ -2122,7 +2156,10 @@ fn live_buffer_navigation_and_editing_on_contextual_bare_quote_line() {
     let editable_block = block_at_buffer(&buffer, SourceLine::new(2)).expect("line 2 block");
     assert_eq!(editable_block.kind, ProjectedBlockKind::Paragraph);
     assert_eq!(editable_block.quote_depth, 1);
-    assert_eq!(editable_block.editable_min_col(&buffer, SourceLine::new(2)), 1);
+    assert_eq!(
+        editable_block.editable_min_col(&buffer, SourceLine::new(2)),
+        1
+    );
 
     // Moving right from end of line 0 skips separator line 1 and lands after hidden `>` on line 2.
     buffer.set_cursor(Position::new(SourceLine::new(0), 7));
@@ -2173,7 +2210,9 @@ fn blockquote_container_blank_separators_isolate_depths() {
     // Two consecutive empty quote lines after content reveal one editable empty quoted paragraph.
     let two_blank = TextBuffer::from_str("> aa\n> \n> \n> bb", None);
     assert_eq!(
-        block_at_buffer(&two_blank, SourceLine::new(1)).unwrap().kind,
+        block_at_buffer(&two_blank, SourceLine::new(1))
+            .unwrap()
+            .kind,
         ProjectedBlockKind::BlankSeparator
     );
     let empty_para = block_at_buffer(&two_blank, SourceLine::new(2)).unwrap();
@@ -2194,7 +2233,9 @@ fn blockquote_container_blank_separators_isolate_depths() {
     // so line 2 (`> `) is an editable empty quoted paragraph rather than a separator.
     let transition_in = TextBuffer::from_str("aa\n\n> \n> bb", None);
     assert_eq!(
-        block_at_buffer(&transition_in, SourceLine::new(1)).unwrap().kind,
+        block_at_buffer(&transition_in, SourceLine::new(1))
+            .unwrap()
+            .kind,
         ProjectedBlockKind::BlankSeparator
     );
     let fresh_quote_empty = block_at_buffer(&transition_in, SourceLine::new(2)).unwrap();
@@ -2310,7 +2351,10 @@ fn blockquote_backspace_strips_one_layer_at_a_time_and_absorbs_separators() {
     exit_empty.set_cursor(Position::new(SourceLine::new(2), 2));
     LiveBuffer::new(&mut exit_empty).backspace();
     assert_eq!(exit_empty.to_string_normalized(), "> aa\n\n");
-    assert_eq!(exit_empty.cursor_pos(), Position::new(SourceLine::new(2), 0));
+    assert_eq!(
+        exit_empty.cursor_pos(),
+        Position::new(SourceLine::new(2), 0)
+    );
 
     // Depth-2 empty quoted paragraph strips one quote layer per Backspace.
     let mut nested = TextBuffer::from_str("> > aa\n> > \n> > ", None);
@@ -2368,7 +2412,8 @@ fn blockquote_delete_forward_and_navigation_respect_container_prefix() {
 
 #[test]
 fn image_and_link_brackets_preserve_balanced_inner_brackets() {
-    let line = "![指令执行全过程跟踪：以执行地址 1 处的 ADD M[11] 为例](fig2_instruction_cycle_trace.png)";
+    let line =
+        "![指令执行全过程跟踪：以执行地址 1 处的 ADD M[11] 为例](fig2_instruction_cycle_trace.png)";
     let parsed = MarkdownScanner::scan_source(&[line.to_string()]);
     assert_eq!(parsed.len(), 1);
     assert_eq!(
@@ -2421,7 +2466,11 @@ fn commonmark_emphasis_flanking_intraword_and_delimiter_stack_rules() {
 
     // Standalone `__init__` has whitespace boundaries on both ends, so CommonMark parses it as bold.
     let dunder = parse_inline_spans("__init__", 0);
-    assert!(dunder.iter().any(|s| s.text == "init" && s.is_bold && !s.is_marker()));
+    assert!(
+        dunder
+            .iter()
+            .any(|s| s.text == "init" && s.is_bold && !s.is_marker())
+    );
 
     // Intraword asterisks CAN open/close emphasis per CommonMark 6.2.
     let intra_star = parse_inline_spans("foo*bar*baz", 0);

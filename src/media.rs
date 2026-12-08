@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use gpui::{ClipboardEntry, ClipboardItem, ImageFormat};
 
 /// File extensions treated as images for external drag-and-drop and clipboard file paste.
-pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] =
-    &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "avif"];
+pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "avif",
+];
 
 /// Metadata tag attached by GPUI's Windows clipboard backend for `CF_HDROP` file lists.
 pub const CLIPBOARD_FILE_PATHS_METADATA: &str = "gpui:file_paths";
@@ -40,7 +41,9 @@ pub fn normalize_asset_dir(input: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if trimmed.len() == 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':'
+    if trimmed.len() == 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
     {
         return format!("{trimmed}/");
     }
@@ -209,7 +212,11 @@ fn encode_markdown_url_prefix(prefix: &str) -> String {
             out.push('/');
         }
         // Keep Windows drive prefix like `C:` unencoded; encode spaces/parens in directory segments.
-        if idx == 0 && part.len() == 2 && part.as_bytes()[0].is_ascii_alphabetic() && part.as_bytes()[1] == b':' {
+        if idx == 0
+            && part.len() == 2
+            && part.as_bytes()[0].is_ascii_alphabetic()
+            && part.as_bytes()[1] == b':'
+        {
             out.push_str(part);
         } else {
             out.push_str(&encode_markdown_url_segment(part));
@@ -317,7 +324,10 @@ pub fn store_clipboard_image(
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
             let mut png_bytes = Vec::new();
             decoded
-                .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut png_bytes),
+                    image::ImageFormat::Png,
+                )
                 .map_err(|err| std::io::Error::other(err))?;
             ("png", Cow::Owned(png_bytes))
         }
@@ -364,10 +374,7 @@ pub fn format_markdown_image_line(alt: &str, url: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardImagePayload {
     Files(Vec<PathBuf>),
-    Bytes {
-        bytes: Vec<u8>,
-        format: ImageFormat,
-    },
+    Bytes { bytes: Vec<u8>, format: ImageFormat },
 }
 
 /// Extracts clipboard image files (from `CF_HDROP` metadata) or embedded image bytes from `ClipboardItem`.
@@ -450,7 +457,10 @@ mod tests {
         assert!(!same_dir.is_absolute);
         assert_eq!(same_dir.disk_dir, dir.path());
         assert_eq!(same_dir.link_prefix, "");
-        assert_eq!(build_markdown_url(&same_dir.link_prefix, "pic (1).png"), "pic%20%281%29.png");
+        assert_eq!(
+            build_markdown_url(&same_dir.link_prefix, "pic (1).png"),
+            "pic%20%281%29.png"
+        );
     }
 
     #[test]
@@ -498,7 +508,10 @@ mod tests {
             .unwrap();
         let saved_png = store_clipboard_image(&png, ImageFormat::Png, &target).unwrap();
         assert!(saved_png.disk_path.is_file());
-        assert_eq!(saved_png.disk_path.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(
+            saved_png.disk_path.extension().and_then(|e| e.to_str()),
+            Some("png")
+        );
         assert_eq!(saved_png.dimensions, Some((4, 5)));
 
         let mut bmp = Vec::new();
@@ -507,7 +520,10 @@ mod tests {
             .unwrap();
         let saved_bmp = store_clipboard_image(&bmp, ImageFormat::Bmp, &target).unwrap();
         assert!(saved_bmp.disk_path.is_file());
-        assert_eq!(saved_bmp.disk_path.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(
+            saved_bmp.disk_path.extension().and_then(|e| e.to_str()),
+            Some("png")
+        );
         assert_eq!(saved_bmp.dimensions, Some((3, 2)));
     }
 

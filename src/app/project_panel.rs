@@ -1791,9 +1791,10 @@ impl Render for ProjectPanel {
                     ))
                 },
             )
-            .when(entries_count > 0 || (!has_root && tree_item_count > 0), |this| {
-                this.child(tree_items)
-            })
+            .when(
+                entries_count > 0 || (!has_root && tree_item_count > 0),
+                |this| this.child(tree_items),
+            )
             .when_some(self.active_context_menu.clone(), |this, menu_state| {
                 let safe_bounds = self.safe_menu_bounds(window.bounds());
                 this.child(deferred(context_menu::render_context_menu(
