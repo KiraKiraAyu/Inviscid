@@ -1051,8 +1051,6 @@ impl Editor {
         if self.buffer.cursor_pos() != prev_head {
             cx.emit(EditorEvent::CursorMoved);
         }
-        self.scroll_to_cursor();
-        self.start_scroll_animation_if_needed(cx);
         self.reset_cursor_blink(cx);
         cx.notify();
     }
