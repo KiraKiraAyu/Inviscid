@@ -201,3 +201,92 @@ fn rope_history_preserves_single_character_coalescing() {
     buffer.undo();
     assert_eq!(buffer.to_string_normalized(), "seedabc\ntail");
 }
+
+fn compose(buffer: &mut TextBuffer, steps: &[&str], commit: &str) {
+    buffer.begin_composition();
+    let mut marked = None;
+    for text in steps {
+        buffer.last_edit_time = Some(Instant::now());
+        marked = buffer.replace_and_mark_utf16(None, marked, text, None);
+    }
+    buffer.select_utf16_range(None, marked);
+    buffer.insert_text(commit);
+    buffer.end_composition();
+}
+
+#[test]
+fn ime_composition_undoes_as_one_step_without_preedit_states() {
+    let mut buffer = TextBuffer::from_str("seed\ntail", None);
+    buffer.set_cursor(Position::new(SourceLine::new(0), 4));
+    buffer.last_edit_time = Some(Instant::now());
+    buffer.insert_text("a");
+    compose(&mut buffer, &["n", "ni", "nih", "niha", "nihao"], "你好");
+    assert_eq!(buffer.to_string_normalized(), "seeda你好\ntail");
+    compose(&mut buffer, &["s", "sh", "shi"], "是");
+    assert_eq!(buffer.to_string_normalized(), "seeda你好是\ntail");
+
+    buffer.undo();
+    assert_eq!(buffer.to_string_normalized(), "seeda你好\ntail");
+    assert_eq!(
+        buffer.selection(),
+        Selection::cursor(Position::new(SourceLine::new(0), 7))
+    );
+    buffer.undo();
+    assert_eq!(buffer.to_string_normalized(), "seeda\ntail");
+    buffer.undo();
+    assert_eq!(buffer.to_string_normalized(), "seed\ntail");
+    buffer.redo();
+    buffer.redo();
+    assert_eq!(buffer.to_string_normalized(), "seeda你好\ntail");
+    buffer.redo();
+    assert_eq!(buffer.to_string_normalized(), "seeda你好是\ntail");
+}
+
+#[test]
+fn ime_composition_in_empty_document_undoes_to_empty() {
+    let mut buffer = TextBuffer::new();
+    compose(&mut buffer, &["w", "wo"], "我");
+    let composed = buffer.to_string_normalized();
+    assert!(composed.starts_with("我"));
+    assert_eq!(buffer.undo_stack.len(), 1);
+    buffer.undo();
+    assert_eq!(buffer.to_string_normalized(), "");
+    buffer.redo();
+    assert_eq!(buffer.to_string_normalized(), composed);
+}
+
+#[test]
+fn cancelled_ime_composition_leaves_no_history() {
+    let mut buffer = TextBuffer::from_str("seed", None);
+    buffer.set_cursor(Position::new(SourceLine::new(0), 4));
+    compose(&mut buffer, &["n", "ni"], "");
+    assert_eq!(buffer.to_string_normalized(), "seed");
+    assert!(buffer.undo_stack.is_empty());
+    assert!(!buffer.is_dirty());
+}
+
+#[test]
+fn undo_during_composition_removes_whole_composition() {
+    let mut buffer = TextBuffer::from_str("seed", None);
+    buffer.set_cursor(Position::new(SourceLine::new(0), 4));
+    buffer.begin_composition();
+    let mut marked = None;
+    for text in ["n", "ni"] {
+        marked = buffer.replace_and_mark_utf16(None, marked, text, None);
+    }
+    buffer.undo();
+    assert_eq!(buffer.to_string_normalized(), "seed");
+    assert!(buffer.undo_stack.is_empty());
+}
+
+#[test]
+fn ime_composition_across_lines_keeps_surrounding_lines() {
+    let mut buffer = TextBuffer::from_str("a\nb\nc\nd", None);
+    buffer.set_cursor(Position::new(SourceLine::new(1), 1));
+    compose(&mut buffer, &["x", "xy"], "甲\n乙");
+    assert_eq!(buffer.to_string_normalized(), "a\nb甲\n乙\nc\nd");
+    buffer.undo();
+    assert_eq!(buffer.to_string_normalized(), "a\nb\nc\nd");
+    buffer.redo();
+    assert_eq!(buffer.to_string_normalized(), "a\nb甲\n乙\nc\nd");
+}

@@ -567,6 +567,7 @@ impl TextInput {
 
     pub fn unmark_text(&mut self) {
         self.marked_range = None;
+        self.buffer.end_composition();
     }
 
     pub fn replace_text_in_utf16_range(&mut self, range_utf16: Option<Range<usize>>, text: &str) {
@@ -575,6 +576,7 @@ impl TextInput {
 
         let clean = self.sanitize_input(text);
         self.buffer.insert_text(&clean);
+        self.buffer.end_composition();
     }
 
     pub fn replace_and_mark_utf16_range(
@@ -585,12 +587,18 @@ impl TextInput {
     ) {
         let clean = self.sanitize_input(new_text);
         let fallback_marked = self.marked_range.clone();
+        if fallback_marked.is_none() {
+            self.buffer.begin_composition();
+        }
         self.marked_range = self.buffer.replace_and_mark_utf16(
             range_utf16,
             fallback_marked,
             &clean,
             new_selected_range,
         );
+        if self.marked_range.is_none() {
+            self.buffer.end_composition();
+        }
     }
 
     pub fn bounds_for_utf16_range(

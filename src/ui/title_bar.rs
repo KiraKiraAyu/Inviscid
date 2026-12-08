@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    RenderOnce, Styled, Window, WindowControlArea, div,
+    AnyElement, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    RenderOnce, Styled, Window, WindowControlArea, div, point, px,
 };
 
 use crate::platform::{should_render_client_window_controls, titlebar_left_padding};
@@ -19,6 +19,16 @@ pub struct WindowTitleBar {
 
 impl WindowTitleBar {
     pub const HEIGHT: Pixels = ControlHeight::XL;
+
+    /// Frame height of a native macOS traffic-light button.
+    const TRAFFIC_LIGHT_SIZE: Pixels = px(14.0);
+    /// Native traffic-light position that vertically centers the buttons within [`Self::HEIGHT`],
+    /// so they line up with the controls rendered in the left slot. The close button uses the
+    /// same inset from the left edge as from the top edge.
+    pub fn traffic_light_position() -> Point<Pixels> {
+        let inset = (Self::HEIGHT - Self::TRAFFIC_LIGHT_SIZE) / 2.0;
+        point(inset, inset)
+    }
 
     pub fn new() -> Self {
         Self {
@@ -87,5 +97,24 @@ impl RenderOnce for WindowTitleBar {
             .when(show_controls, |this| {
                 this.child(WindowControls::new(Self::HEIGHT))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traffic_lights_are_vertically_centered_in_titlebar() {
+        let pos = WindowTitleBar::traffic_light_position();
+        let bottom_gap = WindowTitleBar::HEIGHT - pos.y - WindowTitleBar::TRAFFIC_LIGHT_SIZE;
+        assert_eq!(pos.y, bottom_gap);
+        assert_eq!(pos.y, px(13.0));
+    }
+
+    #[test]
+    fn close_button_left_inset_matches_top_inset() {
+        let pos = WindowTitleBar::traffic_light_position();
+        assert_eq!(pos.x, pos.y);
     }
 }
