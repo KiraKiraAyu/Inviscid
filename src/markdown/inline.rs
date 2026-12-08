@@ -195,19 +195,13 @@ impl InlineSpan {
         cursor_col: usize,
         is_source_mode: bool,
     ) -> Cow<'_, str> {
-        let Some(math) = &self.math else {
-            return Cow::Borrowed(&self.text);
-        };
-
-        if self.math_is_disclosed(is_active_line, cursor_col, is_source_mode) {
-            return Cow::Borrowed(&self.text);
+        if self.math.is_some()
+            && !self.math_is_disclosed(is_active_line, cursor_col, is_source_mode)
+        {
+            return Cow::Borrowed("\u{fffc}");
         }
 
-        let placeholder_count = (math.rendered.width_milli_em as f32 * crate::math::MATH_SCALE
-            / 200.0)
-            .ceil()
-            .clamp(1.0, 3072.0) as usize;
-        Cow::Owned("\u{202f}".repeat(placeholder_count))
+        Cow::Borrowed(&self.text)
     }
 
     pub(crate) fn math_is_disclosed(
@@ -983,15 +977,12 @@ mod math_placeholder_tests {
     use super::parse_inline_spans;
 
     #[test]
-    fn inline_math_placeholder_reserves_scaled_formula_width() {
+    fn inline_math_placeholder_uses_atomic_object_replacement() {
         let spans = parse_inline_spans(r"$\omega$", 0);
         let span = spans.iter().find(|span| span.math.is_some()).unwrap();
-        let math = span.math.as_ref().unwrap();
-        let placeholder = span.rendered_text(false, 0, false);
-        let expected =
-            (math.rendered.width_milli_em as f32 * crate::math::MATH_SCALE / 200.0).ceil() as usize;
-
-        assert_eq!(placeholder.chars().count(), expected);
+        assert_eq!(span.rendered_text(false, 0, false), "\u{fffc}");
+        assert_eq!(span.rendered_text(true, 1, false), r"$\omega$");
+        assert_eq!(span.rendered_text(false, 0, true), r"$\omega$");
     }
 
     #[test]

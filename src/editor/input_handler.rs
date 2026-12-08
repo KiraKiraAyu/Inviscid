@@ -318,28 +318,17 @@ impl EntityInputHandler for Editor {
                     )
                     .with_selection_disclosure(sel_disc)
                     .with_ime_preedit(self.ime_preedit_on_line(start_pos.line));
-                    let (line_str, runs) = crate::editor::shaping::build_line_runs(
+                    let wrapped = crate::editor::shaping::shape_spans_with_atoms(
                         &cell.spans,
                         scx,
                         None,
+                        font_size,
+                        Some(cell_bounds.size.width),
+                        window.text_system(),
                         &window.text_style(),
-                    );
-                    let wrapped = if line_str.is_empty() {
-                        None
-                    } else {
-                        window
-                            .text_system()
-                            .shape_text(
-                                SharedString::from(line_str),
-                                font_size,
-                                &runs,
-                                Some(cell_bounds.size.width),
-                                None,
-                            )
-                            .ok()
-                            .and_then(|mut lines| lines.pop())
-                            .map(std::sync::Arc::new)
-                    };
+                    )
+                    .and_then(|mut lines| lines.pop())
+                    .map(std::sync::Arc::new);
                     let visual_lines = wrapped
                         .as_ref()
                         .map_or(1, |wl| wl.wrap_boundaries.len() + 1);

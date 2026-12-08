@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::markdown::InlineSpan;
 use crate::theme::Theme;
 
-use super::runs::{LineShapingContext, build_line_runs};
+use super::runs::{LineShapingContext, build_line_runs_for_font_size};
 
 const SHAPED_ROW_CACHE_LIMIT: usize = 512;
 
@@ -163,6 +163,33 @@ impl ShapedRowCache {
     }
 }
 
+pub(crate) fn shape_spans_with_atoms(
+    spans: &[InlineSpan],
+    scx: LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    font_size: Pixels,
+    wrap_width: Option<Pixels>,
+    text_system: &Arc<WindowTextSystem>,
+    base_style: &TextStyle,
+) -> Option<Vec<WrappedLine>> {
+    let prepared =
+        build_line_runs_for_font_size(spans, scx, hovered_link_range, font_size, base_style);
+    if prepared.text.is_empty() || prepared.runs.is_empty() {
+        return Some(Vec::new());
+    }
+    text_system
+        .shape_text_with_atoms(
+            prepared.text.into(),
+            font_size,
+            &prepared.runs,
+            &prepared.inline_atoms,
+            wrap_width,
+            None,
+        )
+        .ok()
+        .map(|lines| lines.into_iter().collect())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shape_line_or_cached(
     key: &ShapedLineKey,
@@ -181,22 +208,25 @@ pub(crate) fn shape_line_or_cached(
         return Some(hit);
     }
 
-    let (line_str, runs) = build_line_runs(spans, scx, hovered_link_range, base_style);
-    let entry = if line_str.is_empty() || runs.is_empty() {
-        CachedShapedLine {
-            wrapped_line: None,
-            visual_lines: 1,
-        }
-    } else {
-        let shaped = text_system
-            .shape_text(line_str.into(), font_size, &runs, wrap_width, None)
-            .ok()?;
-        let mut iter = shaped.into_iter();
-        let wrapped_line = iter.next()?;
+    let shaped = shape_spans_with_atoms(
+        spans,
+        scx,
+        hovered_link_range,
+        font_size,
+        wrap_width,
+        text_system,
+        base_style,
+    )?;
+    let entry = if let Some(wrapped_line) = shaped.into_iter().next() {
         let visual_lines = wrapped_line.wrap_boundaries.len() + 1;
         CachedShapedLine {
             wrapped_line: Some(Arc::new(wrapped_line)),
             visual_lines,
+        }
+    } else {
+        CachedShapedLine {
+            wrapped_line: None,
+            visual_lines: 1,
         }
     };
 

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use crate::markdown::{InlineSpan, ParsedLine};
 use crate::theme::Theme;
 
-use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached};
+use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached, shape_spans_with_atoms};
 use super::runs::{
-    LineShapingContext, build_line_runs, raw_col_to_visible_byte_with_selection,
+    LineShapingContext, raw_col_to_visible_byte_with_selection,
     visible_byte_to_raw_col_with_selection,
 };
 use super::wrap::table_cell_font_metrics_for;
@@ -92,9 +92,18 @@ pub fn calculate_pos_from_col(
         return Point::default();
     }
 
-    let (line_str, runs) = build_line_runs(&parsed.spans, scx, None, &window.text_style());
-
-    if line_str.is_empty() || runs.is_empty() {
+    let Some(lines) = shape_spans_with_atoms(
+        &parsed.spans,
+        scx,
+        None,
+        font_size,
+        wrap_width,
+        window.text_system(),
+        &window.text_style(),
+    ) else {
+        return Point::default();
+    };
+    if lines.is_empty() {
         return Point::default();
     }
 
@@ -107,20 +116,13 @@ pub fn calculate_pos_from_col(
         scx.is_selection_disclosure,
     );
 
-    let shaped_lines =
-        window
-            .text_system()
-            .shape_text(line_str.into(), font_size, &runs, wrap_width, None);
-
-    if let Ok(lines) = shaped_lines {
-        let mut y_offset = px(0.0);
-        for line in lines.iter() {
-            if let Some(pos) = line.position_for_index(target_byte, line_height) {
-                return point(pos.x, y_offset + pos.y);
-            }
-            let num_v = line.wrap_boundaries.len() + 1;
-            y_offset += line_height * (num_v as f32);
+    let mut y_offset = px(0.0);
+    for line in lines.iter() {
+        if let Some(pos) = line.position_for_index(target_byte, line_height) {
+            return point(pos.x, y_offset + pos.y);
         }
+        let num_v = line.wrap_boundaries.len() + 1;
+        y_offset += line_height * (num_v as f32);
     }
 
     Point::default()
@@ -140,8 +142,18 @@ pub fn get_visual_line_info(
         return (0, 1);
     }
 
-    let (line_str, runs) = build_line_runs(&parsed.spans, scx, None, &window.text_style());
-    if line_str.is_empty() || runs.is_empty() {
+    let Some(lines) = shape_spans_with_atoms(
+        &parsed.spans,
+        scx,
+        None,
+        font_size,
+        wrap_width,
+        window.text_system(),
+        &window.text_style(),
+    ) else {
+        return (0, 1);
+    };
+    if lines.is_empty() {
         return (0, 1);
     }
 
@@ -154,37 +166,26 @@ pub fn get_visual_line_info(
         scx.is_selection_disclosure,
     );
 
-    let shaped_lines =
-        window
-            .text_system()
-            .shape_text(line_str.into(), font_size, &runs, wrap_width, None);
+    let total_visual_lines = lines
+        .iter()
+        .map(|l| l.wrap_boundaries.len() + 1)
+        .sum::<usize>()
+        .max(1);
 
-    if let Ok(lines) = shaped_lines
-        && !lines.is_empty()
-    {
-        let total_visual_lines = lines
-            .iter()
-            .map(|l| l.wrap_boundaries.len() + 1)
-            .sum::<usize>()
-            .max(1);
-
-        let mut visual_offset = 0;
-        for line in lines.iter() {
-            let num_wrap = line.wrap_boundaries.len() + 1;
-            if let Some(pos) = line.position_for_index(target_byte, line_height) {
-                let v_idx = if line_height > px(0.0) {
-                    ((pos.y / line_height).round() as usize).min(num_wrap.saturating_sub(1))
-                } else {
-                    0
-                };
-                return (visual_offset + v_idx, total_visual_lines);
-            }
-            visual_offset += num_wrap;
+    let mut visual_offset = 0;
+    for line in lines.iter() {
+        let num_wrap = line.wrap_boundaries.len() + 1;
+        if let Some(pos) = line.position_for_index(target_byte, line_height) {
+            let v_idx = if line_height > px(0.0) {
+                ((pos.y / line_height).round() as usize).min(num_wrap.saturating_sub(1))
+            } else {
+                0
+            };
+            return (visual_offset + v_idx, total_visual_lines);
         }
-        return (total_visual_lines.saturating_sub(1), total_visual_lines);
+        visual_offset += num_wrap;
     }
-
-    (0, 1)
+    (total_visual_lines.saturating_sub(1), total_visual_lines)
 }
 
 /// Layout and alignment geometry context for inline spans
@@ -283,9 +284,19 @@ fn calculate_col_from_spans(
         return 0;
     }
 
-    let (line_str, runs) = build_line_runs(spans, lcx.scx, None, &window.text_style());
+    let Some(lines) = shape_spans_with_atoms(
+        spans,
+        lcx.scx,
+        None,
+        lcx.font_size,
+        lcx.wrap_width,
+        window.text_system(),
+        &window.text_style(),
+    ) else {
+        return 0;
+    };
 
-    if line_str.is_empty() || runs.is_empty() {
+    if lines.is_empty() {
         return if lcx.scx.is_source {
             0
         } else {
@@ -293,41 +304,28 @@ fn calculate_col_from_spans(
         };
     }
 
-    let shaped_lines = window.text_system().shape_text(
-        line_str.into(),
-        lcx.font_size,
-        &runs,
-        lcx.wrap_width,
-        None,
-    );
+    let mut remaining_y = relative_point.y.max(px(0.0));
+    let mut chosen_line = &lines[0];
+    let mut byte_offset = 0;
 
-    let closest_byte = match shaped_lines {
-        Ok(lines) if !lines.is_empty() => {
-            let mut remaining_y = relative_point.y.max(px(0.0));
-            let mut chosen_line = &lines[0];
-            let mut byte_offset = 0;
-
-            for line in lines.iter() {
-                let num_v = line.wrap_boundaries.len() + 1;
-                let line_h = lcx.line_height * (num_v as f32);
-                if remaining_y < line_h || std::ptr::eq(line, lines.last().unwrap()) {
-                    chosen_line = line;
-                    break;
-                }
-                remaining_y -= line_h;
-                byte_offset += line.unwrapped_layout.len;
-            }
-
-            byte_offset
-                + closest_visible_byte_in_wrapped_line(
-                    point(relative_point.x, remaining_y),
-                    chosen_line,
-                    lcx.line_height,
-                    lcx.align_x,
-                )
+    for line in lines.iter() {
+        let num_v = line.wrap_boundaries.len() + 1;
+        let line_h = lcx.line_height * (num_v as f32);
+        if remaining_y < line_h || std::ptr::eq(line, lines.last().unwrap()) {
+            chosen_line = line;
+            break;
         }
-        _ => 0,
-    };
+        remaining_y -= line_h;
+        byte_offset += line.unwrapped_layout.len;
+    }
+
+    let closest_byte = byte_offset
+        + closest_visible_byte_in_wrapped_line(
+            point(relative_point.x, remaining_y),
+            chosen_line,
+            lcx.line_height,
+            lcx.align_x,
+        );
 
     visible_byte_to_raw_col_with_selection(
         closest_byte,
@@ -429,12 +427,15 @@ fn compute_table_cell_align_x(
     align: crate::markdown::TableAlignment,
     window: &mut Window,
 ) -> Pixels {
-    let (line_str, runs) = build_line_runs(spans, scx, None, &window.text_style());
-    if let Ok(lines) =
-        window
-            .text_system()
-            .shape_text(line_str.into(), font_size, &runs, Some(inner_cell_w), None)
-        && let Some(wrapped_line) = lines.first()
+    if let Some(lines) = shape_spans_with_atoms(
+        spans,
+        scx,
+        None,
+        font_size,
+        Some(inner_cell_w),
+        window.text_system(),
+        &window.text_style(),
+    ) && let Some(wrapped_line) = lines.first()
     {
         table_align_offset(inner_cell_w, wrapped_line.unwrapped_layout.width, align)
     } else {
@@ -558,23 +559,15 @@ fn find_link_at_spans(
         return None;
     }
 
-    let (line_str, runs) = build_line_runs(spans, lcx.scx, None, &window.text_style());
-
-    if line_str.is_empty() || runs.is_empty() {
-        return None;
-    }
-
-    let shaped_lines = window.text_system().shape_text(
-        line_str.into(),
-        lcx.font_size,
-        &runs,
-        lcx.wrap_width,
+    let lines = shape_spans_with_atoms(
+        spans,
+        lcx.scx,
         None,
-    );
-
-    let Ok(lines) = shaped_lines else {
-        return None;
-    };
+        lcx.font_size,
+        lcx.wrap_width,
+        window.text_system(),
+        &window.text_style(),
+    )?;
     let wrapped_line = lines.first()?;
 
     find_link_in_wrapped_line(

@@ -6108,11 +6108,11 @@ fn wrapped_paragraph_with_inline_math_does_not_multiply_math_height_per_line() {
     use crate::editor::geometry::resolve_line_text_spec;
     use crate::editor::layout::{LineLayoutContext, get_line_layout_height};
     use crate::editor::shaping::{
-        LineShapingContext, build_line_runs, calculate_visual_lines_with_runs, math_render_size,
+        LineShapingContext, calculate_visual_lines_for_spans, math_render_size,
     };
     use crate::markdown::MarkdownScanner;
     use crate::theme::DEFAULT_THEME;
-    use gpui::{TextStyle, font};
+    use gpui::font;
 
     let text = r"This paragraph wraps across multiple lines with $\frac{\sum_{i=1}^n x_i^2}{\prod_{j=1}^m y_j}$ trailing words for wrapping check.";
     let lines = vec![text.to_string()];
@@ -6129,10 +6129,10 @@ fn wrapped_paragraph_with_inline_math_does_not_multiply_math_height_per_line() {
         &DEFAULT_THEME,
     );
     let scx = LineShapingContext::new(&DEFAULT_THEME, None, false, false, 0);
-    let (line_str, runs) = build_line_runs(&parsed[0].spans, scx, None, &TextStyle::default());
-    let visual_lines = calculate_visual_lines_with_runs(
-        &line_str,
-        &runs,
+    let visual_lines = calculate_visual_lines_for_spans(
+        &parsed[0].spans,
+        scx,
+        None,
         font(crate::platform::platform_ui_font()),
         spec.font_size,
         spec.available_width,
@@ -8404,4 +8404,157 @@ fn test_blockquote_up_arrow_skips_collapsed_separator_without_phantom_line(
             });
         });
     }
+}
+
+#[gpui::test]
+fn inline_math_atoms_wrap_atomically_and_render_at_consistent_scale(cx: &mut gpui::TestAppContext) {
+    use crate::buffer::{Position, TextBuffer};
+    use crate::config::AppConfig;
+    use crate::editor::Editor;
+    use crate::editor::shaping::{collect_math_runs, math_paints_for_row, math_render_size};
+    use crate::markdown::MarkdownScanner;
+    use crate::theme::ThemeManager;
+    use gpui::{point, px};
+
+    let config = AppConfig::default();
+    let theme_manager = ThemeManager::from_config(&config);
+    cx.update(|cx| {
+        cx.set_global(theme_manager);
+        cx.set_global(config);
+    });
+
+    let paragraph = "例如，若浮点乘法占某程序总耗时的 40% （$p = 0.4$），即便投入大量芯片面积把乘法器加速 10 倍，整体加速比也仅为 $1/(0.6 + 0.04) \\approx 1.56$ 倍；哪怕把乘法耗时彻底压缩为 0，整体最多只能提速 $1/0.6 \\approx 1.67$ 倍。";
+    let doc = format!("{paragraph}\n\nNext line\n");
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(2), 0));
+        window.focus(&ed.focus_handle);
+        ed
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            let line = SourceLine::new(0);
+            let painted = ed
+                .painted_line_geometry(line, false)
+                .expect("painted geometry for inline math paragraph");
+            let wrapped = painted
+                .wrapped_line
+                .as_ref()
+                .expect("wrapped line for inline math paragraph");
+
+            let parsed = MarkdownScanner::scan_source(&[paragraph.to_string()]);
+            let spans = &parsed[0].spans;
+            let math_runs = collect_math_runs(spans, false, 0, false, false);
+            assert_eq!(math_runs.len(), 3);
+
+            let font_size = px(ed.font_size);
+            let line_height = painted.line_height;
+            let paints = math_paints_for_row(
+                &math_runs,
+                wrapped,
+                painted.text_bounds.origin,
+                px(0.0),
+                painted.text_bounds.size.width,
+                font_size,
+                line_height,
+                gpui::black(),
+                false,
+            );
+            assert_eq!(paints.len(), 3);
+
+            // 1. Every inline formula reserves its exact scaled width and paints unshrunk,
+            //    never splitting across visual rows.
+            for ((math, range), paint) in math_runs.iter().zip(paints.iter()) {
+                let expected = math_render_size(&math.rendered, font_size);
+                let start_x = wrapped.unwrapped_layout.x_for_index(range.start);
+                let end_x = wrapped.unwrapped_layout.x_for_index(range.end);
+                assert!(
+                    (f32::from(end_x - start_x) - f32::from(expected.width)).abs() < 0.05,
+                    "reserved width mismatch for {}: got {:?}, expected {:?}",
+                    math.tex,
+                    end_x - start_x,
+                    expected.width
+                );
+                assert_eq!(paint.bounds.size, expected);
+
+                let start_pos = wrapped
+                    .span_start_position_for_index(range.start, line_height)
+                    .expect("start pos");
+                let end_pos = wrapped
+                    .position_for_index(range.end, line_height)
+                    .expect("end pos");
+                assert_eq!(
+                    start_pos.y, end_pos.y,
+                    "inline formula `{}` must never split across wrapped rows",
+                    math.tex
+                );
+            }
+
+            // 2. Narrow the wrap width right before the 2nd formula (`1/(0.6 + 0.04) \approx 1.56`)
+            //    so it must wrap as an atomic block to row 1 at x = 0 with no leading blank gap.
+            let second_range = &math_runs[1].1;
+            let second_start_x = wrapped.unwrapped_layout.x_for_index(second_range.start);
+            let second_end_x = wrapped.unwrapped_layout.x_for_index(second_range.end);
+            let tight_wrap = second_start_x + (second_end_x - second_start_x) * 0.5;
+            let scx = crate::editor::shaping::LineShapingContext::new(
+                &crate::theme::DEFAULT_THEME,
+                None,
+                false,
+                false,
+                0,
+            );
+            let tight_lines = crate::editor::shaping::shape_spans_with_atoms(
+                spans,
+                scx,
+                None,
+                font_size,
+                Some(tight_wrap),
+                window.text_system(),
+                &window.text_style(),
+            )
+            .expect("tight shaping");
+            let tight_wrapped = &tight_lines[0];
+
+            let wrapped_start = tight_wrapped
+                .span_start_position_for_index(second_range.start, line_height)
+                .unwrap();
+            let wrapped_end = tight_wrapped
+                .position_for_index(second_range.end, line_height)
+                .unwrap();
+            assert_eq!(wrapped_start.y, line_height);
+            assert_eq!(wrapped_end.y, line_height);
+            assert_eq!(
+                wrapped_start.x,
+                px(0.0),
+                "wrapped inline formula must start flush-left without leading gap"
+            );
+            assert!(
+                (f32::from(wrapped_end.x)
+                    - f32::from(math_render_size(&math_runs[1].0.rendered, font_size).width))
+                .abs()
+                    < 0.05
+            );
+
+            let tight_paints = math_paints_for_row(
+                &math_runs,
+                tight_wrapped,
+                point(px(0.0), px(0.0)),
+                px(0.0),
+                tight_wrap,
+                font_size,
+                line_height,
+                gpui::black(),
+                false,
+            );
+            assert_eq!(tight_paints[1].bounds.origin.x, px(0.0));
+            assert!(tight_paints[1].bounds.origin.y >= line_height);
+            assert_eq!(
+                tight_paints[1].bounds.size,
+                math_render_size(&math_runs[1].0.rendered, font_size)
+            );
+        });
+    });
 }

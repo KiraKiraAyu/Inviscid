@@ -15,8 +15,8 @@ use super::super::{LineHighlight, LineRenderContext};
 use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached};
 use super::calculate_caret_size;
 use super::hit_test::table_align_offset;
-use super::runs::{LineShapingContext, build_line_runs, raw_col_to_visible_byte_with_selection};
-use super::wrap::{calculate_visual_lines_with_runs, math_render_size, math_vertical_offset};
+use super::runs::{LineShapingContext, raw_col_to_visible_byte_with_selection};
+use super::wrap::{calculate_visual_lines_for_spans, math_render_size, math_vertical_offset};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RangeTail {
@@ -340,13 +340,13 @@ fn paint_shaped_text(
     }
 }
 
-struct MathPaint {
-    bounds: Bounds<Pixels>,
+pub(crate) struct MathPaint {
+    pub(crate) bounds: Bounds<Pixels>,
     asset_path: SharedString,
     color: Hsla,
 }
 
-fn collect_math_runs(
+pub(crate) fn collect_math_runs(
     spans: &[InlineSpan],
     is_active_line: bool,
     cursor_col: usize,
@@ -381,7 +381,7 @@ fn collect_math_runs(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn math_paints_for_row(
+pub(crate) fn math_paints_for_row(
     math_runs: &[(MathSpan, Range<usize>)],
     wrapped_line: &WrappedLine,
     origin: Point<Pixels>,
@@ -395,33 +395,17 @@ fn math_paints_for_row(
     math_runs
         .iter()
         .filter_map(|(math, range)| {
-            let start = wrapped_line.position_for_index(range.start, line_height)?;
-            let end = wrapped_line.position_for_index(range.end, line_height)?;
+            let start = wrapped_line.span_start_position_for_index(range.start, line_height)?;
             let rendered_size = math_render_size(&math.rendered, font_size);
-            let intrinsic_width = rendered_size.width;
+            let width = rendered_size.width;
             let height = rendered_size.height;
             let centered = math.is_display && center_display;
-            let reserved_width = if start.y == end.y {
-                (end.x - start.x).max(px(1.0))
-            } else {
-                intrinsic_width
-            };
-            let width = if centered {
-                intrinsic_width
-            } else {
-                reserved_width
-            };
             let x = if centered {
                 ((content_width - width) / 2.0).max(px(0.0))
             } else {
                 align_x + start.x
             };
             let y = origin.y + start.y + math_vertical_offset(line_height, height);
-            let _reserved_width = if start.y == end.y {
-                (end.x - start.x).max(px(1.0))
-            } else {
-                width
-            };
 
             Some(MathPaint {
                 bounds: Bounds::new(point(origin.x + x, y), size(width, height)),
@@ -538,15 +522,10 @@ pub fn render_shaped_line(
         {
             cached.visual_lines
         } else {
-            let (line_str_for_measuring, runs_for_measuring) = build_line_runs(
+            calculate_visual_lines_for_spans(
                 &spans,
                 scx_measure,
                 hovered_link_range,
-                &TextStyle::default(),
-            );
-            calculate_visual_lines_with_runs(
-                &line_str_for_measuring,
-                &runs_for_measuring,
                 font,
                 font_size,
                 available_width,

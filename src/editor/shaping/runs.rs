@@ -221,16 +221,46 @@ fn char_offset_to_byte(s: &str, char_idx: usize) -> usize {
         .map_or(s.len(), |(byte_idx, _)| byte_idx)
 }
 
+/// Styled runs and atomic inline-object advances prepared for GPUI shaping.
+pub(crate) struct PreparedLineRuns {
+    pub text: String,
+    pub runs: Vec<TextRun>,
+    pub inline_atoms: Vec<InlineAtom>,
+}
+
+#[cfg(test)]
 pub fn build_line_runs(
     spans: &[InlineSpan],
     scx: LineShapingContext,
     hovered_link_range: Option<(usize, usize)>,
     base_style: &TextStyle,
 ) -> (String, Vec<TextRun>) {
+    let prepared = build_line_runs_impl(spans, scx, hovered_link_range, None, base_style);
+    (prepared.text, prepared.runs)
+}
+
+pub(crate) fn build_line_runs_for_font_size(
+    spans: &[InlineSpan],
+    scx: LineShapingContext,
+    hovered_link_range: Option<(usize, usize)>,
+    font_size: Pixels,
+    base_style: &TextStyle,
+) -> PreparedLineRuns {
+    build_line_runs_impl(spans, scx, hovered_link_range, Some(font_size), base_style)
+}
+
+fn build_line_runs_impl(
+    spans: &[InlineSpan],
+    scx: LineShapingContext,
+    hovered_link_range: Option<(usize, usize)>,
+    font_size: Option<Pixels>,
+    base_style: &TextStyle,
+) -> PreparedLineRuns {
     #[cfg(test)]
     preparation_metrics::record();
     let mut line_str = String::new();
     let mut runs = Vec::new();
+    let mut inline_atoms = Vec::new();
 
     for span in spans {
         let is_visible = span.is_visible_for_selection(
@@ -248,8 +278,19 @@ pub fn build_line_runs(
             continue;
         }
 
+        let span_byte_start = line_str.len();
         let span_byte_len = rendered_text.len();
         line_str.push_str(&rendered_text);
+
+        let is_undisclosed_math =
+            !span.math_is_disclosed(scx.is_active_caret, scx.cursor_col, scx.is_source);
+        if let (Some(fs), true, Some(math)) = (font_size, is_undisclosed_math, span.math.as_ref()) {
+            inline_atoms.push(InlineAtom {
+                start: span_byte_start,
+                end: span_byte_start + span_byte_len,
+                width: super::wrap::math_render_size(&math.rendered, fs).width,
+            });
+        }
 
         let mut font = base_style.font();
         let mut color = scx.override_color.unwrap_or(scx.theme.text_primary);
@@ -392,5 +433,9 @@ pub fn build_line_runs(
         });
     }
 
-    (line_str, runs)
+    PreparedLineRuns {
+        text: line_str,
+        runs,
+        inline_atoms,
+    }
 }

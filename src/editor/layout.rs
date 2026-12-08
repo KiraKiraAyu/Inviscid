@@ -498,8 +498,7 @@ pub fn get_line_layout_height(
         table_row_margin,
     };
     use crate::editor::shaping::{
-        LineShapingContext, build_line_runs, calculate_visual_lines_with_runs,
-        effective_content_width,
+        LineShapingContext, calculate_visual_lines_for_spans, effective_content_width,
     };
 
     let spec = resolve_line_text_spec(
@@ -527,10 +526,10 @@ pub fn get_line_layout_height(
         .with_monospace(spec.shaping_mode.is_monospace())
         .with_selection_disclosure(lcx.is_selection_disclosure)
         .with_ime_preedit(lcx.ime_preedit_cols);
-        let (line_str, runs) = build_line_runs(&parsed.spans, scx, None, &TextStyle::default());
-        let visual_lines = calculate_visual_lines_with_runs(
-            &line_str,
-            &runs,
+        let visual_lines = calculate_visual_lines_for_spans(
+            &parsed.spans,
+            scx,
+            None,
             font,
             spec.font_size,
             available_w,
@@ -552,10 +551,10 @@ pub fn get_line_layout_height(
         .with_monospace(true)
         .with_selection_disclosure(lcx.is_selection_disclosure)
         .with_ime_preedit(lcx.ime_preedit_cols);
-        let (line_str, runs) = build_line_runs(&parsed.spans, scx, None, &TextStyle::default());
-        let visual_lines = calculate_visual_lines_with_runs(
-            &line_str,
-            &runs,
+        let visual_lines = calculate_visual_lines_for_spans(
+            &parsed.spans,
+            scx,
+            None,
             font(crate::platform::platform_monospace_font()),
             spec.font_size,
             available_w,
@@ -577,10 +576,10 @@ pub fn get_line_layout_height(
         .with_selection_disclosure(lcx.is_selection_disclosure)
         .with_ime_preedit(lcx.ime_preedit_cols)
         .with_heading(is_heading);
-        let (line_str, runs) = build_line_runs(&parsed.spans, scx, None, &TextStyle::default());
-        let visual_lines = calculate_visual_lines_with_runs(
-            &line_str,
-            &runs,
+        let visual_lines = calculate_visual_lines_for_spans(
+            &parsed.spans,
+            scx,
+            None,
             font,
             spec.font_size,
             available_w,
@@ -683,11 +682,10 @@ pub fn get_line_layout_height(
             )
             .with_monospace(spec.shaping_mode.is_monospace())
             .with_ime_preedit(lcx.ime_preedit_cols);
-            let (source, source_runs) =
-                build_line_runs(&parsed.spans, source_scx, None, &TextStyle::default());
-            let source_visual_lines = calculate_visual_lines_with_runs(
-                &source,
-                &source_runs,
+            let source_visual_lines = calculate_visual_lines_for_spans(
+                &parsed.spans,
+                source_scx,
+                None,
                 font(crate::platform::platform_monospace_font()),
                 spec.font_size,
                 spec.available_width,

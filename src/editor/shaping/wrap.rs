@@ -10,7 +10,7 @@ use crate::theme::Theme;
 
 use super::QUOTE_GUTTER;
 use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached};
-use super::runs::{LineShapingContext, build_line_runs};
+use super::runs::{LineShapingContext, build_line_runs_for_font_size};
 
 #[inline]
 pub fn quote_content_indent_px(parsed: &ParsedLine, space_width: Pixels) -> Pixels {
@@ -126,6 +126,63 @@ pub fn calculate_visual_lines_with_runs(
     text_system: Option<&Arc<WindowTextSystem>>,
     is_monospace: bool,
 ) -> usize {
+    calculate_visual_lines_with_atoms(
+        text,
+        runs,
+        &[],
+        font,
+        font_size,
+        available_width,
+        soft_wrap,
+        text_system,
+        is_monospace,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn calculate_visual_lines_for_spans(
+    spans: &[crate::markdown::InlineSpan],
+    scx: LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    font: Font,
+    font_size: Pixels,
+    available_width: Pixels,
+    soft_wrap: bool,
+    text_system: Option<&Arc<WindowTextSystem>>,
+    is_monospace: bool,
+) -> usize {
+    let prepared = build_line_runs_for_font_size(
+        spans,
+        scx,
+        hovered_link_range,
+        font_size,
+        &TextStyle::default(),
+    );
+    calculate_visual_lines_with_atoms(
+        &prepared.text,
+        &prepared.runs,
+        &prepared.inline_atoms,
+        font,
+        font_size,
+        available_width,
+        soft_wrap,
+        text_system,
+        is_monospace,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn calculate_visual_lines_with_atoms(
+    text: &str,
+    runs: &[TextRun],
+    inline_atoms: &[InlineAtom],
+    font: Font,
+    font_size: Pixels,
+    available_width: Pixels,
+    soft_wrap: bool,
+    text_system: Option<&Arc<WindowTextSystem>>,
+    is_monospace: bool,
+) -> usize {
     if !soft_wrap || text.is_empty() || available_width <= px(0.0) {
         return 1;
     }
@@ -145,10 +202,11 @@ pub fn calculate_visual_lines_with_runs(
         } else {
             runs
         };
-        match ts.shape_text(
+        match ts.shape_text_with_atoms(
             SharedString::from(text.to_string()),
             font_size,
             runs,
+            inline_atoms,
             Some(available_width),
             None,
         ) {
@@ -168,9 +226,10 @@ pub fn calculate_visual_lines_with_runs(
         }
     }
 
-    calculate_wrapped_visual_lines_with_runs_fallback(
+    calculate_wrapped_visual_lines_with_atoms_fallback(
         text,
         runs,
+        inline_atoms,
         font_size,
         available_width,
         soft_wrap,
@@ -182,6 +241,26 @@ pub fn calculate_visual_lines_with_runs(
 pub fn calculate_wrapped_visual_lines_with_runs_fallback(
     text: &str,
     runs: &[TextRun],
+    font_size: Pixels,
+    available_width: Pixels,
+    soft_wrap: bool,
+    fallback_is_monospace: bool,
+) -> usize {
+    calculate_wrapped_visual_lines_with_atoms_fallback(
+        text,
+        runs,
+        &[],
+        font_size,
+        available_width,
+        soft_wrap,
+        fallback_is_monospace,
+    )
+}
+
+fn calculate_wrapped_visual_lines_with_atoms_fallback(
+    text: &str,
+    runs: &[TextRun],
+    inline_atoms: &[InlineAtom],
     font_size: Pixels,
     available_width: Pixels,
     soft_wrap: bool,
@@ -211,8 +290,30 @@ pub fn calculate_wrapped_visual_lines_with_runs_fallback(
 
     let mut current_run_idx = 0;
     let mut current_run_end = runs.first().map(|r| r.len).unwrap_or(text.len());
+    let mut next_atom_idx = 0;
 
     for (byte_ix, c) in text.char_indices() {
+        while next_atom_idx < inline_atoms.len() && inline_atoms[next_atom_idx].end <= byte_ix {
+            next_atom_idx += 1;
+        }
+        if let Some(atom) = inline_atoms.get(next_atom_idx)
+            && byte_ix >= atom.start
+            && byte_ix < atom.end
+        {
+            if byte_ix == atom.start {
+                let atom_w = f32::from(atom.width).max(0.0);
+                current_line_w += pending_word_w;
+                pending_word_w = 0.0;
+                if current_line_w > 0.0 && current_line_w + atom_w > avail {
+                    visual_lines += 1;
+                    current_line_w = atom_w;
+                } else {
+                    current_line_w += atom_w;
+                }
+            }
+            continue;
+        }
+
         while byte_ix >= current_run_end && current_run_idx + 1 < runs.len() {
             current_run_idx += 1;
             current_run_end += runs[current_run_idx].len;
@@ -415,11 +516,10 @@ pub(crate) fn calculate_table_row_height_cached(
             ) {
                 cached.visual_lines
             } else {
-                let (cell_text, runs) =
-                    build_line_runs(&cell.spans, scx, hovered_link_range, &TextStyle::default());
-                calculate_visual_lines_with_runs(
-                    &cell_text,
-                    &runs,
+                calculate_visual_lines_for_spans(
+                    &cell.spans,
+                    scx,
+                    hovered_link_range,
                     cell_font.clone(),
                     font_size,
                     inner_cell_w,
@@ -429,11 +529,10 @@ pub(crate) fn calculate_table_row_height_cached(
                 )
             }
         } else {
-            let (cell_text, runs) =
-                build_line_runs(&cell.spans, scx, hovered_link_range, &TextStyle::default());
-            calculate_visual_lines_with_runs(
-                &cell_text,
-                &runs,
+            calculate_visual_lines_for_spans(
+                &cell.spans,
+                scx,
+                hovered_link_range,
                 cell_font.clone(),
                 font_size,
                 inner_cell_w,

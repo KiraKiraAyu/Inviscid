@@ -33,8 +33,13 @@ pub(crate) fn parse_heading_line(raw_line: &str, quote_prefix: usize) -> Option<
     }
 
     let spans = super::inline::parse_inline_spans_with_render(content, 0, false);
-    let mut visible = String::with_capacity(content.len());
-    for span in &spans {
+    let visible = visible_heading_text(&spans);
+    Some((level, clean_heading_title(&visible)))
+}
+
+fn visible_heading_text(spans: &[super::inline::InlineSpan]) -> String {
+    let mut visible = String::new();
+    for span in spans {
         if span.is_visible_for_selection(false, 0, false, false) {
             if let Some(math) = &span.math {
                 visible.push_str(&math.source);
@@ -43,7 +48,7 @@ pub(crate) fn parse_heading_line(raw_line: &str, quote_prefix: usize) -> Option<
             }
         }
     }
-    Some((level, clean_heading_title(&visible)))
+    visible
 }
 
 /// Only headings need single-line parsing; body rows stay in the source Rope.
@@ -90,7 +95,7 @@ pub(crate) fn collect_indexed_headings<'a>(
             return None;
         };
 
-        let title = clean_heading_title(&parsed.visible_text(false, 0, false));
+        let title = clean_heading_title(&visible_heading_text(&parsed.spans));
         let base_anchor = slugify(&title);
         let count = anchor_counts.entry(base_anchor.clone()).or_insert(0);
         *count += 1;

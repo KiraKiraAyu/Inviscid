@@ -1,0 +1,507 @@
+diff --git a/src/text_system.rs b/src/text_system.rs
+index 85a3133..694ce7d 100644
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -413,9 +413,23 @@ impl WindowTextSystem {
+         runs: &[TextRun],
+         wrap_width: Option<Pixels>,
+         line_clamp: Option<usize>,
++    ) -> Result<SmallVec<[WrappedLine; 1]>> {
++        self.shape_text_with_atoms(text, font_size, runs, &[], wrap_width, line_clamp)
++    }
++
++    /// Shape a multi line string of text while reserving exact horizontal advances for `inline_atoms`.
++    pub fn shape_text_with_atoms(
++        &self,
++        text: SharedString,
++        font_size: Pixels,
++        runs: &[TextRun],
++        inline_atoms: &[InlineAtom],
++        wrap_width: Option<Pixels>,
++        line_clamp: Option<usize>,
+     ) -> Result<SmallVec<[WrappedLine; 1]>> {
+         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
+         let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
++        let mut line_atoms = SmallVec::<[InlineAtom; 2]>::new();
+ 
+         let mut lines = SmallVec::new();
+         let mut line_start = 0;
+@@ -424,8 +438,19 @@ impl WindowTextSystem {
+ 
+         let mut process_line = |line_text: SharedString| {
+             font_runs.clear();
++            line_atoms.clear();
+             let line_end = line_start + line_text.len();
+ 
++            for atom in inline_atoms {
++                if atom.start >= line_start && atom.end <= line_end && atom.start < atom.end {
++                    line_atoms.push(InlineAtom {
++                        start: atom.start - line_start,
++                        end: atom.end - line_start,
++                        width: atom.width,
++                    });
++                }
++            }
++
+             let mut decoration_runs = SmallVec::<[DecorationRun; 32]>::new();
+             let mut run_start = line_start;
+             while run_start < line_end {
+@@ -476,10 +501,11 @@ impl WindowTextSystem {
+                 run_start += run_len_within_line;
+             }
+ 
+-            let layout = self.line_layout_cache.layout_wrapped_line(
++            let layout = self.line_layout_cache.layout_wrapped_line_with_atoms(
+                 &line_text,
+                 font_size,
+                 &font_runs,
++                &line_atoms,
+                 wrap_width,
+                 Some(max_wrap_lines - wrapped_lines),
+             );
+diff --git a/src/text_system/line.rs b/src/text_system/line.rs
+index 504a158..60a3c25 100644
+--- a/src/text_system/line.rs
++++ b/src/text_system/line.rs
+@@ -367,7 +367,9 @@ fn paint_line(
+                 };
+ 
+                 let content_mask = window.content_mask();
+-                if max_glyph_bounds.intersects(&content_mask.bounds) {
++                if glyph.id != crate::INLINE_ATOM_GLYPH_ID
++                    && max_glyph_bounds.intersects(&content_mask.bounds)
++                {
+                     if glyph.is_emoji {
+                         window.paint_emoji(
+                             glyph_origin + baseline_offset,
+diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
+index 375a9bd..ff27a4e 100644
+--- a/src/text_system/line_layout.rs
++++ b/src/text_system/line_layout.rs
+@@ -53,6 +53,20 @@ pub struct ShapedGlyph {
+     pub is_emoji: bool,
+ }
+ 
++pub(crate) const INLINE_ATOM_GLYPH_ID: GlyphId = GlyphId(u32::MAX);
++
++/// Reserves an exact horizontal advance for an atomic inline placeholder span
++/// during text shaping and line wrapping.
++#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
++pub struct InlineAtom {
++    /// UTF-8 byte start offset of the inline placeholder within its line.
++    pub start: usize,
++    /// UTF-8 byte end offset (exclusive) of the inline placeholder within its line.
++    pub end: usize,
++    /// Exact horizontal advance in pixels reserved for this inline element.
++    pub width: Pixels,
++}
++
+ impl LineLayout {
+     /// The index for the character at the given x coordinate
+     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
+@@ -90,12 +104,8 @@ impl LineLayout {
+             }
+         }
+ 
+-        if self.len == 1 {
+-            if x > self.width / 2. {
+-                return 1;
+-            } else {
+-                return 0;
+-            }
++        if x < self.width && self.width - x > x - prev_x {
++            return prev_index;
+         }
+ 
+         self.len
+@@ -387,6 +397,40 @@ impl WrappedLineLayout {
+ 
+         None
+     }
++
++    /// Returns the pixel position where a visual span starting at `index` begins.
++    ///
++    /// Unlike [`Self::position_for_index`], which places a caret at the end of the preceding
++    /// visual row when `index` falls exactly on a wrap boundary, this attributes the start of
++    /// the span to the wrapped row that actually contains `index..`.
++    pub fn span_start_position_for_index(
++        &self,
++        index: usize,
++        line_height: Pixels,
++    ) -> Option<Point<Pixels>> {
++        let mut line_start_ix = 0;
++        let row_count = self.wrap_boundaries.len() + 1;
++        for row in 0..row_count {
++            let line_end_ix = match self.wrap_boundaries.get(row) {
++                Some(wrap_boundary) => {
++                    let run = &self.unwrapped_layout.runs[wrap_boundary.run_ix];
++                    run.glyphs[wrap_boundary.glyph_ix].index
++                }
++                None => self.len(),
++            };
++            if index < line_start_ix {
++                break;
++            }
++            if index < line_end_ix || row + 1 == row_count {
++                let line_start_x = self.unwrapped_layout.x_for_index(line_start_ix);
++                let x = self.unwrapped_layout.x_for_index(index) - line_start_x;
++                return Some(point(x, row as f32 * line_height));
++            }
++            line_start_ix = line_end_ix;
++        }
++
++        None
++    }
+ }
+ 
+ pub(crate) struct LineLayoutCache {
+@@ -465,6 +509,7 @@ impl LineLayoutCache {
+         curr_frame.used_wrapped_lines.clear();
+     }
+ 
++    #[allow(dead_code)]
+     pub fn layout_wrapped_line<Text>(
+         &self,
+         text: Text,
+@@ -473,6 +518,23 @@ impl LineLayoutCache {
+         wrap_width: Option<Pixels>,
+         max_lines: Option<usize>,
+     ) -> Arc<WrappedLineLayout>
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
++        self.layout_wrapped_line_with_atoms(text, font_size, runs, &[], wrap_width, max_lines)
++    }
++
++    /// Shape and wrap a single line while reserving exact horizontal advances for `inline_atoms`.
++    pub fn layout_wrapped_line_with_atoms<Text>(
++        &self,
++        text: Text,
++        font_size: Pixels,
++        runs: &[FontRun],
++        inline_atoms: &[InlineAtom],
++        wrap_width: Option<Pixels>,
++        max_lines: Option<usize>,
++    ) -> Arc<WrappedLineLayout>
+     where
+         Text: AsRef<str>,
+         SharedString: From<Text>,
+@@ -481,6 +543,7 @@ impl LineLayoutCache {
+             text: text.as_ref(),
+             font_size,
+             runs,
++            inline_atoms,
+             wrap_width,
+             force_width: None,
+         } as &dyn AsCacheKeyRef;
+@@ -501,7 +564,8 @@ impl LineLayoutCache {
+         } else {
+             drop(current_frame);
+             let text = SharedString::from(text);
+-            let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
++            let unwrapped_layout =
++                self.layout_line_with_atoms::<&SharedString>(&text, font_size, runs, inline_atoms, None);
+             let wrap_boundaries = if let Some(wrap_width) = wrap_width {
+                 unwrapped_layout.compute_wrap_boundaries(text.as_ref(), wrap_width, max_lines)
+             } else {
+@@ -516,6 +580,7 @@ impl LineLayoutCache {
+                 text,
+                 font_size,
+                 runs: SmallVec::from(runs),
++                inline_atoms: SmallVec::from(inline_atoms),
+                 wrap_width,
+                 force_width: None,
+             });
+@@ -537,6 +602,21 @@ impl LineLayoutCache {
+         runs: &[FontRun],
+         force_width: Option<Pixels>,
+     ) -> Arc<LineLayout>
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
++        self.layout_line_with_atoms(text, font_size, runs, &[], force_width)
++    }
++
++    pub fn layout_line_with_atoms<Text>(
++        &self,
++        text: Text,
++        font_size: Pixels,
++        runs: &[FontRun],
++        inline_atoms: &[InlineAtom],
++        force_width: Option<Pixels>,
++    ) -> Arc<LineLayout>
+     where
+         Text: AsRef<str>,
+         SharedString: From<Text>,
+@@ -545,6 +625,7 @@ impl LineLayoutCache {
+             text: text.as_ref(),
+             font_size,
+             runs,
++            inline_atoms,
+             wrap_width: None,
+             force_width,
+         } as &dyn AsCacheKeyRef;
+@@ -561,9 +642,18 @@ impl LineLayoutCache {
+             layout
+         } else {
+             let text = SharedString::from(text);
+-            let mut layout = self
+-                .platform_text_system
+-                .layout_line(&text, font_size, runs);
++            let mut layout = if inline_atoms.is_empty() {
++                self.platform_text_system
++                    .layout_line(&text, font_size, runs)
++            } else {
++                layout_line_segmented(
++                    self.platform_text_system.as_ref(),
++                    &text,
++                    font_size,
++                    runs,
++                    inline_atoms,
++                )
++            };
+ 
+             if let Some(force_width) = force_width {
+                 let mut glyph_pos = 0;
+@@ -581,6 +671,7 @@ impl LineLayoutCache {
+                 text,
+                 font_size,
+                 runs: SmallVec::from(runs),
++                inline_atoms: SmallVec::from(inline_atoms),
+                 wrap_width: None,
+                 force_width,
+             });
+@@ -592,6 +683,122 @@ impl LineLayoutCache {
+     }
+ }
+ 
++fn slice_font_runs(runs: &[FontRun], start: usize, end: usize) -> SmallVec<[FontRun; 4]> {
++    let mut sliced = SmallVec::new();
++    let mut offset = 0usize;
++    for run in runs {
++        let run_start = offset;
++        let run_end = offset + run.len;
++        offset = run_end;
++        if run_end <= start {
++            continue;
++        }
++        if run_start >= end {
++            break;
++        }
++        let overlap_start = run_start.max(start);
++        let overlap_end = run_end.min(end);
++        if overlap_end > overlap_start {
++            sliced.push(FontRun {
++                len: overlap_end - overlap_start,
++                font_id: run.font_id,
++            });
++        }
++    }
++    sliced
++}
++
++fn font_id_at_offset(runs: &[FontRun], byte_offset: usize) -> Option<FontId> {
++    let mut offset = 0usize;
++    for run in runs {
++        let run_end = offset + run.len;
++        if byte_offset < run_end {
++            return Some(run.font_id);
++        }
++        offset = run_end;
++    }
++    runs.first().map(|run| run.font_id)
++}
++
++fn layout_line_segmented(
++    platform_text_system: &dyn PlatformTextSystem,
++    text: &str,
++    font_size: Pixels,
++    runs: &[FontRun],
++    inline_atoms: &[InlineAtom],
++) -> LineLayout {
++    let Some(first_run) = runs.first() else {
++        return LineLayout {
++            font_size,
++            ..Default::default()
++        };
++    };
++
++    let metrics = platform_text_system.font_metrics(first_run.font_id);
++    let ascent = metrics.ascent(font_size);
++    let descent = -metrics.descent(font_size);
++
++    let mut combined_runs = Vec::new();
++    let mut cursor_x = px(0.);
++    let mut seg_start = 0usize;
++
++    let append_text_segment = |seg_start: usize,
++                               seg_end: usize,
++                               cursor_x: &mut Pixels,
++                               combined_runs: &mut Vec<ShapedRun>| {
++        if seg_end <= seg_start {
++            return;
++        }
++        let seg_runs = slice_font_runs(runs, seg_start, seg_end);
++        if seg_runs.is_empty() {
++            return;
++        }
++        let mut seg_layout =
++            platform_text_system.layout_line(&text[seg_start..seg_end], font_size, &seg_runs);
++        for run in &mut seg_layout.runs {
++            for glyph in &mut run.glyphs {
++                glyph.position.x += *cursor_x;
++                glyph.index += seg_start;
++            }
++        }
++        combined_runs.extend(seg_layout.runs);
++        *cursor_x += seg_layout.width;
++    };
++
++    for atom in inline_atoms {
++        if atom.start < seg_start || atom.start >= atom.end || atom.end > text.len() {
++            continue;
++        }
++        if !text.is_char_boundary(atom.start) || !text.is_char_boundary(atom.end) {
++            continue;
++        }
++        append_text_segment(seg_start, atom.start, &mut cursor_x, &mut combined_runs);
++        let atom_font_id = font_id_at_offset(runs, atom.start).unwrap_or(first_run.font_id);
++        combined_runs.push(ShapedRun {
++            font_id: atom_font_id,
++            glyphs: vec![ShapedGlyph {
++                id: INLINE_ATOM_GLYPH_ID,
++                position: point(cursor_x, px(0.)),
++                index: atom.start,
++                is_emoji: false,
++            }],
++        });
++        cursor_x += atom.width.max(px(0.));
++        seg_start = atom.end;
++    }
++
++    append_text_segment(seg_start, text.len(), &mut cursor_x, &mut combined_runs);
++
++    LineLayout {
++        font_size,
++        width: cursor_x,
++        ascent,
++        descent,
++        runs: combined_runs,
++        len: text.len(),
++    }
++}
++
+ /// A run of text with a single font.
+ #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+ pub struct FontRun {
+@@ -608,6 +815,7 @@ struct CacheKey {
+     text: SharedString,
+     font_size: Pixels,
+     runs: SmallVec<[FontRun; 1]>,
++    inline_atoms: SmallVec<[InlineAtom; 2]>,
+     wrap_width: Option<Pixels>,
+     force_width: Option<Pixels>,
+ }
+@@ -617,6 +825,7 @@ struct CacheKeyRef<'a> {
+     text: &'a str,
+     font_size: Pixels,
+     runs: &'a [FontRun],
++    inline_atoms: &'a [InlineAtom],
+     wrap_width: Option<Pixels>,
+     force_width: Option<Pixels>,
+ }
+@@ -641,6 +850,7 @@ impl AsCacheKeyRef for CacheKey {
+             text: &self.text,
+             font_size: self.font_size,
+             runs: self.runs.as_slice(),
++            inline_atoms: self.inline_atoms.as_slice(),
+             wrap_width: self.wrap_width,
+             force_width: self.force_width,
+         }
+@@ -670,3 +880,84 @@ impl AsCacheKeyRef for CacheKeyRef<'_> {
+         *self
+     }
+ }
++
++#[cfg(test)]
++mod inline_atom_tests {
++    use super::*;
++    use crate::platform::NoopTextSystem;
++    use crate::{FontRun, PlatformTextSystem};
++
++    #[test]
++    fn inline_atom_reserves_exact_width_and_wraps_atomically() {
++        let pts = Arc::new(NoopTextSystem::new());
++        let cache = LineLayoutCache::new(pts.clone());
++        let font_id = pts.font_id(&crate::font("Helvetica")).unwrap();
++        let font_size = px(16.0);
++        // "ab\u{fffc}cd" -> 2 bytes + 3 bytes + 2 bytes = 7 bytes
++        let text = "ab\u{fffc}cd";
++        let atom_width = px(100.0);
++        let runs = [FontRun {
++            len: text.len(),
++            font_id,
++        }];
++        let atoms = [InlineAtom {
++            start: 2,
++            end: 5,
++            width: atom_width,
++        }];
++
++        let wrapped = cache.layout_wrapped_line_with_atoms(
++            text,
++            font_size,
++            &runs,
++            &atoms,
++            Some(px(105.0)),
++            None,
++        );
++
++        let atom_start_x = wrapped.unwrapped_layout.x_for_index(2);
++        let atom_end_x = wrapped.unwrapped_layout.x_for_index(5);
++        assert_eq!(atom_end_x - atom_start_x, atom_width);
++
++        // "ab" + 100px atom > 105px, so wrap must occur right before the atom (index 2).
++        assert_eq!(wrapped.wrap_boundaries.len(), 2);
++        let b0 = wrapped.wrap_boundaries[0];
++        assert_eq!(wrapped.unwrapped_layout.runs[b0.run_ix].glyphs[b0.glyph_ix].index, 2);
++
++        let start_pos = wrapped.span_start_position_for_index(2, px(24.0)).unwrap();
++        let end_pos = wrapped.position_for_index(5, px(24.0)).unwrap();
++        assert_eq!(start_pos.y, px(24.0));
++        assert_eq!(end_pos.y, px(24.0));
++        assert_eq!(start_pos.x, px(0.0));
++        assert_eq!(end_pos.x, atom_width);
++
++        // Closest index for x on trailing atom in a single-line layout.
++        let trailing_text = "a\u{fffc}";
++        let trailing_runs = [FontRun {
++            len: trailing_text.len(),
++            font_id,
++        }];
++        let trailing_atoms = [InlineAtom {
++            start: 1,
++            end: 4,
++            width: px(100.0),
++        }];
++        let single = cache.layout_wrapped_line_with_atoms(
++            trailing_text,
++            font_size,
++            &trailing_runs,
++            &trailing_atoms,
++            None,
++            None,
++        );
++        let atom_x = single.unwrapped_layout.x_for_index(1);
++        assert_eq!(
++            single.closest_index_for_position(point(atom_x + px(10.0), px(12.0)), px(24.0)),
++            Ok(1)
++        );
++        assert_eq!(
++            single.closest_index_for_position(point(atom_x + px(90.0), px(12.0)), px(24.0)),
++            Ok(4)
++        );
++    }
++}
