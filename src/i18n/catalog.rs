@@ -105,7 +105,6 @@ define_messages! {
 
     // Inviscid Menu
     MenuAboutInviscid => "menu_about_inviscid",
-    MenuCheckForUpdates => "menu_check_for_updates",
     MenuSettings => "menu_settings",
 
     // File Menu
@@ -175,6 +174,7 @@ define_messages! {
     SettingsGrammarCustom => "settings_grammar_custom",
     SettingsGrammarOfflineStatus => "settings_grammar_offline_status",
     SettingsGrammarUrlPlaceholder => "settings_grammar_url_placeholder",
+    CheckForUpdates => "check_for_updates",
     SettingsAutoCheckUpdates => "settings_auto_check_updates",
     SettingsAutoCheckUpdatesDesc => "settings_auto_check_updates_desc",
     SettingsUpdateSource => "settings_update_source",
@@ -261,7 +261,6 @@ define_messages! {
     // About Window
     AboutVersion => "about_version",
     AboutLicense => "about_license",
-    AboutCheckForUpdates => "about_check_for_updates",
 
     // Auto-Update Banner & Status
     UpdateChecking => "update_checking",

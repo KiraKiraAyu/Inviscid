@@ -54,7 +54,7 @@ impl Render for AboutWindow {
                 ),
                 UpdateStatus::UpToDate { .. } => (
                     Some(cx.t(TextKey::UpdateUpToDate).to_string()),
-                    cx.t(TextKey::AboutCheckForUpdates).to_string(),
+                    cx.t(TextKey::CheckForUpdates).to_string(),
                     true,
                     None,
                 ),
@@ -118,12 +118,9 @@ impl Render for AboutWindow {
                     true,
                     None,
                 ),
-                UpdateStatus::Idle => (
-                    None,
-                    cx.t(TextKey::AboutCheckForUpdates).to_string(),
-                    true,
-                    None,
-                ),
+                UpdateStatus::Idle => {
+                    (None, cx.t(TextKey::CheckForUpdates).to_string(), true, None)
+                }
             };
         let is_ready_to_install = matches!(update_status, UpdateStatus::ReadyToInstall(_));
         let is_available = matches!(update_status, UpdateStatus::Available(_));

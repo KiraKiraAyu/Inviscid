@@ -271,8 +271,7 @@ editor_image_load_failed = "Échec de chargement de l'image : {alt}"
 
 
 # Mises à jour
-menu_check_for_updates = "Rechercher des mises à jour..."
-about_check_for_updates = "Rechercher des mises à jour"
+check_for_updates = "Rechercher des mises à jour"
 settings_auto_check_updates = "Vérification automatique des mises à jour"
 settings_auto_check_updates_desc = "Rechercher de nouvelles versions d'Inviscid en arrière-plan au démarrage."
 settings_update_source = "Source des mises à jour"

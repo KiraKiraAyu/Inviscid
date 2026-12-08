@@ -271,8 +271,7 @@ editor_image_load_failed = "Не удалось загрузить изобра�
 
 
 # Обновления программы
-menu_check_for_updates = "Проверить обновления..."
-about_check_for_updates = "Проверить обновления"
+check_for_updates = "Проверить обновления"
 settings_auto_check_updates = "Автоматическая проверка обновлений"
 settings_auto_check_updates_desc = "Проверять наличие новых версий Inviscid в фоне при запуске."
 settings_update_source = "Источник обновлений"

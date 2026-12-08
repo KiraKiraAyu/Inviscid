@@ -271,8 +271,7 @@ editor_image_load_failed = "画像を読み込めませんでした: {alt}"
 
 
 # ソフトウェア更新
-menu_check_for_updates = "アップデートを確認..."
-about_check_for_updates = "アップデートを確認"
+check_for_updates = "アップデートを確認"
 settings_auto_check_updates = "自動アップデート確認"
 settings_auto_check_updates_desc = "起動時にバックグラウンドで Inviscid の新しいリリースを確認します。"
 settings_update_source = "アップデート取得元"

@@ -271,8 +271,7 @@ editor_image_load_failed = "이미지를 불러오지 못했습니다: {alt}"
 
 
 # 소프트웨어 업데이트
-menu_check_for_updates = "업데이트 확인..."
-about_check_for_updates = "업데이트 확인"
+check_for_updates = "업데이트 확인"
 settings_auto_check_updates = "자동 업데이트 확인"
 settings_auto_check_updates_desc = "시작 시 백그라운드에서 Inviscid 새 릴리스를 확인합니다."
 settings_update_source = "업데이트 소스"

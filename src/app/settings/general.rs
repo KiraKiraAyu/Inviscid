@@ -523,7 +523,7 @@ impl SettingsWindow {
         let btn_label = cx.t(TextKey::SettingsCheckUpdatesNow).to_string();
 
         SettingRow::new(
-            cx.t(TextKey::MenuCheckForUpdates).to_string(),
+            cx.t(TextKey::CheckForUpdates).to_string(),
             div()
                 .id("settings_check_updates_btn")
                 .debug_selector(|| "settings_check_updates_btn".to_string())

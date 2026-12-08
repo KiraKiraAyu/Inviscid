@@ -293,8 +293,7 @@ editor_image_load_failed = "Image failed to load: {alt}"
 
 
 # Software Updates
-menu_check_for_updates = "Check for Updates..."
-about_check_for_updates = "Check for Updates"
+check_for_updates = "Check for Updates"
 settings_auto_check_updates = "Automatic Update Checks"
 settings_auto_check_updates_desc = "Check for new Inviscid releases in the background on startup."
 settings_update_source = "Update Source"

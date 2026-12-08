@@ -271,8 +271,7 @@ editor_image_load_failed = "Falha ao carregar imagem: {alt}"
 
 
 # Atualizações de software
-menu_check_for_updates = "Verificar atualizações..."
-about_check_for_updates = "Verificar atualizações"
+check_for_updates = "Verificar atualizações"
 settings_auto_check_updates = "Verificação automática de atualizações"
 settings_auto_check_updates_desc = "Verificar novas versões do Inviscid em segundo plano ao iniciar."
 settings_update_source = "Origem das atualizações"

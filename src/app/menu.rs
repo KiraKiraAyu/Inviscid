@@ -275,7 +275,7 @@ pub fn render_menu_dropdown(
 
 fn render_inviscid_dropdown(cx: &mut App) -> impl IntoElement {
     let about_label = cx.t(TextKey::MenuAboutInviscid).to_string();
-    let check_updates_label = cx.t(TextKey::MenuCheckForUpdates).to_string();
+    let check_updates_label = cx.t(TextKey::CheckForUpdates).to_string();
     let settings_label = cx.t(TextKey::MenuSettings).to_string();
     render_menu_dropdown(
         210.0,

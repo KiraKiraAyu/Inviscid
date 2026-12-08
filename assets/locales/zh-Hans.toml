@@ -271,8 +271,7 @@ editor_image_load_failed = "图片加载失败：{alt}"
 
 
 # 软件更新
-menu_check_for_updates = "检查更新..."
-about_check_for_updates = "检查更新"
+check_for_updates = "检查更新"
 settings_auto_check_updates = "启动时自动检查更新"
 settings_auto_check_updates_desc = "在应用启动后于后台静默检查 Inviscid 新版本。"
 settings_update_source = "更新源"
