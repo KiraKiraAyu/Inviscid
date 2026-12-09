@@ -494,8 +494,7 @@ pub fn get_line_layout_height(
     }
 
     use crate::editor::geometry::{
-        IMAGE_CARD_MARGIN_Y, IMAGE_SOURCE_GAP, mermaid_preview_chrome, resolve_line_text_spec,
-        table_row_margin,
+        IMAGE_SOURCE_GAP, mermaid_preview_chrome, resolve_line_text_spec, table_row_margin,
     };
     use crate::editor::shaping::{
         LineShapingContext, calculate_visual_lines_for_spans, effective_content_width,
@@ -566,6 +565,84 @@ pub fn get_line_layout_height(
         spec.padding_vertical + spec.text_block_content_height(visual_lines, px(0.0))
     };
     let wrapped_prose_height = |font: Font, color_override: Option<Hsla>, is_heading: bool| {
+        if crate::markdown::has_inline_images(&parsed.spans) {
+            let show_source = lcx.is_active || lcx.is_selected;
+            let effective_active = show_source;
+            let scx = LineShapingContext::new(
+                &crate::theme::DEFAULT_THEME,
+                color_override,
+                false,
+                effective_active,
+                lcx.cursor_col,
+            )
+            .with_selection_disclosure(lcx.is_selection_disclosure)
+            .with_ime_preedit(lcx.ime_preedit_cols)
+            .with_heading(is_heading);
+            if show_source {
+                let (_, text_h) = crate::editor::shaping::measure_spans_block_height(
+                    &parsed.spans,
+                    scx,
+                    None,
+                    font,
+                    spec.font_size,
+                    spec.line_height,
+                    available_w,
+                    lcx.soft_wrap,
+                    lcx.text_system.as_ref(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    0,
+                    &crate::theme::DEFAULT_THEME,
+                    color_override,
+                    None,
+                );
+                let images = crate::markdown::collect_inline_images(&parsed.spans);
+                let cards_h = crate::editor::render::image::inline_image_cards_total_height(
+                    &images,
+                    lcx.doc_path,
+                    available_w,
+                );
+                return spec.padding_vertical + text_h + cards_h;
+            }
+            let mut flow_h = px(0.0);
+            for segment in crate::markdown::segment_spans_for_flow(&parsed.spans) {
+                match segment {
+                    crate::markdown::InlineFlowSegment::Text { seg_idx, spans, .. } => {
+                        let (_, seg_h) = crate::editor::shaping::measure_spans_block_height(
+                            spans,
+                            scx,
+                            None,
+                            font.clone(),
+                            spec.font_size,
+                            spec.line_height,
+                            available_w,
+                            lcx.soft_wrap,
+                            lcx.text_system.as_ref(),
+                            false,
+                            None,
+                            None,
+                            Some(seg_idx),
+                            0,
+                            &crate::theme::DEFAULT_THEME,
+                            color_override,
+                            None,
+                        );
+                        flow_h += seg_h;
+                    }
+                    crate::markdown::InlineFlowSegment::Image(img) => {
+                        flow_h += crate::editor::render::image::image_card_total_height(
+                            &img.url,
+                            lcx.doc_path,
+                            available_w,
+                        );
+                    }
+                }
+            }
+            return spec.padding_vertical + flow_h;
+        }
+
         let scx = LineShapingContext::new(
             &crate::theme::DEFAULT_THEME,
             color_override,
@@ -699,26 +776,38 @@ pub fn get_line_layout_height(
         }
         BlockKind::Image { url, .. } => {
             let show_source = lcx.is_active || lcx.is_selected;
-            let base_h = if show_source {
-                spec.padding_vertical + spec.line_height + IMAGE_SOURCE_GAP
-            } else {
+            let card_h = crate::editor::render::image::image_card_total_height(
+                url,
+                lcx.doc_path,
+                available_w,
+            );
+            if show_source {
+                let scx = LineShapingContext::new(
+                    &crate::theme::DEFAULT_THEME,
+                    spec.override_color,
+                    false,
+                    true,
+                    lcx.cursor_col,
+                )
+                .with_selection_disclosure(lcx.is_selection_disclosure)
+                .with_ime_preedit(lcx.ime_preedit_cols);
+                let visual_lines = calculate_visual_lines_for_spans(
+                    &parsed.spans,
+                    scx,
+                    None,
+                    font(crate::platform::platform_ui_font()),
+                    spec.font_size,
+                    available_w,
+                    lcx.soft_wrap,
+                    lcx.text_system.as_ref(),
+                    false,
+                );
                 spec.padding_vertical
-            };
-            let card_margin = IMAGE_CARD_MARGIN_Y * 2.0;
-            if crate::http::is_url_loaded(url) {
-                if let Some((w, h)) = crate::http::read_cache(|cache| {
-                    cache.get_size(&crate::http::image_size_key(url, lcx.doc_path))
-                }) && w > 0
-                {
-                    let img_h = px((h as f32) * f32::from(content_width) / (w as f32));
-                    base_h + img_h + card_margin
-                } else {
-                    base_h + px(40.0) + card_margin
-                }
-            } else if crate::http::is_url_failed(url) {
-                base_h + px(40.0) + card_margin
+                    + spec.line_height * (visual_lines as f32)
+                    + IMAGE_SOURCE_GAP
+                    + card_h
             } else {
-                base_h + px(140.0) + card_margin
+                spec.padding_vertical + card_h
             }
         }
         BlockKind::Paragraph => {
@@ -749,17 +838,23 @@ pub fn get_line_layout_height(
                         || next.trim_start().starts_with('#')
                         || next.trim_start().starts_with("```")
                 };
-                let row_h = crate::editor::shaping::calculate_table_row_height_with_metrics(
+                let row_h = crate::editor::shaping::calculate_table_row_height_cached(
                     cells,
                     *is_header,
                     lcx.is_active,
                     lcx.cursor_col,
-                    lcx.content_width,
+                    content_width,
                     lcx.text_system.as_ref(),
                     lcx.is_selection_disclosure,
                     lcx.ime_preedit_cols,
                     lcx.font_size,
                     lcx.line_height,
+                    None,
+                    0,
+                    &crate::theme::DEFAULT_THEME,
+                    None,
+                    None,
+                    lcx.doc_path,
                 );
                 let table_margin = table_row_margin(lcx.font_size);
                 if *is_header {

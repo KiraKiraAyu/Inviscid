@@ -407,6 +407,26 @@ impl Editor {
         )
     }
 
+    pub(crate) fn painted_flow_segments(
+        &self,
+        source_line: crate::buffer::SourceLine,
+        cell_idx: Option<usize>,
+        is_active_caret: bool,
+    ) -> Option<Vec<geometry::PaintedFlowSegment>> {
+        let key = self.current_painted_frame_key();
+        self.painted_lines
+            .borrow()
+            .flow_segments(
+                source_line,
+                cell_idx,
+                key,
+                is_active_caret,
+                self.disclosure_col(),
+                self.is_selection_disclosure(),
+            )
+            .map(|segments| segments.to_vec())
+    }
+
     #[inline]
     pub fn file_path(&self) -> Option<&Path> {
         self.buffer.file_path()

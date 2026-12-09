@@ -456,8 +456,23 @@ impl Editor {
                 });
 
             let total_text_h = cell_line_h * (visual_lines as f32);
+            let cards_h = if is_disclosure_cell && crate::markdown::has_inline_images(&cell.spans) {
+                let cards_sum = crate::markdown::collect_inline_images(&cell.spans)
+                    .iter()
+                    .map(|img| {
+                        crate::editor::render::image::image_card_total_height(
+                            &img.url,
+                            self.buffer.file_path(),
+                            inner_cell_w,
+                        )
+                    })
+                    .fold(px(0.0), |acc, h| acc + h);
+                crate::editor::geometry::IMAGE_SOURCE_GAP + cards_sum
+            } else {
+                px(0.0)
+            };
             let cell_origin_y =
-                line_top + top_pad + (row_inner_h - total_text_h).max(px(0.0)) / 2.0;
+                line_top + top_pad + (row_inner_h - (total_text_h + cards_h)).max(px(0.0)) / 2.0;
             let caret_top = (cell_origin_y + caret_local_y)
                 .clamp(line_top, (line_bottom - cell_line_h).max(line_top));
             return (caret_top, (caret_top + cell_line_h).min(line_bottom));

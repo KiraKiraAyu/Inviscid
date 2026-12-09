@@ -122,4 +122,36 @@ impl ParsedLine {
         }
         out
     }
+
+    pub(crate) fn collect_image_urls(&self) -> Vec<&str> {
+        fn push_unique<'a>(urls: &mut Vec<&'a str>, url: &'a str) {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+
+        let mut urls = Vec::new();
+        if let BlockKind::Image { url, .. } = &self.kind {
+            push_unique(&mut urls, url.as_str());
+        }
+        for span in &self.spans {
+            if span.is_image
+                && let Some(url) = span.image_url.as_deref()
+            {
+                push_unique(&mut urls, url);
+            }
+        }
+        if let BlockKind::Table { cells, .. } = &self.kind {
+            for cell in cells {
+                for span in &cell.spans {
+                    if span.is_image
+                        && let Some(url) = span.image_url.as_deref()
+                    {
+                        push_unique(&mut urls, url);
+                    }
+                }
+            }
+        }
+        urls
+    }
 }

@@ -472,12 +472,16 @@ impl ParsedLineStore {
     }
 
     pub(crate) fn image_line_indices(&self) -> Vec<usize> {
-        self.resources
+        let mut lines: Vec<usize> = self
+            .resources
             .borrow()
             .iter()
             .filter(|res| !res.is_syntax())
             .map(|res| res.range.start)
-            .collect()
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
     }
 
     pub(crate) fn take_scanned(&self) -> usize {

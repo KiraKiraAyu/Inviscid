@@ -260,8 +260,35 @@ pub fn col_from_wrapped_line(
     disclosure_col: usize,
     is_selection_disclosure: bool,
 ) -> usize {
+    col_from_wrapped_line_aligned(
+        in_canvas_point,
+        wrapped_line,
+        line_height,
+        px(0.0),
+        spans,
+        total_raw_len,
+        is_source,
+        is_active_caret,
+        disclosure_col,
+        is_selection_disclosure,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn col_from_wrapped_line_aligned(
+    in_canvas_point: Point<Pixels>,
+    wrapped_line: &WrappedLine,
+    line_height: Pixels,
+    align_x: Pixels,
+    spans: &[InlineSpan],
+    total_raw_len: usize,
+    is_source: bool,
+    is_active_caret: bool,
+    disclosure_col: usize,
+    is_selection_disclosure: bool,
+) -> usize {
     let closest_byte =
-        closest_visible_byte_in_wrapped_line(in_canvas_point, wrapped_line, line_height, px(0.0));
+        closest_visible_byte_in_wrapped_line(in_canvas_point, wrapped_line, line_height, align_x);
     visible_byte_to_raw_col_with_selection(
         closest_byte,
         spans,
@@ -274,7 +301,7 @@ pub fn col_from_wrapped_line(
 }
 
 /// Performs subpixel hit-testing on arbitrary InlineSpans to a raw document column using GPUI HarfBuzz TextSystem
-fn calculate_col_from_spans(
+pub(crate) fn calculate_col_from_spans(
     relative_point: Point<Pixels>,
     spans: &[InlineSpan],
     lcx: SpanLayoutContext,
@@ -407,7 +434,7 @@ fn resolve_table_cell_geometry<'a>(
 }
 
 #[inline]
-pub(super) fn table_align_offset(
+pub(crate) fn table_align_offset(
     cell_width: Pixels,
     text_width: Pixels,
     align: crate::markdown::TableAlignment,

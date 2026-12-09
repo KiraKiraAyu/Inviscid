@@ -17,6 +17,7 @@ pub(crate) struct ShapedLineKey {
     pub buffer_revision: u64,
     pub line_idx: usize,
     pub cell_idx: Option<usize>,
+    pub segment_idx: Option<usize>,
     pub theme_fingerprint: u64,
     pub font_size_bits: u32,
     pub wrap_width_bits: Option<u32>,
@@ -49,6 +50,7 @@ impl ShapedLineKey {
             buffer_revision,
             line_idx,
             cell_idx,
+            segment_idx: None,
             theme_fingerprint: theme.fingerprint(),
             font_size_bits: f32::from(font_size).to_bits(),
             wrap_width_bits: wrap_width.map(|w| f32::from(w).to_bits()),
@@ -63,6 +65,11 @@ impl ShapedLineKey {
             ime_preedit_cols: scx.ime_preedit_cols,
             hovered_link_range,
         }
+    }
+
+    pub fn with_segment(mut self, segment_idx: Option<usize>) -> Self {
+        self.segment_idx = segment_idx;
+        self
     }
 }
 

@@ -2554,3 +2554,104 @@ fn commonmark_emphasis_flanking_intraword_and_delimiter_stack_rules() {
         .collect();
     assert_eq!(visible_middle, "a b**c");
 }
+
+#[test]
+fn test_flow_segmentation_covers_all_inline_and_list_image_cases() {
+    use crate::markdown::{InlineFlowSegment, segment_spans_for_flow};
+
+    let lines = vec![
+        "![alt1](test1.png)".to_string(),
+        "- ![alt2](test2.png)".to_string(),
+        "  - ![alt3](test3.png)".to_string(),
+        "- [ ] ![alt4](test4.png)".to_string(),
+        "1. ![alt5](test5.png)".to_string(),
+        "> ![alt6](test6.png)".to_string(),
+        "> - ![alt6b](test6b.png)".to_string(),
+        "Inline ![alt7](test7.png) in a sentence.".to_string(),
+        "- note ![alt8](test8.png) end".to_string(),
+        "- ![alt9a](test9a.png) and ![alt9b](test9b.png)".to_string(),
+        "![alt10](test10.png)111".to_string(),
+        "![a](a.png) ![b](b.png)".to_string(),
+        "| text ![t1](t1.png) | ![t2](t2.png) |".to_string(),
+        "| --- | --- |".to_string(),
+    ];
+    let parsed = MarkdownScanner::scan_source(&lines);
+
+    assert!(matches!(parsed[0].kind, BlockKind::Image { .. }));
+    assert_eq!(parsed[0].collect_image_urls(), vec!["test1.png"]);
+
+    for idx in 1..=4 {
+        let segs = segment_spans_for_flow(&parsed[idx].spans);
+        assert_eq!(
+            segs.len(),
+            1,
+            "list-only image line {idx} has no blank text"
+        );
+        assert!(
+            matches!(&segs[0], InlineFlowSegment::Image(img) if img.url == format!("test{}.png", idx + 1))
+        );
+    }
+
+    assert!(matches!(parsed[5].kind, BlockKind::Image { .. }));
+    assert!(parsed[5].quote.is_some());
+    assert_eq!(parsed[5].collect_image_urls(), vec!["test6.png"]);
+
+    assert!(matches!(parsed[6].kind, BlockKind::BulletList));
+    assert!(parsed[6].quote.is_some());
+    let q_list_segs = segment_spans_for_flow(&parsed[6].spans);
+    assert_eq!(q_list_segs.len(), 1);
+    assert!(matches!(&q_list_segs[0], InlineFlowSegment::Image(img) if img.url == "test6b.png"));
+
+    let p_segs = segment_spans_for_flow(&parsed[7].spans);
+    assert_eq!(p_segs.len(), 3);
+    assert!(matches!(
+        &p_segs[..],
+        [
+            InlineFlowSegment::Text { seg_idx: 0, .. },
+            InlineFlowSegment::Image(img),
+            InlineFlowSegment::Text { seg_idx: 1, .. },
+        ] if img.url == "test7.png"
+    ));
+
+    let list_mix = segment_spans_for_flow(&parsed[8].spans);
+    assert_eq!(list_mix.len(), 3);
+    assert!(matches!(
+        &list_mix[..],
+        [
+            InlineFlowSegment::Text { seg_idx: 0, spans, .. },
+            InlineFlowSegment::Image(img),
+            InlineFlowSegment::Text { seg_idx: 1, .. },
+        ] if img.url == "test8.png" && spans.iter().any(|s| s.text == "note ")
+    ));
+
+    let multi = segment_spans_for_flow(&parsed[9].spans);
+    assert_eq!(multi.len(), 3);
+    assert!(matches!(
+        &multi[..],
+        [
+            InlineFlowSegment::Image(a),
+            InlineFlowSegment::Text { seg_idx: 0, .. },
+            InlineFlowSegment::Image(b),
+        ] if a.url == "test9a.png" && b.url == "test9b.png"
+    ));
+
+    let trailing = segment_spans_for_flow(&parsed[10].spans);
+    assert_eq!(trailing.len(), 2);
+    assert!(matches!(
+        &trailing[..],
+        [
+            InlineFlowSegment::Image(img),
+            InlineFlowSegment::Text { seg_idx: 0, spans, .. },
+        ] if img.url == "test10.png" && spans.iter().any(|s| s.text == "111")
+    ));
+
+    let adjacent = segment_spans_for_flow(&parsed[11].spans);
+    assert_eq!(adjacent.len(), 2);
+    assert!(matches!(
+        &adjacent[..],
+        [InlineFlowSegment::Image(a), InlineFlowSegment::Image(b)]
+            if a.url == "a.png" && b.url == "b.png"
+    ));
+
+    assert_eq!(parsed[12].collect_image_urls(), vec!["t1.png", "t2.png"]);
+}

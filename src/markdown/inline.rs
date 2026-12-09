@@ -59,6 +59,114 @@ pub(crate) struct MermaidSpan {
     pub(crate) rendered: crate::mermaid::MermaidSvg,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InlineImageRef {
+    pub(crate) alt: String,
+    pub(crate) url: String,
+    pub(crate) group_range: (usize, usize),
+    pub(crate) span_indices: std::ops::Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InlineFlowSegment<'a> {
+    Text {
+        seg_idx: usize,
+        span_indices: std::ops::Range<usize>,
+        spans: &'a [InlineSpan],
+    },
+    Image(InlineImageRef),
+}
+
+#[inline]
+pub(crate) fn has_inline_images(spans: &[InlineSpan]) -> bool {
+    spans
+        .iter()
+        .any(|span| span.is_image && span.image_url.is_some())
+}
+
+pub(crate) fn collect_inline_images(spans: &[InlineSpan]) -> Vec<InlineImageRef> {
+    let mut images = Vec::new();
+    let mut idx = 0;
+    while idx < spans.len() {
+        let span = &spans[idx];
+        if span.is_image
+            && let Some(raw_url) = span.image_url.as_deref()
+        {
+            let group = span.group_range;
+            let mut alt = String::new();
+            let mut scan = idx;
+            while scan < spans.len()
+                && spans[scan].is_image
+                && spans[scan].group_range == group
+                && spans[scan].image_url.as_deref() == Some(raw_url)
+            {
+                if !spans[scan].is_marker() {
+                    alt.push_str(&spans[scan].text);
+                }
+                scan += 1;
+            }
+            images.push(InlineImageRef {
+                alt: unescape_ascii_punctuation(&alt),
+                url: raw_url.to_string(),
+                group_range: group,
+                span_indices: idx..scan,
+            });
+            idx = scan;
+            continue;
+        }
+        idx += 1;
+    }
+    images
+}
+
+fn slice_has_collapsed_content(slice: &[InlineSpan]) -> bool {
+    slice.iter().any(|span| {
+        span.is_visible(false, 0, false) && (span.math.is_some() || !span.text.trim().is_empty())
+    })
+}
+
+pub(crate) fn segment_spans_for_flow(spans: &[InlineSpan]) -> Vec<InlineFlowSegment<'_>> {
+    if !has_inline_images(spans) {
+        return vec![InlineFlowSegment::Text {
+            seg_idx: 0,
+            span_indices: 0..spans.len(),
+            spans,
+        }];
+    }
+
+    let images = collect_inline_images(spans);
+    let mut segments = Vec::with_capacity(images.len() * 2 + 1);
+    let mut cursor = 0usize;
+    let mut seg_idx = 0usize;
+
+    for img in images {
+        let text_range = cursor..img.span_indices.start;
+        let text_slice = &spans[text_range.clone()];
+        if slice_has_collapsed_content(text_slice) {
+            segments.push(InlineFlowSegment::Text {
+                seg_idx,
+                span_indices: text_range,
+                spans: text_slice,
+            });
+            seg_idx += 1;
+        }
+        cursor = img.span_indices.end;
+        segments.push(InlineFlowSegment::Image(img));
+    }
+
+    let tail_range = cursor..spans.len();
+    let tail_slice = &spans[tail_range.clone()];
+    if slice_has_collapsed_content(tail_slice) {
+        segments.push(InlineFlowSegment::Text {
+            seg_idx,
+            span_indices: tail_range,
+            spans: tail_slice,
+        });
+    }
+
+    segments
+}
+
 impl InlineSpan {
     pub fn plain(text: impl Into<String>, range: (usize, usize)) -> Self {
         Self {

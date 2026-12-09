@@ -2,12 +2,18 @@ use gpui::*;
 
 use crate::buffer::{LineSource, SourceLine};
 use crate::editor::LineRenderContext;
-use crate::editor::geometry::table_row_margin;
+use crate::editor::geometry::{IMAGE_SOURCE_GAP, table_row_margin};
 use crate::editor::shaping::{
-    TableCellRenderContext, calculate_table_row_height_cached, render_shaped_cell_canvas,
+    LineShapingContext, TableCellRenderContext, calculate_table_row_height_cached,
+    measure_spans_block_height, render_shaped_cell_canvas, render_shaped_cell_slice,
     table_cell_font_metrics_for,
 };
-use crate::markdown::{TableAlignment, TableCell, table};
+use crate::markdown::{
+    InlineFlowSegment, TableAlignment, TableCell, collect_inline_images, has_inline_images,
+    segment_spans_for_flow, table,
+};
+
+use super::image::{CardAlign, render_image_preview_card};
 
 pub(super) fn render_table_row(
     source_line: SourceLine,
@@ -65,6 +71,7 @@ pub(super) fn render_table_row(
         theme,
         hovered_link_range,
         lrc.shaped_rows,
+        lrc.doc_path,
     );
 
     let mut row_elem = div()
@@ -108,6 +115,8 @@ pub(super) fn render_table_row(
 
     let (font_size, line_height) =
         table_cell_font_metrics_for(is_header, lrc.font_size, lrc.line_height);
+    let inner_cell_w =
+        ((lrc.content_width.max(px(100.0)) / (num_cells.max(1) as f32)) - px(16.0)).max(px(10.0));
 
     for (c_idx, cell) in cells.iter().enumerate() {
         let align = alignments
@@ -143,7 +152,7 @@ pub(super) fn render_table_row(
             painted_lines: lrc.painted_lines,
             shaped_rows: lrc.shaped_rows,
         };
-        row_elem = row_elem.child(render_table_cell(cell, is_last, tcx));
+        row_elem = row_elem.child(render_table_cell(cell, is_last, inner_cell_w, lrc, tcx));
     }
 
     row_elem.into_any_element()
@@ -152,10 +161,144 @@ pub(super) fn render_table_row(
 fn render_table_cell(
     cell: &TableCell,
     is_last: bool,
+    inner_cell_w: Pixels,
+    lrc: &LineRenderContext,
     tcx: TableCellRenderContext,
 ) -> impl IntoElement {
     let theme = tcx.theme;
-    let cell_canvas = render_shaped_cell_canvas(&cell.spans, tcx);
+    let content = if has_inline_images(&cell.spans) {
+        let card_align = match tcx.align {
+            TableAlignment::Center => CardAlign::Center,
+            TableAlignment::Right => CardAlign::Right,
+            _ => CardAlign::Left,
+        };
+        let scx = LineShapingContext::new(
+            theme,
+            None,
+            false,
+            tcx.is_disclosure_cell,
+            tcx.disclosure_col,
+        )
+        .with_selection_disclosure(tcx.is_selection_disclosure)
+        .with_ime_preedit(tcx.ime_preedit_cols);
+        let cell_font = font(crate::platform::platform_ui_font());
+        let source_line = tcx.source_line;
+        let cell_idx = tcx.cell_idx;
+        let disclosure_col = tcx.disclosure_col;
+        let is_selection_disclosure = tcx.is_selection_disclosure;
+        let is_disclosure_cell = tcx.is_disclosure_cell;
+        let painted_lines = tcx.painted_lines.cloned();
+
+        if is_disclosure_cell {
+            let (_, text_h) = measure_spans_block_height(
+                &cell.spans,
+                scx,
+                tcx.hovered_link_range,
+                cell_font,
+                tcx.font_size,
+                tcx.line_height,
+                inner_cell_w,
+                true,
+                lrc.text_system,
+                false,
+                Some(source_line),
+                Some(cell_idx),
+                None,
+                tcx.buffer_revision,
+                theme,
+                None,
+                tcx.shaped_rows,
+            );
+            let text_canvas =
+                render_shaped_cell_slice(&cell.spans, 0..cell.spans.len(), None, Some(text_h), tcx);
+            let mut col = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(IMAGE_SOURCE_GAP)
+                .child(text_canvas);
+            for img_ref in collect_inline_images(&cell.spans) {
+                col = col.child(render_image_preview_card(
+                    source_line,
+                    Some(cell_idx),
+                    &img_ref.alt,
+                    &img_ref.url,
+                    img_ref.group_range,
+                    inner_cell_w,
+                    card_align,
+                    false,
+                    true,
+                    disclosure_col,
+                    is_selection_disclosure,
+                    lrc.doc_path,
+                    theme,
+                    lrc.catalog,
+                    painted_lines.clone(),
+                ));
+            }
+            col.into_any_element()
+        } else {
+            let mut col = div().w_full().flex().flex_col();
+            for segment in segment_spans_for_flow(&cell.spans) {
+                match segment {
+                    InlineFlowSegment::Text {
+                        seg_idx,
+                        span_indices,
+                        spans,
+                    } => {
+                        let (_, seg_h) = measure_spans_block_height(
+                            spans,
+                            scx,
+                            tcx.hovered_link_range,
+                            cell_font.clone(),
+                            tcx.font_size,
+                            tcx.line_height,
+                            inner_cell_w,
+                            true,
+                            lrc.text_system,
+                            false,
+                            Some(source_line),
+                            Some(cell_idx),
+                            Some(seg_idx),
+                            tcx.buffer_revision,
+                            theme,
+                            None,
+                            tcx.shaped_rows,
+                        );
+                        col = col.child(render_shaped_cell_slice(
+                            spans,
+                            span_indices,
+                            Some(seg_idx),
+                            Some(seg_h),
+                            tcx.clone(),
+                        ));
+                    }
+                    InlineFlowSegment::Image(img_ref) => {
+                        col = col.child(render_image_preview_card(
+                            source_line,
+                            Some(cell_idx),
+                            &img_ref.alt,
+                            &img_ref.url,
+                            img_ref.group_range,
+                            inner_cell_w,
+                            card_align,
+                            true,
+                            false,
+                            disclosure_col,
+                            is_selection_disclosure,
+                            lrc.doc_path,
+                            theme,
+                            lrc.catalog,
+                            painted_lines.clone(),
+                        ));
+                    }
+                }
+            }
+            col.into_any_element()
+        }
+    } else {
+        render_shaped_cell_canvas(&cell.spans, tcx)
+    };
 
     let mut cell_elem = div()
         .flex_1()
@@ -163,12 +306,12 @@ fn render_table_cell(
         .h_full()
         .px(px(8.0))
         .flex()
-        .flex_row()
-        .items_center();
+        .flex_col()
+        .justify_center();
 
     if !is_last {
         cell_elem = cell_elem.border_r_1().border_color(theme.table_cell_border);
     }
 
-    cell_elem.child(cell_canvas)
+    cell_elem.child(content)
 }

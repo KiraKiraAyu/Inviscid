@@ -108,28 +108,27 @@ impl Resource {
 
         for (offset, row) in rows.iter().enumerate() {
             let line = start + offset;
-            match &row.kind {
-                BlockKind::Image { url, .. } => {
-                    let size_key = crate::http::image_size_key(url, doc_path);
-                    let signature = image_signature(url, &size_key);
-                    resources.push(Self {
-                        range: line..line + 1,
-                        state: State::Image {
-                            url: url.clone(),
-                            size_key,
-                            signature,
-                        },
-                    });
-                }
+            for url in row.collect_image_urls() {
+                let size_key = crate::http::image_size_key(url, doc_path);
+                let signature = image_signature(url, &size_key);
+                resources.push(Self {
+                    range: line..line + 1,
+                    state: State::Image {
+                        url: url.to_string(),
+                        size_key,
+                        signature,
+                    },
+                });
+            }
+            if matches!(
+                row.kind,
                 BlockKind::CodeBlock {
-                    is_fence_start: true,
-                } => {
-                    if let Some(language) = fence_language(&row.raw_text) {
-                        let end = syntax_block_end(start, rows, offset + 1);
-                        resources.push(syntax_resource(line..end, language, retry_epoch));
-                    }
+                    is_fence_start: true
                 }
-                _ => {}
+            ) && let Some(language) = fence_language(&row.raw_text)
+            {
+                let end = syntax_block_end(start, rows, offset + 1);
+                resources.push(syntax_resource(line..end, language, retry_epoch));
             }
         }
         resources

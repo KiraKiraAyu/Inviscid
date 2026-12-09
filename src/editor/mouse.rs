@@ -3,8 +3,184 @@ use gpui::*;
 use crate::buffer::{Position, SourceLine};
 use crate::editor::EditorEvent;
 use crate::editor::element::EditorElement;
+use crate::editor::geometry::PaintedFlowSegment;
 
 use super::{Editor, RenderMode};
+
+#[inline]
+fn flow_segment_align_x(bounds_width: Pixels, text_width: Pixels, align: TextAlign) -> Pixels {
+    match align {
+        TextAlign::Center => ((bounds_width - text_width) / 2.0).max(px(0.0)),
+        TextAlign::Right => (bounds_width - text_width).max(px(0.0)),
+        _ => px(0.0),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hit_test_flow_segments(
+    segments: &[PaintedFlowSegment],
+    point: Point<Pixels>,
+    spans: &[crate::markdown::InlineSpan],
+    total_raw_len: usize,
+    is_source: bool,
+    is_active_caret: bool,
+    disclosure_col: usize,
+    is_selection_disclosure: bool,
+) -> Option<usize> {
+    if segments.is_empty() {
+        return None;
+    }
+    let last_bounds = match segments.last().unwrap() {
+        PaintedFlowSegment::Text { text_bounds, .. } => text_bounds,
+        PaintedFlowSegment::Image { bounds, .. } => bounds,
+    };
+    if point.y > last_bounds.origin.y + last_bounds.size.height {
+        return Some(total_raw_len);
+    }
+
+    let chosen = segments
+        .iter()
+        .find(|seg| {
+            let bounds = match seg {
+                PaintedFlowSegment::Text { text_bounds, .. } => text_bounds,
+                PaintedFlowSegment::Image { bounds, .. } => bounds,
+            };
+            point.y <= bounds.origin.y + bounds.size.height
+        })
+        .unwrap_or_else(|| segments.last().unwrap());
+
+    match chosen {
+        PaintedFlowSegment::Image { group_range, .. } => Some(group_range.1.min(total_raw_len)),
+        PaintedFlowSegment::Text {
+            text_bounds,
+            origin,
+            line_height,
+            text_align,
+            wrapped_line,
+            span_indices,
+        } => {
+            let slice = spans.get(span_indices.clone())?;
+            if let Some(wl) = wrapped_line {
+                let in_canvas_point = gpui::point(
+                    (point.x - origin.x).max(px(0.0)),
+                    (point.y - origin.y).max(px(0.0)),
+                );
+                let align_x = flow_segment_align_x(
+                    text_bounds.size.width,
+                    wl.unwrapped_layout.width,
+                    *text_align,
+                );
+                Some(super::shaping::col_from_wrapped_line_aligned(
+                    in_canvas_point,
+                    wl,
+                    *line_height,
+                    align_x,
+                    slice,
+                    total_raw_len,
+                    is_source,
+                    is_active_caret,
+                    disclosure_col,
+                    is_selection_disclosure,
+                ))
+            } else {
+                Some(slice.last().map_or(total_raw_len, |s| s.span_range.1))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hit_test_flow_segments;
+    use crate::editor::geometry::PaintedFlowSegment;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn hit_test_below_all_flow_segments_returns_total_raw_len() {
+        let segments = [
+            PaintedFlowSegment::Image {
+                bounds: Bounds {
+                    origin: point(px(0.0), px(10.0)),
+                    size: size(px(40.0), px(20.0)),
+                },
+                group_range: (0, 4),
+            },
+            PaintedFlowSegment::Image {
+                bounds: Bounds {
+                    origin: point(px(0.0), px(40.0)),
+                    size: size(px(40.0), px(30.0)),
+                },
+                group_range: (5, 9),
+            },
+        ];
+
+        let result = hit_test_flow_segments(
+            &segments,
+            point(px(5.0), px(71.0)),
+            &[],
+            12,
+            true,
+            false,
+            0,
+            false,
+        );
+
+        assert_eq!(result, Some(12));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_link_in_flow_segments(
+    source_line: SourceLine,
+    segments: &[PaintedFlowSegment],
+    point: Point<Pixels>,
+    spans: &[crate::markdown::InlineSpan],
+    is_source: bool,
+    is_active_caret: bool,
+    disclosure_col: usize,
+    is_selection_disclosure: bool,
+) -> Option<super::HoveredLink> {
+    for seg in segments {
+        let PaintedFlowSegment::Text {
+            text_bounds,
+            origin,
+            line_height,
+            text_align,
+            wrapped_line: Some(wl),
+            span_indices,
+        } = seg
+        else {
+            continue;
+        };
+        if point.y < text_bounds.origin.y
+            || point.y > text_bounds.origin.y + text_bounds.size.height
+        {
+            continue;
+        }
+        let slice = spans.get(span_indices.clone())?;
+        let in_canvas_point = gpui::point(point.x - origin.x, point.y - origin.y);
+        let align_x = flow_segment_align_x(
+            text_bounds.size.width,
+            wl.unwrapped_layout.width,
+            *text_align,
+        );
+        if let Some(link) = super::shaping::find_link_in_wrapped_line(
+            source_line,
+            in_canvas_point,
+            wl,
+            *line_height,
+            align_x,
+            slice,
+            is_source,
+            is_active_caret,
+            disclosure_col,
+            is_selection_disclosure,
+        ) {
+            return Some(link);
+        }
+    }
+    None
+}
 
 impl Editor {
     fn math_block_range(&self, line: SourceLine) -> Option<(SourceLine, SourceLine)> {
@@ -258,6 +434,38 @@ impl Editor {
                 && !*is_delimiter
                 && !cells.is_empty()
             {
+                let num_cells = cells.len();
+                let total_w = line_bounds.size.width.max(px(100.0));
+                let cell_w = total_w / (num_cells as f32);
+                let cell_idx = ((f32::from(rel_point.x) / f32::from(cell_w))
+                    .floor()
+                    .max(0.0) as usize)
+                    .min(num_cells - 1);
+                let disclosure_pos = self.disclosure_position();
+                let is_disclosure_cell = disclosure_pos.line == target_line
+                    && crate::markdown::table::get_cell_index_for_col(cells, disclosure_pos.col)
+                        == cell_idx;
+                if let Some(segments) =
+                    self.painted_flow_segments(target_line, Some(cell_idx), is_disclosure_cell)
+                {
+                    let cell = &cells[cell_idx];
+                    if let Some(col) = hit_test_flow_segments(
+                        &segments,
+                        point,
+                        &cell.spans,
+                        cell.col_range.1,
+                        false,
+                        is_disclosure_cell,
+                        disclosure_pos.col,
+                        self.is_selection_disclosure(),
+                    ) {
+                        return Position::new(
+                            target_line,
+                            col.clamp(cell.col_range.0, cell.col_range.1),
+                        );
+                    }
+                }
+
                 let table = super::shaping::TableLayoutInfo {
                     row_w: line_bounds.size.width,
                     cells,
@@ -299,6 +507,95 @@ impl Editor {
                     } else {
                         parsed.raw_text.chars().count()
                     }
+                } else if let Some(segments) =
+                    self.painted_flow_segments(target_line, None, is_active_caret)
+                {
+                    hit_test_flow_segments(
+                        &segments,
+                        point,
+                        &parsed.spans,
+                        parsed.raw_text.chars().count(),
+                        is_source,
+                        is_active_caret,
+                        self.disclosure_col(),
+                        self.is_selection_disclosure(),
+                    )
+                    .unwrap_or_else(|| parsed.raw_text.chars().count())
+                } else if !is_source
+                    && !is_active_caret
+                    && crate::markdown::has_inline_images(&parsed.spans)
+                {
+                    let spec = self.line_text_spec(parsed, &crate::theme::DEFAULT_THEME);
+                    let (wrap_width, scx) = self.line_shaping_from_spec_on_line(
+                        target_line,
+                        &spec,
+                        false,
+                        &crate::theme::DEFAULT_THEME,
+                    );
+                    let raw_len = parsed.raw_text.chars().count();
+                    let segments = crate::markdown::segment_spans_for_flow(&parsed.spans);
+                    let mut remaining_y = (rel_point.y - spec.top_offset).max(px(0.0));
+                    let mut resolved = None;
+                    let mut seg_font = font(crate::platform::platform_ui_font());
+                    if spec.is_heading {
+                        seg_font = seg_font.bold();
+                    }
+                    for segment in &segments {
+                        match segment {
+                            crate::markdown::InlineFlowSegment::Text { seg_idx, spans, .. } => {
+                                let (_, seg_h) = super::shaping::measure_spans_block_height(
+                                    spans,
+                                    scx,
+                                    None,
+                                    seg_font.clone(),
+                                    spec.font_size,
+                                    spec.line_height,
+                                    spec.available_width,
+                                    self.soft_wrap,
+                                    self.text_system.as_ref(),
+                                    spec.shaping_mode.is_monospace(),
+                                    None,
+                                    None,
+                                    Some(*seg_idx),
+                                    self.buffer.revision(),
+                                    &crate::theme::DEFAULT_THEME,
+                                    spec.override_color,
+                                    None,
+                                );
+                                if remaining_y <= seg_h {
+                                    let lcx = super::shaping::SpanLayoutContext::new(
+                                        spec.font_size,
+                                        spec.line_height,
+                                        wrap_width,
+                                        px(0.0),
+                                        raw_len,
+                                        scx,
+                                    );
+                                    resolved = Some(super::shaping::calculate_col_from_spans(
+                                        gpui::point(rel_point.x, remaining_y),
+                                        spans,
+                                        lcx,
+                                        window,
+                                    ));
+                                    break;
+                                }
+                                remaining_y -= seg_h;
+                            }
+                            crate::markdown::InlineFlowSegment::Image(img) => {
+                                let seg_h = crate::editor::render::image::image_card_total_height(
+                                    &img.url,
+                                    self.buffer.file_path(),
+                                    spec.available_width,
+                                );
+                                if remaining_y <= seg_h {
+                                    resolved = Some(img.group_range.1.min(raw_len));
+                                    break;
+                                }
+                                remaining_y -= seg_h;
+                            }
+                        }
+                    }
+                    resolved.unwrap_or(raw_len)
                 } else {
                     let spec = self.line_text_spec(parsed, &crate::theme::DEFAULT_THEME);
                     let (wrap_width, scx) = self.line_shaping_from_spec_on_line(
@@ -609,6 +906,32 @@ impl Editor {
             && !*is_delimiter
             && !cells.is_empty()
         {
+            let num_cells = cells.len();
+            let total_w = line_bounds.size.width.max(px(100.0));
+            let cell_w = total_w / (num_cells as f32);
+            let cell_idx = ((f32::from(rel_point.x) / f32::from(cell_w))
+                .floor()
+                .max(0.0) as usize)
+                .min(num_cells - 1);
+            let disclosure_pos = self.disclosure_position();
+            let is_disclosure_cell = disclosure_pos.line == line_idx
+                && crate::markdown::table::get_cell_index_for_col(cells, disclosure_pos.col)
+                    == cell_idx;
+            if let Some(segments) =
+                self.painted_flow_segments(line_idx, Some(cell_idx), is_disclosure_cell)
+            {
+                return find_link_in_flow_segments(
+                    line_idx,
+                    &segments,
+                    point,
+                    &cells[cell_idx].spans,
+                    false,
+                    is_disclosure_cell,
+                    disclosure_pos.col,
+                    self.is_selection_disclosure(),
+                );
+            }
+
             let table = super::shaping::TableLayoutInfo {
                 row_w: line_bounds.size.width,
                 cells,
@@ -650,6 +973,19 @@ impl Editor {
                 painted.is_active_caret,
                 painted.disclosure_col,
                 painted.is_selection_disclosure,
+            );
+        }
+
+        if let Some(segments) = self.painted_flow_segments(line_idx, None, is_active_caret) {
+            return find_link_in_flow_segments(
+                line_idx,
+                &segments,
+                point,
+                &parsed.spans,
+                is_source,
+                is_active_caret,
+                self.disclosure_col(),
+                self.is_selection_disclosure(),
             );
         }
 

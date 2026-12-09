@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::editor::geometry::{
-    PaintedCellGeometry, PaintedLineGeometry, PaintedLineGeometryCache, TextShapingMode,
-    resolve_inner_available_width_scaled,
+    PaintedCellGeometry, PaintedFlowSegment, PaintedLineGeometry, PaintedLineGeometryCache,
+    TextShapingMode, resolve_inner_available_width_scaled,
 };
 use crate::markdown::{BlockKind, InlineSpan, MathSpan, ParsedLine};
 use crate::theme::{ActiveTheme, Theme};
@@ -425,7 +425,34 @@ pub fn render_shaped_line(
     override_color: Option<Hsla>,
     shaping_mode: TextShapingMode,
 ) -> AnyElement {
-    let spans = parsed.spans.clone();
+    render_shaped_line_slice(
+        source_line,
+        parsed,
+        &parsed.spans,
+        0..parsed.spans.len(),
+        None,
+        lrc,
+        font_size,
+        line_height,
+        override_color,
+        shaping_mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_shaped_line_slice(
+    source_line: crate::buffer::SourceLine,
+    parsed: &ParsedLine,
+    spans: &[InlineSpan],
+    span_indices: Range<usize>,
+    segment_idx: Option<usize>,
+    lrc: &LineRenderContext,
+    font_size: Pixels,
+    line_height: Pixels,
+    override_color: Option<Hsla>,
+    shaping_mode: TextShapingMode,
+) -> AnyElement {
+    let spans = spans.to_vec();
     let raw_chars_count = parsed.raw_text.chars().count();
     let is_active = lrc.is_active_line;
     let is_focused = lrc.is_focused;
@@ -504,7 +531,8 @@ pub fn render_shaped_line(
         override_color,
         &scx_measure,
         hovered_link_range,
-    );
+    )
+    .with_segment(segment_idx);
 
     let est_lines = if font_size > px(0.0) && available_width > px(0.0) {
         if let Some(ts) = lrc.text_system
@@ -572,7 +600,8 @@ pub fn render_shaped_line(
                 override_color,
                 &scx,
                 hovered_link_range,
-            );
+            )
+            .with_segment(segment_idx);
             let Some(cached) = shape_line_or_cached(
                 &prepaint_key,
                 &spans,
@@ -606,18 +635,37 @@ pub fn render_shaped_line(
                 };
 
                 if let Some(cache) = &painted_lines {
-                    cache.borrow_mut().record(
-                        source_line,
-                        PaintedLineGeometry {
-                            text_bounds: bounds,
-                            line_height,
-                            wrapped_line: None,
-                            is_source,
+                    let mut cache_ref = cache.borrow_mut();
+                    if segment_idx.is_some() {
+                        cache_ref.record_flow_segment(
+                            source_line,
+                            None,
                             is_active_caret,
                             disclosure_col,
                             is_selection_disclosure,
-                        },
-                    );
+                            PaintedFlowSegment::Text {
+                                text_bounds: bounds,
+                                origin: bounds.origin,
+                                line_height,
+                                text_align: TextAlign::Left,
+                                wrapped_line: None,
+                                span_indices: span_indices.clone(),
+                            },
+                        );
+                    } else {
+                        cache_ref.record(
+                            source_line,
+                            PaintedLineGeometry {
+                                text_bounds: bounds,
+                                line_height,
+                                wrapped_line: None,
+                                is_source,
+                                is_active_caret,
+                                disclosure_col,
+                                is_selection_disclosure,
+                            },
+                        );
+                    }
                 }
 
                 return ShapedTextPrepaintState::Empty {
@@ -713,18 +761,37 @@ pub fn render_shaped_line(
             };
 
             if let Some(cache) = &painted_lines {
-                cache.borrow_mut().record(
-                    source_line,
-                    PaintedLineGeometry {
-                        text_bounds: bounds,
-                        line_height,
-                        wrapped_line: Some(Arc::clone(&wrapped_line)),
-                        is_source,
+                let mut cache_ref = cache.borrow_mut();
+                if segment_idx.is_some() {
+                    cache_ref.record_flow_segment(
+                        source_line,
+                        None,
                         is_active_caret,
                         disclosure_col,
                         is_selection_disclosure,
-                    },
-                );
+                        PaintedFlowSegment::Text {
+                            text_bounds: bounds,
+                            origin: bounds.origin,
+                            line_height,
+                            text_align: TextAlign::Left,
+                            wrapped_line: Some(Arc::clone(&wrapped_line)),
+                            span_indices: span_indices.clone(),
+                        },
+                    );
+                } else {
+                    cache_ref.record(
+                        source_line,
+                        PaintedLineGeometry {
+                            text_bounds: bounds,
+                            line_height,
+                            wrapped_line: Some(Arc::clone(&wrapped_line)),
+                            is_source,
+                            is_active_caret,
+                            disclosure_col,
+                            is_selection_disclosure,
+                        },
+                    );
+                }
             }
 
             ShapedTextPrepaintState::Shaped {
@@ -775,10 +842,17 @@ pub struct TableCellRenderContext<'a> {
     pub(crate) shaped_rows: Option<&'a Rc<RefCell<ShapedRowCache>>>,
 }
 
-pub fn render_shaped_cell_canvas(
+pub fn render_shaped_cell_canvas(spans: &[InlineSpan], tcx: TableCellRenderContext) -> AnyElement {
+    render_shaped_cell_slice(spans, 0..spans.len(), None, None, tcx)
+}
+
+pub fn render_shaped_cell_slice(
     spans: &[InlineSpan],
+    span_indices: Range<usize>,
+    segment_idx: Option<usize>,
+    fixed_height: Option<Pixels>,
     tcx: TableCellRenderContext,
-) -> impl IntoElement {
+) -> AnyElement {
     let spans = spans.to_vec();
     let source_line = tcx.source_line;
     let cell_idx = tcx.cell_idx;
@@ -809,7 +883,7 @@ pub fn render_shaped_cell_canvas(
         is_selection_disclosure,
     );
 
-    canvas(
+    let elem = canvas(
         move |bounds, window, cx| {
             let theme = cx.theme();
             let cursor_color = theme.cursor.opacity(cursor_opacity);
@@ -834,7 +908,8 @@ pub fn render_shaped_cell_canvas(
                 None,
                 &scx,
                 hovered_link_range,
-            );
+            )
+            .with_segment(segment_idx);
             let Some(cached) = shape_line_or_cached(
                 &prepaint_key,
                 &spans,
@@ -853,20 +928,39 @@ pub fn render_shaped_cell_canvas(
                 let empty_origin_y =
                     bounds.origin.y + (bounds.size.height - line_height).max(px(0.0)) / 2.0;
                 if let Some(cache) = &painted_lines {
-                    cache.borrow_mut().record_cell(
-                        source_line,
-                        cell_idx,
-                        PaintedCellGeometry {
-                            text_bounds: bounds,
-                            origin: point(bounds.origin.x, empty_origin_y),
-                            line_height,
-                            text_align,
-                            wrapped_line: None,
+                    let mut cache_ref = cache.borrow_mut();
+                    if segment_idx.is_some() {
+                        cache_ref.record_flow_segment(
+                            source_line,
+                            Some(cell_idx),
                             is_disclosure_cell,
                             disclosure_col,
                             is_selection_disclosure,
-                        },
-                    );
+                            PaintedFlowSegment::Text {
+                                text_bounds: bounds,
+                                origin: point(bounds.origin.x, empty_origin_y),
+                                line_height,
+                                text_align,
+                                wrapped_line: None,
+                                span_indices: span_indices.clone(),
+                            },
+                        );
+                    } else {
+                        cache_ref.record_cell(
+                            source_line,
+                            cell_idx,
+                            PaintedCellGeometry {
+                                text_bounds: bounds,
+                                origin: point(bounds.origin.x, empty_origin_y),
+                                line_height,
+                                text_align,
+                                wrapped_line: None,
+                                is_disclosure_cell,
+                                disclosure_col,
+                                is_selection_disclosure,
+                            },
+                        );
+                    }
                 }
                 let caret_bounds = if is_active_cell
                     && is_focused
@@ -963,20 +1057,39 @@ pub fn render_shaped_cell_canvas(
             );
 
             if let Some(cache) = &painted_lines {
-                cache.borrow_mut().record_cell(
-                    source_line,
-                    cell_idx,
-                    PaintedCellGeometry {
-                        text_bounds: bounds,
-                        origin,
-                        line_height,
-                        text_align,
-                        wrapped_line: Some(Arc::clone(&wrapped_line)),
+                let mut cache_ref = cache.borrow_mut();
+                if segment_idx.is_some() {
+                    cache_ref.record_flow_segment(
+                        source_line,
+                        Some(cell_idx),
                         is_disclosure_cell,
                         disclosure_col,
                         is_selection_disclosure,
-                    },
-                );
+                        PaintedFlowSegment::Text {
+                            text_bounds: bounds,
+                            origin,
+                            line_height,
+                            text_align,
+                            wrapped_line: Some(Arc::clone(&wrapped_line)),
+                            span_indices: span_indices.clone(),
+                        },
+                    );
+                } else {
+                    cache_ref.record_cell(
+                        source_line,
+                        cell_idx,
+                        PaintedCellGeometry {
+                            text_bounds: bounds,
+                            origin,
+                            line_height,
+                            text_align,
+                            wrapped_line: Some(Arc::clone(&wrapped_line)),
+                            is_disclosure_cell,
+                            disclosure_col,
+                            is_selection_disclosure,
+                        },
+                    );
+                }
             }
 
             let caret_bounds = if is_active_cell
@@ -1027,7 +1140,11 @@ pub fn render_shaped_cell_canvas(
         move |_bounds, prepaint, window, cx| {
             paint_shaped_text(prepaint, line_height, window, cx);
         },
-    )
-    .size_full()
-    .into_any_element()
+    );
+
+    if let Some(h) = fixed_height {
+        elem.w_full().h(h).into_any_element()
+    } else {
+        elem.size_full().into_any_element()
+    }
 }

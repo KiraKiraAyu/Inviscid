@@ -1308,7 +1308,7 @@ pub(crate) fn source_window(
 
 fn prepare_resources(rows: &[ParsedLine], path: Option<&std::path::Path>) {
     for row in rows {
-        if let BlockKind::Image { url, .. } = &row.kind {
+        for url in row.collect_image_urls() {
             crate::http::get_image_size(url, path);
         }
     }

@@ -8,7 +8,31 @@ use crate::editor::{Editor, LineRenderContext, geometry::LineTextSpec};
 use crate::markdown::{BlockKind, ParsedLine};
 use crate::ui::{Icon, IconName, IconSize};
 
+use super::image::{CardAlign, render_mixed_flow_content};
 use super::quote_text_color;
+
+fn render_prose_or_mixed_flow(
+    source_line: SourceLine,
+    parsed: &ParsedLine,
+    lrc: &LineRenderContext,
+    spec: &LineTextSpec,
+    override_color: Option<Hsla>,
+    align: CardAlign,
+) -> AnyElement {
+    if crate::markdown::has_inline_images(&parsed.spans) {
+        render_mixed_flow_content(source_line, parsed, lrc, spec, override_color, align)
+    } else {
+        render_shaped_line(
+            source_line,
+            parsed,
+            lrc,
+            spec.font_size,
+            spec.line_height,
+            override_color,
+            spec.shaping_mode,
+        )
+    }
+}
 
 pub(super) fn render_heading_line(
     source_line: SourceLine,
@@ -16,14 +40,13 @@ pub(super) fn render_heading_line(
     lrc: &LineRenderContext,
     spec: &LineTextSpec,
 ) -> AnyElement {
-    let text_canvas = render_shaped_line(
+    let content = render_prose_or_mixed_flow(
         source_line,
         parsed,
         lrc,
-        spec.font_size,
-        spec.line_height,
+        spec,
         spec.override_color,
-        spec.shaping_mode,
+        CardAlign::Left,
     );
 
     div()
@@ -31,7 +54,7 @@ pub(super) fn render_heading_line(
         .pl(lrc.indent_px)
         .pt(spec.padding_top)
         .pb(spec.padding_bottom)
-        .child(text_canvas)
+        .child(content)
         .into_any_element()
 }
 
@@ -191,18 +214,17 @@ pub(super) fn render_task_list_line(
 ) -> AnyElement {
     let line_idx = source_line.index();
     let theme = lrc.theme;
-    let text_canvas = render_shaped_line(
+    let content = render_prose_or_mixed_flow(
         source_line,
         parsed,
         lrc,
-        spec.font_size,
-        spec.line_height,
+        spec,
         if checked {
             Some(theme.text_muted)
         } else {
             quote_text_color(parsed, theme)
         },
-        spec.shaping_mode,
+        CardAlign::Left,
     );
 
     let marker = div()
@@ -248,7 +270,7 @@ pub(super) fn render_task_list_line(
     render_list_item_row(
         marker,
         spec.marker_width,
-        text_canvas,
+        content,
         spec.line_height,
         spec.padding_top,
         spec.padding_bottom,
@@ -263,14 +285,13 @@ pub(super) fn render_bullet_list_line(
     spec: &LineTextSpec,
 ) -> AnyElement {
     let theme = lrc.theme;
-    let text_canvas = render_shaped_line(
+    let content = render_prose_or_mixed_flow(
         source_line,
         parsed,
         lrc,
-        spec.font_size,
-        spec.line_height,
+        spec,
         quote_text_color(parsed, theme),
-        spec.shaping_mode,
+        CardAlign::Left,
     );
 
     let marker = div()
@@ -282,7 +303,7 @@ pub(super) fn render_bullet_list_line(
     render_list_item_row(
         marker,
         spec.marker_width,
-        text_canvas,
+        content,
         spec.line_height,
         spec.padding_top,
         spec.padding_bottom,
@@ -299,14 +320,13 @@ pub(super) fn render_ordered_list_line(
 ) -> AnyElement {
     let theme = lrc.theme;
     let num_label = format!("{}.", num);
-    let text_canvas = render_shaped_line(
+    let content = render_prose_or_mixed_flow(
         source_line,
         parsed,
         lrc,
-        spec.font_size,
-        spec.line_height,
+        spec,
         quote_text_color(parsed, theme),
-        spec.shaping_mode,
+        CardAlign::Left,
     );
 
     let marker = div()
@@ -317,7 +337,7 @@ pub(super) fn render_ordered_list_line(
     render_list_item_row(
         marker,
         spec.marker_width,
-        text_canvas,
+        content,
         spec.line_height,
         spec.padding_top,
         spec.padding_bottom,
@@ -459,14 +479,13 @@ pub(super) fn render_paragraph_line(
         return div().h(px(0.0)).into_any_element();
     }
 
-    let text_canvas = render_shaped_line(
+    let content = render_prose_or_mixed_flow(
         source_line,
         parsed,
         lrc,
-        spec.font_size,
-        spec.line_height,
+        spec,
         quote_text_color(parsed, lrc.theme),
-        spec.shaping_mode,
+        CardAlign::Left,
     );
 
     div()
@@ -474,7 +493,7 @@ pub(super) fn render_paragraph_line(
         .min_h(spec.line_height)
         .pt(spec.padding_top)
         .pb(spec.padding_bottom)
-        .child(text_canvas)
+        .child(content)
         .into_any_element()
 }
 
@@ -506,6 +525,6 @@ fn render_list_item_row(
                 .justify_start()
                 .child(marker),
         )
-        .child(div().flex_grow().child(text_canvas))
+        .child(div().flex_grow().min_w_0().child(text_canvas))
         .into_any_element()
 }

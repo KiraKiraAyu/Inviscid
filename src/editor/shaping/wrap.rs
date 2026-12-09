@@ -1,11 +1,15 @@
 use gpui::*;
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::editor::RenderMode;
 use crate::editor::geometry::MIN_LINE_CONTENT_WIDTH;
-use crate::markdown::ParsedLine;
+use crate::editor::render::image::{image_card_total_height, inline_image_cards_total_height};
+use crate::markdown::{
+    InlineFlowSegment, ParsedLine, collect_inline_images, has_inline_images, segment_spans_for_flow,
+};
 use crate::theme::Theme;
 
 use super::QUOTE_GUTTER;
@@ -403,6 +407,94 @@ fn calculate_wrapped_visual_lines_with_atoms_fallback(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn measure_spans_block_height(
+    spans: &[crate::markdown::InlineSpan],
+    scx: LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    base_font: Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    available_width: Pixels,
+    soft_wrap: bool,
+    text_system: Option<&Arc<WindowTextSystem>>,
+    is_monospace: bool,
+    source_line: Option<crate::buffer::SourceLine>,
+    cell_idx: Option<usize>,
+    segment_idx: Option<usize>,
+    buffer_revision: u64,
+    theme: &Theme,
+    override_color: Option<Hsla>,
+    shaped_rows: Option<&Rc<RefCell<ShapedRowCache>>>,
+) -> (usize, Pixels) {
+    let wrap_width = (soft_wrap && available_width > px(0.0)).then_some(available_width);
+    let visual_lines = if let (Some(ts), Some(src_line), Some(cache)) =
+        (text_system, source_line, shaped_rows)
+        && font_size > px(0.0)
+        && available_width > px(0.0)
+    {
+        let key = ShapedLineKey::new(
+            buffer_revision,
+            src_line.index(),
+            cell_idx,
+            theme,
+            font_size,
+            wrap_width,
+            override_color,
+            &scx,
+            hovered_link_range,
+        )
+        .with_segment(segment_idx);
+        if let Some(cached) = shape_line_or_cached(
+            &key,
+            spans,
+            scx,
+            hovered_link_range,
+            font_size,
+            wrap_width,
+            ts,
+            &TextStyle::default(),
+            Some(cache),
+        ) {
+            cached.visual_lines
+        } else {
+            calculate_visual_lines_for_spans(
+                spans,
+                scx,
+                hovered_link_range,
+                base_font,
+                font_size,
+                available_width,
+                soft_wrap,
+                text_system,
+                is_monospace,
+            )
+        }
+    } else {
+        calculate_visual_lines_for_spans(
+            spans,
+            scx,
+            hovered_link_range,
+            base_font,
+            font_size,
+            available_width,
+            soft_wrap,
+            text_system,
+            is_monospace,
+        )
+    };
+    let max_math_height = spans
+        .iter()
+        .filter(|span| !span.math_is_disclosed(scx.is_active_caret, scx.cursor_col, scx.is_source))
+        .filter_map(|span| span.math.as_ref())
+        .map(|math| math_render_size(&math.rendered, font_size).height)
+        .fold(px(0.0), Pixels::max);
+    (
+        visual_lines,
+        (line_height * (visual_lines as f32)).max(max_math_height),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn calculate_table_row_height_with_metrics(
     cells: &[crate::markdown::TableCell],
     is_header: bool,
@@ -431,6 +523,7 @@ pub fn calculate_table_row_height_with_metrics(
         &crate::theme::DEFAULT_THEME,
         None,
         None,
+        None,
     )
 }
 
@@ -451,6 +544,7 @@ pub(crate) fn calculate_table_row_height_cached(
     theme: &Theme,
     hovered_link_range: Option<(usize, usize)>,
     shaped_rows: Option<&Rc<RefCell<ShapedRowCache>>>,
+    doc_path: Option<&Path>,
 ) -> Pixels {
     let scale = base_font_size / 15.0;
     let lh_ratio = line_height_factor / 1.6;
@@ -471,77 +565,113 @@ pub(crate) fn calculate_table_row_height_cached(
     let (font_size, line_height) =
         table_cell_font_metrics_for(is_header, base_font_size, line_height_factor);
     let cell_font = font(crate::platform::platform_ui_font());
+    let disclosure_cell_idx = if is_active {
+        Some(crate::markdown::table::get_cell_index_for_col(
+            cells, cursor_col,
+        ))
+    } else {
+        None
+    };
 
-    let mut max_visual_lines = 1;
-    let mut max_math_height = px(0.0);
+    let mut max_plain_lines = 1;
+    let mut max_plain_math_height = px(0.0);
+    let mut max_image_cell_height = px(0.0);
+
     for (c_idx, cell) in cells.iter().enumerate() {
-        let scx = LineShapingContext::new(theme, None, false, is_active, cursor_col)
+        let is_disclosure_cell = disclosure_cell_idx == Some(c_idx);
+        let scx = LineShapingContext::new(theme, None, false, is_disclosure_cell, cursor_col)
             .with_selection_disclosure(is_selection_disclosure)
             .with_ime_preedit(ime_preedit_cols);
 
-        for span in &cell.spans {
-            if !span.math_is_disclosed(is_active, cursor_col, false)
-                && let Some(math) = &span.math
-            {
-                max_math_height =
-                    max_math_height.max(math_render_size(&math.rendered, font_size).height);
-            }
-        }
-
-        let lines = if let (Some(ts), Some(src_line), Some(cache)) =
-            (text_system, source_line, shaped_rows)
-        {
-            let wrap_width = Some(inner_cell_w);
-            let key = ShapedLineKey::new(
-                buffer_revision,
-                src_line.index(),
-                Some(c_idx),
-                theme,
-                font_size,
-                wrap_width,
-                None,
-                &scx,
-                hovered_link_range,
-            );
-            if let Some(cached) = shape_line_or_cached(
-                &key,
-                &cell.spans,
-                scx,
-                hovered_link_range,
-                font_size,
-                wrap_width,
-                ts,
-                &TextStyle::default(),
-                Some(cache),
-            ) {
-                cached.visual_lines
-            } else {
-                calculate_visual_lines_for_spans(
+        if has_inline_images(&cell.spans) {
+            let cell_h = if is_disclosure_cell {
+                let (_, text_h) = measure_spans_block_height(
                     &cell.spans,
                     scx,
                     hovered_link_range,
                     cell_font.clone(),
                     font_size,
+                    line_height,
                     inner_cell_w,
                     true,
                     text_system,
                     false,
-                )
+                    source_line,
+                    Some(c_idx),
+                    None,
+                    buffer_revision,
+                    theme,
+                    None,
+                    shaped_rows,
+                );
+                let images = collect_inline_images(&cell.spans);
+                text_h + inline_image_cards_total_height(&images, doc_path, inner_cell_w)
+            } else {
+                let mut sum_h = px(0.0);
+                for segment in segment_spans_for_flow(&cell.spans) {
+                    match segment {
+                        InlineFlowSegment::Text { seg_idx, spans, .. } => {
+                            let (_, seg_h) = measure_spans_block_height(
+                                spans,
+                                scx,
+                                hovered_link_range,
+                                cell_font.clone(),
+                                font_size,
+                                line_height,
+                                inner_cell_w,
+                                true,
+                                text_system,
+                                false,
+                                source_line,
+                                Some(c_idx),
+                                Some(seg_idx),
+                                buffer_revision,
+                                theme,
+                                None,
+                                shaped_rows,
+                            );
+                            sum_h += seg_h;
+                        }
+                        InlineFlowSegment::Image(img) => {
+                            sum_h += image_card_total_height(&img.url, doc_path, inner_cell_w);
+                        }
+                    }
+                }
+                sum_h
+            };
+            max_image_cell_height = max_image_cell_height.max(cell_h);
+            continue;
+        }
+
+        for span in &cell.spans {
+            if !span.math_is_disclosed(is_disclosure_cell, cursor_col, false)
+                && let Some(math) = &span.math
+            {
+                max_plain_math_height =
+                    max_plain_math_height.max(math_render_size(&math.rendered, font_size).height);
             }
-        } else {
-            calculate_visual_lines_for_spans(
-                &cell.spans,
-                scx,
-                hovered_link_range,
-                cell_font.clone(),
-                font_size,
-                inner_cell_w,
-                true,
-                text_system,
-                false,
-            )
-        };
-        max_visual_lines = max_visual_lines.max(lines);
+        }
+
+        let (lines, _) = measure_spans_block_height(
+            &cell.spans,
+            scx,
+            hovered_link_range,
+            cell_font.clone(),
+            font_size,
+            line_height,
+            inner_cell_w,
+            true,
+            text_system,
+            false,
+            source_line,
+            Some(c_idx),
+            None,
+            buffer_revision,
+            theme,
+            None,
+            shaped_rows,
+        );
+        max_plain_lines = max_plain_lines.max(lines);
     }
 
     let pad = if is_header {
@@ -549,7 +679,8 @@ pub(crate) fn calculate_table_row_height_cached(
     } else {
         px((10.0 * scale).round())
     };
-    (pad + line_height.max(max_math_height) * (max_visual_lines as f32)).max(min_h)
+    let plain_h = line_height.max(max_plain_math_height) * (max_plain_lines as f32);
+    (pad + plain_h.max(max_image_cell_height)).max(min_h)
 }
 
 pub(crate) fn math_render_size(math: &crate::math::MathSvg, font_size: Pixels) -> Size<Pixels> {

@@ -539,11 +539,35 @@ pub struct PaintedCellGeometry {
     pub is_selection_disclosure: bool,
 }
 
+#[derive(Clone)]
+pub enum PaintedFlowSegment {
+    Text {
+        text_bounds: Bounds<Pixels>,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        text_align: TextAlign,
+        wrapped_line: Option<Arc<WrappedLine>>,
+        span_indices: std::ops::Range<usize>,
+    },
+    Image {
+        bounds: Bounds<Pixels>,
+        group_range: (usize, usize),
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PaintedFlowMeta {
+    is_active_caret: bool,
+    disclosure_col: usize,
+    is_selection_disclosure: bool,
+}
+
 #[derive(Default)]
 pub struct PaintedLineGeometryCache {
     frame_key: Option<PaintedFrameKey>,
     lines: HashMap<SourceLine, PaintedLineGeometry>,
     cells: HashMap<(SourceLine, usize), PaintedCellGeometry>,
+    flow_segments: HashMap<(SourceLine, Option<usize>), (PaintedFlowMeta, Vec<PaintedFlowSegment>)>,
 }
 
 impl PaintedLineGeometryCache {
@@ -551,12 +575,14 @@ impl PaintedLineGeometryCache {
         self.frame_key = Some(key);
         self.lines.clear();
         self.cells.clear();
+        self.flow_segments.clear();
     }
 
     pub fn clear(&mut self) {
         self.frame_key = None;
         self.lines.clear();
         self.cells.clear();
+        self.flow_segments.clear();
     }
 
     pub fn record(&mut self, line: SourceLine, entry: PaintedLineGeometry) {
@@ -571,6 +597,62 @@ impl PaintedLineGeometryCache {
             return;
         }
         self.cells.insert((line, cell_idx), entry);
+    }
+
+    pub fn record_flow_segment(
+        &mut self,
+        line: SourceLine,
+        cell_idx: Option<usize>,
+        is_active_caret: bool,
+        disclosure_col: usize,
+        is_selection_disclosure: bool,
+        segment: PaintedFlowSegment,
+    ) {
+        let bounds = match &segment {
+            PaintedFlowSegment::Text { text_bounds, .. } => *text_bounds,
+            PaintedFlowSegment::Image { bounds, .. } => *bounds,
+        };
+        if bounds.size.height <= px(0.0) {
+            return;
+        }
+        let meta = PaintedFlowMeta {
+            is_active_caret,
+            disclosure_col: if is_active_caret { disclosure_col } else { 0 },
+            is_selection_disclosure: is_active_caret && is_selection_disclosure,
+        };
+        let entry = self
+            .flow_segments
+            .entry((line, cell_idx))
+            .or_insert_with(|| (meta, Vec::new()));
+        if entry.0 != meta {
+            entry.0 = meta;
+            entry.1.clear();
+        }
+        entry.1.push(segment);
+    }
+
+    pub fn flow_segments(
+        &self,
+        line: SourceLine,
+        cell_idx: Option<usize>,
+        expected_key: PaintedFrameKey,
+        is_active_caret: bool,
+        disclosure_col: usize,
+        is_selection_disclosure: bool,
+    ) -> Option<&[PaintedFlowSegment]> {
+        if self.frame_key != Some(expected_key) {
+            return None;
+        }
+        let (meta, segments) = self.flow_segments.get(&(line, cell_idx))?;
+        let expected_meta = PaintedFlowMeta {
+            is_active_caret,
+            disclosure_col: if is_active_caret { disclosure_col } else { 0 },
+            is_selection_disclosure: is_active_caret && is_selection_disclosure,
+        };
+        if *meta != expected_meta {
+            return None;
+        }
+        Some(segments.as_slice())
     }
 
     pub fn get(

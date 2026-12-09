@@ -6170,7 +6170,14 @@ fn selecting_image_line_dirties_and_expands_image_row_height(cx: &mut gpui::Test
     use gpui::AppContext;
 
     let text = "before\n![alt](https://example.invalid/commit4-selected-img.png)\nafter\n";
-    let editor = cx.new(|cx| super::Editor::new_with_buffer(TextBuffer::from_str(text, None), cx));
+    let editor = cx.new(|cx| {
+        let mut ed = super::Editor::new_with_buffer(TextBuffer::from_str(text, None), cx);
+        ed.viewport_bounds = gpui::Bounds::new(
+            gpui::point(px(0.0), px(0.0)),
+            gpui::size(px(800.0), px(600.0)),
+        );
+        ed
+    });
     editor.update(cx, |ed, _| {
         ed.ensure_layout_cache();
         let initial_rebuilds = ed.layout_stats.get().full_rebuilds;
@@ -8554,6 +8561,376 @@ fn inline_math_atoms_wrap_atomically_and_render_at_consistent_scale(cx: &mut gpu
             assert_eq!(
                 tight_paints[1].bounds.size,
                 math_render_size(&math_runs[1].0.rendered, font_size)
+            );
+        });
+    });
+}
+
+#[test]
+fn test_inline_and_list_image_layout_heights_and_resources() {
+    use crate::editor::RenderMode;
+    use crate::editor::geometry::{IMAGE_CARD_MARGIN_Y, IMAGE_SOURCE_GAP, resolve_line_text_spec};
+    use crate::editor::layout::{LineLayoutContext, get_line_layout_height};
+    use crate::editor::parsed_line_store::resources::Resource;
+    use crate::editor::render::image::unique_image_element_id;
+
+    let url_wide = "https://example.com/inline_wide_1600x800.png";
+    let url_small = "https://example.com/inline_small_200x100.png";
+    crate::http::mark_url_loaded_with_size(url_wide, Some((1600, 800)));
+    crate::http::mark_url_loaded_with_size(url_small, Some((200, 100)));
+
+    let lines = vec![
+        format!("- ![alt2]({url_wide})"),
+        format!("  - ![alt3]({url_wide})"),
+        format!("- [ ] ![alt4]({url_small})"),
+        format!("1. ![alt5]({url_small})"),
+        format!("> ![alt6]({url_wide})"),
+        format!("Inline ![alt7]({url_small}) in a sentence."),
+        format!("- ![a]({url_small}) and ![b]({url_wide})"),
+        format!("![alt10]({url_small})111"),
+        format!("| cell ![t1]({url_small}) | ![t2]({url_wide}) |"),
+        "| --- | --- |".to_string(),
+    ];
+    let parsed = MarkdownScanner::scan_source(&lines);
+    let content_width = px(800.0);
+    let card_margin = IMAGE_CARD_MARGIN_Y * 2.0;
+
+    // Bullet list single image: marker_width = 22px -> available_w = 778px -> card_h = 389px
+    let bullet_spec = resolve_line_text_spec(
+        &parsed[0],
+        RenderMode::LivePreview,
+        content_width,
+        px(0.0),
+        px(0.0),
+        15.0,
+        1.6,
+        &crate::theme::DEFAULT_THEME,
+    );
+    let expected_bullet_h = bullet_spec.padding_vertical
+        + px(800.0 * f32::from(bullet_spec.available_width) / 1600.0)
+        + card_margin;
+    assert_eq!(
+        get_line_layout_height(
+            &lines,
+            0,
+            &parsed[0],
+            LineLayoutContext::live_preview(content_width),
+        ),
+        expected_bullet_h
+    );
+
+    // Small image (200x100) stays at natural 100px height instead of stretching to 800px wide.
+    let task_spec = resolve_line_text_spec(
+        &parsed[2],
+        RenderMode::LivePreview,
+        content_width,
+        px(0.0),
+        px(0.0),
+        15.0,
+        1.6,
+        &crate::theme::DEFAULT_THEME,
+    );
+    assert_eq!(
+        get_line_layout_height(
+            &lines,
+            2,
+            &parsed[2],
+            LineLayoutContext::live_preview(content_width),
+        ),
+        task_spec.padding_vertical + px(100.0) + card_margin
+    );
+
+    // Blockquote standalone image uses effective_content_width (800 - 18 = 782 -> 391px height).
+    let quote_spec = resolve_line_text_spec(
+        &parsed[4],
+        RenderMode::LivePreview,
+        content_width,
+        px(0.0),
+        px(0.0),
+        15.0,
+        1.6,
+        &crate::theme::DEFAULT_THEME,
+    );
+    assert_eq!(
+        get_line_layout_height(
+            &lines,
+            4,
+            &parsed[4],
+            LineLayoutContext::live_preview(content_width),
+        ),
+        quote_spec.padding_vertical
+            + quote_spec.quote_top_padding
+            + quote_spec.quote_bottom_padding
+            + px(800.0 * f32::from(quote_spec.available_width) / 1600.0)
+            + card_margin
+    );
+
+    // Paragraph mixed flow: "Inline " (24px) + 100px image + 12px margin + " in a sentence." (24px) + 8px padding
+    let h_para_collapsed = get_line_layout_height(
+        &lines,
+        5,
+        &parsed[5],
+        LineLayoutContext::live_preview(content_width),
+    );
+    assert_eq!(
+        h_para_collapsed,
+        px(8.0) + px(24.0) + px(100.0) + card_margin + px(24.0)
+    );
+
+    // Active paragraph expands to 1 source line + IMAGE_SOURCE_GAP + card
+    let h_para_active = get_line_layout_height(
+        &lines,
+        5,
+        &parsed[5],
+        LineLayoutContext {
+            is_active: true,
+            ..LineLayoutContext::live_preview(content_width)
+        },
+    );
+    assert_eq!(
+        h_para_active,
+        px(8.0) + px(24.0) + IMAGE_SOURCE_GAP + px(100.0) + card_margin
+    );
+
+    let imgs = crate::markdown::collect_inline_images(&parsed[6].spans);
+    let two_image_height = get_line_layout_height(
+        &lines,
+        6,
+        &parsed[6],
+        LineLayoutContext {
+            is_active: true,
+            ..LineLayoutContext::live_preview(content_width)
+        },
+    );
+    let two_image_spec = resolve_line_text_spec(
+        &parsed[6],
+        RenderMode::LivePreview,
+        content_width,
+        px(0.0),
+        px(0.0),
+        15.0,
+        1.6,
+        &crate::theme::DEFAULT_THEME,
+    );
+    let expanded_images = crate::editor::render::image::inline_image_cards_total_height(
+        &imgs,
+        None,
+        two_image_spec.available_width,
+    );
+    let (text_lines, _) = crate::editor::shaping::measure_spans_block_height(
+        &parsed[6].spans,
+        crate::editor::shaping::LineShapingContext::new(
+            &crate::theme::DEFAULT_THEME,
+            None,
+            false,
+            true,
+            0,
+        ),
+        None,
+        gpui::font(crate::platform::platform_ui_font()),
+        two_image_spec.font_size,
+        two_image_spec.line_height,
+        two_image_spec.available_width,
+        true,
+        None,
+        false,
+        None,
+        None,
+        None,
+        0,
+        &crate::theme::DEFAULT_THEME,
+        None,
+        None,
+    );
+    assert_eq!(text_lines, 2);
+    assert_eq!(
+        two_image_height,
+        two_image_spec.padding_vertical
+            + two_image_spec.line_height * (text_lines as f32)
+            + expanded_images
+    );
+
+    // Two images on the same line must have distinct GPUI ElementIds.
+    assert_eq!(imgs.len(), 2);
+    assert_ne!(
+        unique_image_element_id(6, imgs[0].group_range.0),
+        unique_image_element_id(6, imgs[1].group_range.0)
+    );
+
+    // Trailing text after image: image card + 1 text line ("111").
+    assert_eq!(
+        get_line_layout_height(
+            &lines,
+            7,
+            &parsed[7],
+            LineLayoutContext::live_preview(content_width),
+        ),
+        px(8.0) + px(100.0) + card_margin + px(24.0)
+    );
+
+    // Table row with image in cell: collapsed vs disclosed tallest cell expands row height.
+    let table_h_collapsed = get_line_layout_height(
+        &lines,
+        8,
+        &parsed[8],
+        LineLayoutContext::live_preview(content_width),
+    );
+    let cell1_col = lines[8].find("t2").unwrap();
+    let table_h_disclosed = get_line_layout_height(
+        &lines,
+        8,
+        &parsed[8],
+        LineLayoutContext {
+            is_active: true,
+            cursor_col: cell1_col,
+            ..LineLayoutContext::live_preview(content_width)
+        },
+    );
+    assert!(table_h_collapsed > px(150.0));
+    assert!(table_h_disclosed > table_h_collapsed);
+
+    // Resource preloading/tracking collects image resources from list, paragraph, and table rows.
+    let resources = Resource::collect(0, &parsed, None, None);
+    assert!(resources.iter().any(|r| r.range == (0..1)));
+    assert!(resources.iter().any(|r| r.range == (5..6)));
+    assert!(resources.iter().any(|r| r.range == (6..7)));
+    assert!(resources.iter().any(|r| r.range == (8..9)));
+}
+
+#[gpui::test]
+fn test_mixed_flow_render_live_and_click_to_edit_gpui(cx: &mut gpui::TestAppContext) {
+    use crate::buffer::{Position, TextBuffer};
+    use crate::config::AppConfig;
+    use crate::editor::Editor;
+    use crate::theme::ThemeManager;
+    use gpui::px;
+
+    let config = AppConfig::default().with_theme("Dracula");
+    let theme_manager = ThemeManager::from_config(&config);
+    cx.update(|cx| {
+        cx.set_global(theme_manager);
+        cx.set_global(config);
+    });
+
+    let url_a = "https://example.com/gpui_flow_a.png";
+    let url_b = "https://example.com/gpui_flow_b.png";
+    crate::http::mark_url_loaded_with_size(url_a, Some((200, 100)));
+    crate::http::mark_url_loaded_with_size(url_b, Some((200, 80)));
+
+    let doc = format!(
+        "Start\n- ![alt2]({url_a})\nInline ![alt7]({url_a}) and ![alt9b]({url_b}) [link](https://example.org)\n| cell ![t1]({url_a}) | right |\n| --- | --- |"
+    );
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(0), 0));
+        window.focus(&ed.focus_handle);
+        ed
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            // Line 1: `- ![alt2](url_a)` (inactive) -> painted_flow_segments has 1 Image segment.
+            let line1_segs = ed
+                .painted_flow_segments(SourceLine::new(1), None, false)
+                .expect("bullet list image flow segments");
+            assert_eq!(line1_segs.len(), 1);
+            let crate::editor::geometry::PaintedFlowSegment::Image {
+                bounds: card1_bounds,
+                group_range: card1_group,
+            } = &line1_segs[0]
+            else {
+                panic!("expected Image flow segment on bullet list line");
+            };
+            let click_card1 = gpui::point(
+                card1_bounds.origin.x + px(20.0),
+                card1_bounds.origin.y + card1_bounds.size.height * 0.5,
+            );
+            assert_eq!(
+                ed.find_pos_for_mouse_point(click_card1, window),
+                Position::new(SourceLine::new(1), card1_group.1)
+            );
+
+            // Line 2: `Inline ![alt7](url_a) and ![alt9b](url_b) [link](https://example.org)`
+            // Segments: Text("Inline "), Image(alt7), Text(" and "), Image(alt9b), Text(" [link](...)")
+            let line2_segs = ed
+                .painted_flow_segments(SourceLine::new(2), None, false)
+                .expect("mixed paragraph flow segments");
+            assert_eq!(line2_segs.len(), 5);
+
+            // Clicking Image(alt9b) hits end of that image's group_range.
+            let crate::editor::geometry::PaintedFlowSegment::Image {
+                bounds: img_b_bounds,
+                group_range: img_b_group,
+            } = &line2_segs[3]
+            else {
+                panic!("expected 2nd image segment");
+            };
+            let click_img_b = gpui::point(
+                img_b_bounds.origin.x + px(15.0),
+                img_b_bounds.origin.y + img_b_bounds.size.height * 0.5,
+            );
+            assert_eq!(
+                ed.find_pos_for_mouse_point(click_img_b, window),
+                Position::new(SourceLine::new(2), img_b_group.1)
+            );
+
+            // Clicking middle Text(" and ") lands inside " and ".
+            let crate::editor::geometry::PaintedFlowSegment::Text {
+                text_bounds: mid_bounds,
+                ..
+            } = &line2_segs[2]
+            else {
+                panic!("expected middle text segment");
+            };
+            let click_mid = gpui::point(
+                mid_bounds.origin.x + px(8.0),
+                mid_bounds.origin.y + mid_bounds.size.height * 0.5,
+            );
+            let mid_pos = ed.find_pos_for_mouse_point(click_mid, window);
+            assert_eq!(mid_pos.line, SourceLine::new(2));
+            assert!(
+                mid_pos.col > 7 && mid_pos.col < img_b_group.0,
+                "expected column inside ' and ', got {mid_pos:?}"
+            );
+
+            // Hovering link in trailing Text segment resolves HoveredLink.
+            let crate::editor::geometry::PaintedFlowSegment::Text {
+                text_bounds: tail_bounds,
+                ..
+            } = &line2_segs[4]
+            else {
+                panic!("expected trailing text segment");
+            };
+            let hover_link = gpui::point(
+                tail_bounds.origin.x + px(10.0),
+                tail_bounds.origin.y + tail_bounds.size.height * 0.5,
+            );
+            let hovered = ed
+                .get_link_at_point(hover_link, window)
+                .expect("link in trailing mixed-flow text segment should hover");
+            assert_eq!(hovered.url, "https://example.org");
+
+            // Line 3: Table cell 0 (`cell ![t1](url_a)`) -> painted_flow_segments has Text + Image.
+            let cell_segs = ed
+                .painted_flow_segments(SourceLine::new(3), Some(0), false)
+                .expect("table cell 0 flow segments");
+            assert_eq!(cell_segs.len(), 2);
+            let crate::editor::geometry::PaintedFlowSegment::Image {
+                bounds: cell_img_bounds,
+                group_range: cell_img_group,
+            } = &cell_segs[1]
+            else {
+                panic!("expected Image segment in table cell 0");
+            };
+            let click_cell_img = gpui::point(
+                cell_img_bounds.origin.x + px(12.0),
+                cell_img_bounds.origin.y + cell_img_bounds.size.height * 0.5,
+            );
+            assert_eq!(
+                ed.find_pos_for_mouse_point(click_cell_img, window),
+                Position::new(SourceLine::new(3), cell_img_group.1)
             );
         });
     });
