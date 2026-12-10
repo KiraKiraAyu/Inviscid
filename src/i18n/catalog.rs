@@ -187,6 +187,10 @@ define_messages! {
     // Settings - Appearance
     SettingsUiFontSize => "settings_ui_font_size",
     SettingsUiFontSizeDesc => "settings_ui_font_size_desc",
+    SettingsEditorRoundedCorners => "settings_editor_rounded_corners",
+    SettingsEditorRoundedCornersDesc => "settings_editor_rounded_corners_desc",
+    SettingsEditorEdgeRoundedCorners => "settings_editor_edge_rounded_corners",
+    SettingsEditorEdgeRoundedCornersDesc => "settings_editor_edge_rounded_corners_desc",
     SettingsFpsCounter => "settings_fps_counter",
     SettingsFpsCounterDesc => "settings_fps_counter_desc",
     SettingsColorTheme => "settings_color_theme",

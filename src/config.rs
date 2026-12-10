@@ -365,6 +365,11 @@ pub struct UserPreferences {
     pub cursor_breathing: bool,
     pub default_render_mode: RenderMode,
     pub show_fps: bool,
+    /// Rounds the editor canvas and active tab corners that border a docked panel.
+    pub editor_rounded_corners: bool,
+    /// Rounds editor canvas and active tab corners on edges without a docked panel when
+    /// `editor_rounded_corners` is enabled.
+    pub editor_edge_rounded_corners: bool,
     pub grammar_source: crate::syntax::GrammarSource,
     pub custom_grammar_url: String,
     pub asset_dir: String,
@@ -409,6 +414,8 @@ impl Default for UserPreferences {
             cursor_breathing: true,
             default_render_mode: RenderMode::default(),
             show_fps: false,
+            editor_rounded_corners: true,
+            editor_edge_rounded_corners: false,
             grammar_source: crate::syntax::GrammarSource::default(),
             custom_grammar_url: String::new(),
             asset_dir: Self::DEFAULT_ASSET_DIR.to_string(),

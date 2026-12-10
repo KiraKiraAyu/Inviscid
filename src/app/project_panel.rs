@@ -1588,9 +1588,7 @@ impl Render for ProjectPanel {
             .track_scroll(self.scroll_handle.clone())
             .debug_selector(|| "project_panel_tree_scroll".into())
             .flex_1()
-            .w_full()
-            .px(Spacing::SM)
-            .py(crate::ui::dock_panel::LIST_VERTICAL_PADDING),
+            .w_full(),
             cx,
             Self::scroll_access,
         );
@@ -1696,6 +1694,7 @@ impl Render for ProjectPanel {
             }))
             .w_full()
             .h_full()
+            .p(crate::ui::dock_panel::PANEL_PADDING)
             .bg(theme.bg_app)
             .flex()
             .flex_col()
@@ -1731,7 +1730,14 @@ impl Render for ProjectPanel {
             ))
             .when(self.show_filter, |this| {
                 let input = self.ensure_filter_input(cx);
-                this.child(div().flex_none().w_full().p(Spacing::SM).child(input))
+                this.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .pt(Spacing::XS)
+                        .pb(Spacing::SM)
+                        .child(input),
+                )
             })
             .when(
                 has_root && entries_count == 0 && self.filter_scan_pending,

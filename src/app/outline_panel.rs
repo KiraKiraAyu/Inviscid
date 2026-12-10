@@ -9,7 +9,7 @@ use crate::buffer::{LineSource, SourceLine, SourceSnapshot, StructureIndex};
 use crate::i18n::{ActiveLocale, TextKey};
 use crate::markdown::{OutlineItem, collect_outline_from_source, parse_heading_line};
 use crate::theme::ThemeManager;
-use crate::ui::dock_panel::{self, LIST_VERTICAL_PADDING};
+use crate::ui::dock_panel;
 use crate::ui::tokens::FontSize;
 
 const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(150);
@@ -328,9 +328,7 @@ impl OutlinePanel {
             )
             .track_scroll(self.scroll_handle.clone())
             .flex_1()
-            .w_full()
-            .px(crate::ui::tokens::Spacing::SM)
-            .py(LIST_VERTICAL_PADDING),
+            .w_full(),
             cx,
             Self::scroll_access,
         )
@@ -366,6 +364,7 @@ impl Render for OutlinePanel {
             .key_context(crate::ui::key_context::WORKSPACE)
             .track_focus(&self.focus_handle)
             .size_full()
+            .p(dock_panel::PANEL_PADDING)
             .bg(theme.bg_app)
             .flex()
             .flex_col()

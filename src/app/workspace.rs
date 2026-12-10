@@ -285,6 +285,13 @@ impl Workspace {
                 sidebar_offset,
                 cx,
             );
+            tb.set_docked_edges(
+                crate::app::editor_chrome::DockedEdges {
+                    left: layout.sidebar_visible,
+                    right: layout.outline_visible,
+                },
+                cx,
+            );
         });
         let collocated_mode = cx
             .try_global::<AppConfig>()
@@ -1685,6 +1692,9 @@ impl Workspace {
         self.status_bar.update(cx, |status_bar, cx| {
             status_bar.set_outline_visible(self.outline_visible, cx)
         });
+        let docked = self.docked_edges();
+        self.tab_bar
+            .update(cx, |tb, cx| tb.set_docked_edges(docked, cx));
         if self.outline_visible {
             self.sync_outline_panel(cx);
         } else {
@@ -1702,10 +1712,21 @@ impl Workspace {
             px(0.0)
         };
         let active = self.active_sidebar();
-        self.tab_bar
-            .update(cx, |tb, cx| tb.set_sidebar_offset(offset, cx));
+        let docked = self.docked_edges();
+        self.tab_bar.update(cx, |tb, cx| {
+            tb.set_sidebar_offset(offset, cx);
+            tb.set_docked_edges(docked, cx);
+        });
         self.status_bar
             .update(cx, |sb, cx| sb.set_active_sidebar(active, cx));
+    }
+
+    /// Which sides of the editor column currently have a docked panel beside them.
+    fn docked_edges(&self) -> crate::app::editor_chrome::DockedEdges {
+        crate::app::editor_chrome::DockedEdges {
+            left: self.sidebar_visible,
+            right: self.outline_visible,
+        }
     }
 
     pub fn active_file_path<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
@@ -1920,21 +1941,14 @@ impl Render for Workspace {
         let sidebar_visible = self.sidebar_visible;
         let has_tabs = !self.tabs.is_empty();
         let has_workspace = self.root_dir.is_some();
-        let (flush_left, flush_right) = if has_tabs {
+        let tab_flush = if has_tabs {
             self.tab_bar.read(cx).active_tab_edge_flush()
         } else {
             (false, false)
         };
-        let canvas_tl_radius = if flush_left {
-            px(0.0)
-        } else {
-            crate::ui::Radius::CANVAS
-        };
-        let canvas_tr_radius = if flush_right {
-            px(0.0)
-        } else {
-            crate::ui::Radius::CANVAS
-        };
+        let canvas_corners =
+            crate::app::editor_chrome::EditorChrome::from_app(self.docked_edges(), tab_flush, cx)
+                .canvas_corners();
         let theme = cx
             .try_global::<ThemeManager>()
             .map(|m| m.theme())
@@ -1983,10 +1997,6 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .when(!sidebar_visible, |this| this.pl(crate::ui::Spacing::SM))
-                            .when(!self.outline_visible, |this| {
-                                this.pr(crate::ui::Spacing::SM)
-                            })
                             .flex()
                             // Reverse column order paints TabBar after the editor so its 1px
                             // bottom apron and concave fillets seal cleanly over the canvas edge.
@@ -1998,10 +2008,10 @@ impl Render for Workspace {
                                     .w_full()
                                     .when(has_tabs, |this| this.mt(px(-1.0)))
                                     .bg(theme.bg_editor)
-                                    .rounded_tl(canvas_tl_radius)
-                                    .rounded_tr(canvas_tr_radius)
-                                    .rounded_bl(crate::ui::Radius::CANVAS)
-                                    .rounded_br(crate::ui::Radius::CANVAS)
+                                    .rounded_tl(canvas_corners.top_left)
+                                    .rounded_tr(canvas_corners.top_right)
+                                    .rounded_bl(canvas_corners.bottom_left)
+                                    .rounded_br(canvas_corners.bottom_right)
                                     .overflow_hidden()
                                     .on_drop(cx.listener(
                                         |this,
@@ -3657,5 +3667,39 @@ mod tests {
             assert_eq!(ws.root_dir(), Some(ext_dir.as_path()));
             assert!(ws.persists_session());
         });
+    }
+
+    #[gpui::test]
+    fn test_undocked_editor_touches_window_edges_without_outer_padding(cx: &mut TestAppContext) {
+        init_globals(cx);
+
+        let (ws, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            let mut ws = Workspace::new(None, cx);
+            ws.new_tab(cx);
+            ws
+        });
+        cx.run_until_parked();
+
+        // Ensure both sidebar and outline are hidden so the editor column sits directly at the
+        // window left and right edges without outer margins.
+        ws.update(cx, |ws, cx| {
+            ws.set_sidebar_visible(false, cx);
+            if ws.outline_visible() {
+                ws.outline_visible = false;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let (editor_bounds, win_width) = cx.update(|window, cx| {
+            let editor = ws.read(cx).active_editor().unwrap().clone();
+            (
+                editor.read(cx).viewport_bounds_val(),
+                window.viewport_size().width,
+            )
+        });
+        assert_eq!(editor_bounds.left(), px(0.0));
+        assert_eq!(editor_bounds.right(), win_width);
     }
 }

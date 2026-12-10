@@ -143,6 +143,7 @@ pub struct TabBar {
     scroll_handle: ScrollHandle,
     tab_scroll: crate::ui::SmoothScrollController,
     last_edge_flush: (bool, bool),
+    docked_edges: crate::app::editor_chrome::DockedEdges,
 }
 
 #[derive(Clone, Copy)]
@@ -291,6 +292,7 @@ impl TabBar {
             scroll_handle,
             tab_scroll: crate::ui::SmoothScrollController::horizontal(),
             last_edge_flush,
+            docked_edges: Default::default(),
         }
     }
 
@@ -339,6 +341,19 @@ impl TabBar {
     pub fn set_sidebar_offset(&mut self, offset: Pixels, cx: &mut Context<Self>) {
         if self.sidebar_offset != offset {
             self.sidebar_offset = offset;
+            cx.notify();
+        }
+    }
+
+    /// Records which sides of the editor column have a docked panel; the active tab squares
+    /// the corners that sit flush against an undocked window edge.
+    pub fn set_docked_edges(
+        &mut self,
+        edges: crate::app::editor_chrome::DockedEdges,
+        cx: &mut Context<Self>,
+    ) {
+        if self.docked_edges != edges {
+            self.docked_edges = edges;
             cx.notify();
         }
     }
@@ -536,6 +551,10 @@ impl Render for TabBar {
         let duplicate_titles = &self.duplicate_titles;
         let edge_flush = self.active_tab_edge_flush();
         self.last_edge_flush = edge_flush;
+        let chrome =
+            crate::app::editor_chrome::EditorChrome::from_app(self.docked_edges, edge_flush, cx);
+        let tab_corners = chrome.active_tab_corners();
+        let inactive_tab_radius = chrome.inactive_tab_radius();
         let edge_watch_weak = this_weak.clone();
 
         div()
@@ -625,16 +644,16 @@ impl Render for TabBar {
                             .when(is_active, |this| {
                                 this.h(Self::HEIGHT)
                                     .pb(px(1.0))
-                                    .rounded_tl(Radius::TAB)
-                                    .rounded_tr(Radius::TAB)
+                                    .rounded_tl(tab_corners.top_left)
+                                    .rounded_tr(tab_corners.top_right)
                                     .bg(theme.bg_editor)
-                                    .when(!edge_flush.0, |this| {
+                                    .when(tab_corners.left_fillet, |this| {
                                         this.child(render_tab_concave_fillet(
                                             FilletSide::Left,
                                             theme.bg_editor,
                                         ))
                                     })
-                                    .when(!edge_flush.1, |this| {
+                                    .when(tab_corners.right_fillet, |this| {
                                         this.child(render_tab_concave_fillet(
                                             FilletSide::Right,
                                             theme.bg_editor,
@@ -644,7 +663,7 @@ impl Render for TabBar {
                             .when(!is_active, |this| {
                                 this.h(px(24.0))
                                     .mb(px(6.0))
-                                    .rounded(Radius::LG)
+                                    .rounded(inactive_tab_radius)
                                     .bg(transparent_black())
                                     .hover(move |s| s.bg(inactive_hover))
                             })

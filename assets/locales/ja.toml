@@ -79,6 +79,10 @@ settings_grammar_url_placeholder = "https://...（オフラインの場合は空
 
 settings_ui_font_size = "UI フォントサイズ"
 settings_ui_font_size_desc = "アプリケーション UI のテキストとコントロールを拡大・縮小します（{bounds}）。"
+settings_editor_rounded_corners = "エディターの角丸"
+settings_editor_rounded_corners_desc = "サイドパネルに隣接するエディター領域とタブの角を丸くします。"
+settings_editor_edge_rounded_corners = "ウィンドウ端の角丸"
+settings_editor_edge_rounded_corners_desc = "サイドバーやアウトラインが閉じている側のウィンドウ端に接するエディター領域とタブの角も丸くします。"
 settings_fps_counter = "FPS カウンター"
 settings_fps_counter_desc = "ステータスバーにリアルタイムのフレームレートとフレーム時間を表示します。"
 settings_color_theme = "カラーテーマ"

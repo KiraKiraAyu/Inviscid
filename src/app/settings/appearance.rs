@@ -21,6 +21,7 @@ impl SettingsWindow {
         let theme_manager = cx.global::<ThemeManager>();
         let theme = theme_manager.theme().clone();
         let themes = theme_manager.list_themes().to_vec();
+        let rounded_corners = cx.global::<AppConfig>().editor_rounded_corners;
 
         div()
             .flex_1()
@@ -35,6 +36,10 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(Spacing::MDS)
                     .child(self.ui_font_size_row(cx))
+                    .child(self.editor_rounded_corners_row(cx))
+                    .when(rounded_corners, |this| {
+                        this.child(self.editor_edge_rounded_corners_row(cx))
+                    })
                     .child(self.fps_counter_row(cx)),
             )
             .child(
@@ -120,6 +125,49 @@ impl SettingsWindow {
         .description(cx.tf(TextKey::SettingsUiFontSizeDesc, &[("bounds", &bounds)]))
     }
 
+    fn editor_rounded_corners_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let rounded = cx.global::<AppConfig>().editor_rounded_corners;
+
+        SettingRow::new(
+            cx.t(TextKey::SettingsEditorRoundedCorners).to_string(),
+            div()
+                .debug_selector(|| "toggle_editor_rounded_corners".to_string())
+                .child(
+                    Switch::new("toggle_editor_rounded_corners", rounded).on_click(cx.listener(
+                        |_, _, _, cx| {
+                            update_config_all_windows(cx, |cfg| {
+                                cfg.editor_rounded_corners = !cfg.editor_rounded_corners
+                            })
+                        },
+                    )),
+                ),
+        )
+        .description(cx.t(TextKey::SettingsEditorRoundedCornersDesc).to_string())
+    }
+
+    fn editor_edge_rounded_corners_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let edge_rounded = cx.global::<AppConfig>().editor_edge_rounded_corners;
+
+        SettingRow::new(
+            cx.t(TextKey::SettingsEditorEdgeRoundedCorners).to_string(),
+            div()
+                .debug_selector(|| "toggle_editor_edge_rounded_corners".to_string())
+                .child(
+                    Switch::new("toggle_editor_edge_rounded_corners", edge_rounded).on_click(
+                        cx.listener(|_, _, _, cx| {
+                            update_config_all_windows(cx, |cfg| {
+                                cfg.editor_edge_rounded_corners = !cfg.editor_edge_rounded_corners
+                            })
+                        }),
+                    ),
+                ),
+        )
+        .description(
+            cx.t(TextKey::SettingsEditorEdgeRoundedCornersDesc)
+                .to_string(),
+        )
+    }
+
     fn fps_counter_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let show_fps = cx.global::<AppConfig>().show_fps;
 
@@ -172,6 +220,94 @@ mod tests {
         cx.simulate_click(switch_pos, Modifiers::default());
         cx.run_until_parked();
         assert!(!cx.read(|cx| cx.global::<AppConfig>().show_fps));
+        let _ = settings;
+    }
+
+    #[gpui::test]
+    fn test_settings_editor_rounded_corners_defaults_on_and_toggles_via_switch(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let cfg = AppConfig::default();
+            assert!(
+                cfg.editor_rounded_corners,
+                "editor_rounded_corners must default to enabled"
+            );
+            assert!(
+                !cfg.editor_edge_rounded_corners,
+                "editor_edge_rounded_corners must default to disabled"
+            );
+            cx.set_global(ThemeManager::from_config(&cfg));
+            cx.set_global(cfg);
+        });
+
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            let mut s = SettingsWindow::new(cx);
+            s.set_category(SettingsCategory::Appearance, cx);
+            s
+        });
+        cx.run_until_parked();
+
+        // When rounded corners are enabled, the edge rounded corners sub-toggle is visible and toggles.
+        let edge_pos = cx
+            .debug_bounds("toggle_editor_edge_rounded_corners")
+            .expect(
+                "edge rounded corners toggle should be visible when rounded corners are enabled",
+            )
+            .center();
+        cx.simulate_click(edge_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<AppConfig>().editor_edge_rounded_corners));
+
+        let switch_pos = cx
+            .debug_bounds("toggle_editor_rounded_corners")
+            .unwrap()
+            .center();
+        cx.simulate_click(switch_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| cx.global::<AppConfig>().editor_rounded_corners));
+
+        // The sub-toggle is gone from the live hitbox tree when `editor_rounded_corners` is off
+        // (clicking its previous coordinates must not mutate `editor_edge_rounded_corners`).
+        cx.simulate_click(edge_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<AppConfig>().editor_edge_rounded_corners));
+
+        cx.simulate_click(switch_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<AppConfig>().editor_rounded_corners));
+        let _ = settings;
+    }
+
+    #[gpui::test]
+    fn test_settings_edge_rounded_corners_hidden_when_rounded_corners_start_disabled(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut cfg = AppConfig::default();
+            cfg.editor_rounded_corners = false;
+            cx.set_global(ThemeManager::from_config(&cfg));
+            cx.set_global(cfg);
+        });
+
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            let mut s = SettingsWindow::new(cx);
+            s.set_category(SettingsCategory::Appearance, cx);
+            s
+        });
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("toggle_editor_rounded_corners").is_some(),
+            "parent rounded corners toggle should be visible"
+        );
+        assert!(
+            cx.debug_bounds("toggle_editor_edge_rounded_corners")
+                .is_none(),
+            "edge rounded corners toggle must not render when editor_rounded_corners is off"
+        );
         let _ = settings;
     }
 }

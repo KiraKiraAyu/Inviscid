@@ -4,14 +4,16 @@ use gpui::*;
 use crate::theme::Theme;
 use crate::ui::tokens::{FontSize, Radius, Spacing};
 
-pub const LIST_VERTICAL_PADDING: Pixels = px(4.0);
+/// Inset applied evenly on all four sides of a docked panel's content.
+pub const PANEL_PADDING: Pixels = Spacing::SM;
 
+/// Section title. Expects to sit inside a panel padded by [`PANEL_PADDING`]; the extra
+/// horizontal inset keeps the title text at `Spacing::MD` from the panel edge.
 pub fn section_header(title: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
     div()
         .w_full()
         .flex_none()
-        .px(Spacing::MD)
-        .pt(Spacing::SM)
+        .px(Spacing::MD - PANEL_PADDING)
         .pb(Spacing::XS)
         .text_size(FontSize::CAPTION)
         .font_weight(FontWeight::SEMIBOLD)

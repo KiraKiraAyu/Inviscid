@@ -4,6 +4,7 @@ use std::path::PathBuf;
 pub mod about;
 pub mod actions;
 pub mod commands;
+pub(crate) mod editor_chrome;
 pub(crate) mod image_cache;
 pub mod lifecycle;
 pub(crate) mod menu;
