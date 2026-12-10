@@ -44,8 +44,7 @@ impl InteractiveElement for EditorElement {
     }
 }
 
-const SCROLLBAR_THUMB_WIDTH_IDLE: Pixels = px(5.0);
-const SCROLLBAR_THUMB_WIDTH_DRAGGING: Pixels = px(8.0);
+const SCROLLBAR_THUMB_WIDTH: Pixels = px(5.0);
 const SCROLLBAR_THUMB_RIGHT_MARGIN: Pixels = px(2.0);
 
 pub struct ScrollbarDrawInfo {
@@ -438,8 +437,10 @@ impl Element for EditorElement {
                     let scroll_elapsed = std::time::Instant::now()
                         .duration_since(last_scroll)
                         .as_secs_f32();
+                    let is_scrollbar_active = editor.scroll.is_scrollbar_dragging
+                        || editor.scroll.is_scrollbar_hovered;
                     let scrollbar_opacity =
-                        if editor.scroll.is_scrollbar_dragging || scroll_elapsed < 0.8 {
+                        if is_scrollbar_active || scroll_elapsed < 0.8 {
                             1.0
                         } else if scroll_elapsed < 1.4 {
                             let t = (scroll_elapsed - 0.8) / 0.6;
@@ -449,22 +450,22 @@ impl Element for EditorElement {
                         };
 
                     let scrollbar = if metrics.has_overflow && scrollbar_opacity > 0.01 {
-                        let thumb_w = if editor.scroll.is_scrollbar_dragging {
-                            SCROLLBAR_THUMB_WIDTH_DRAGGING
-                        } else {
-                            SCROLLBAR_THUMB_WIDTH_IDLE
-                        };
                         let thumb_color = if editor.scroll.is_scrollbar_dragging {
-                            theme.text_accent.opacity(0.85)
+                            theme.text_primary.opacity(0.45)
+                        } else if editor.scroll.is_scrollbar_hovered {
+                            theme.text_primary.opacity(0.30)
                         } else {
                             theme.border.opacity(0.6 * scrollbar_opacity)
                         };
+                        // Inset the thumb vertically so it stays behind the editor's
+                        // rounded bottom-right and top-right corners (like Chrome).
+                        let geom = editor.scrollbar_thumb_geometry(track_h, metrics);
                         let thumb_bounds = Bounds::new(
                             point(
-                                bounds.right() - thumb_w - SCROLLBAR_THUMB_RIGHT_MARGIN,
-                                bounds.top() + metrics.thumb_y,
+                                bounds.right() - SCROLLBAR_THUMB_WIDTH - SCROLLBAR_THUMB_RIGHT_MARGIN,
+                                bounds.top() + geom.thumb_y,
                             ),
-                            size(thumb_w, metrics.thumb_h),
+                            size(SCROLLBAR_THUMB_WIDTH, geom.thumb_h),
                         );
                         Some(ScrollbarDrawInfo {
                             thumb_bounds,

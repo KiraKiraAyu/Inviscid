@@ -716,15 +716,16 @@ impl Editor {
         if self.scroll.is_scrollbar_dragging {
             let track_h = self.viewport_height();
             let metrics = self.scrollbar_metrics(track_h, self.get_total_content_height());
+            let geom = self.scrollbar_thumb_geometry(track_h, metrics);
+            self.scroll.is_scrollbar_hovered = self.is_point_over_scrollbar(mouse_pos);
 
             if let (Some(start_y), Some(start_scroll)) = (
                 self.scroll.scrollbar_drag_start_y,
                 self.scroll.scrollbar_drag_start_scroll,
             ) {
                 let dy = mouse_pos.y - start_y;
-                let available_track = track_h - metrics.thumb_h;
-                if available_track > px(0.0) {
-                    let scroll_delta = (dy / available_track) * metrics.max_scroll;
+                if geom.drag_track_h > px(0.0) {
+                    let scroll_delta = (dy / geom.drag_track_h) * metrics.max_scroll;
                     self.scroll_task = None;
                     self.set_scroll_document_y(
                         self.scroll_origin_y() + f64::from(f32::from(start_scroll + scroll_delta)),
@@ -1052,6 +1053,12 @@ impl Editor {
                     this.handle_mouse_move(event, window, cx);
                 }),
             )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.scroll.is_scrollbar_hovered {
+                    this.scroll.is_scrollbar_hovered = false;
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -1116,6 +1123,15 @@ impl Editor {
 
     const SCROLLBAR_TRACK_HIT_WIDTH: Pixels = px(14.0);
 
+    fn is_point_over_scrollbar(&self, pos: Point<Pixels>) -> bool {
+        let vp = self.viewport_bounds_val();
+        pos.x >= vp.right() - Self::SCROLLBAR_TRACK_HIT_WIDTH
+            && vp.contains(&pos)
+            && self
+                .scrollbar_metrics(self.viewport_height(), self.get_total_content_height())
+                .has_overflow
+    }
+
     pub(crate) fn try_handle_scrollbar_click(
         &mut self,
         pos: Point<Pixels>,
@@ -1131,13 +1147,18 @@ impl Editor {
             return false;
         }
 
+        let geom = self.scrollbar_thumb_geometry(track_h, metrics);
         let rel_y = pos.y - vp.origin.y;
-        if rel_y >= metrics.thumb_y && rel_y <= metrics.thumb_y + metrics.thumb_h {
+        if rel_y >= geom.thumb_y && rel_y <= geom.thumb_y + geom.thumb_h {
             self.scroll.is_scrollbar_dragging = true;
             self.scroll.scrollbar_drag_start_y = Some(pos.y);
             self.scroll.scrollbar_drag_start_scroll = Some(self.scroll.target_scroll_top);
         } else {
-            let ratio = (rel_y / track_h).clamp(0.0, 1.0);
+            let ratio = if geom.available_track_h > px(0.0) {
+                ((rel_y - geom.inset_top) / geom.available_track_h).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let target = ratio * metrics.max_scroll;
             self.scroll_task = None;
             self.set_scroll_document_y(f64::from(f32::from(target)));
@@ -1211,8 +1232,16 @@ impl Editor {
         if self.is_dragging || self.scroll.is_scrollbar_dragging || cx.has_active_drag() {
             return;
         }
-        // Track link hover for PointingHand cursor and hover highlight
         let mouse_pos = event.position;
+
+        // Track scrollbar hover.
+        let over_scrollbar = self.is_point_over_scrollbar(mouse_pos);
+        if self.scroll.is_scrollbar_hovered != over_scrollbar {
+            self.scroll.is_scrollbar_hovered = over_scrollbar;
+            cx.notify();
+        }
+
+        // Track link hover for PointingHand cursor and hover highlight.
         let new_hovered = self.get_link_at_point(mouse_pos, window);
         if self.hovered_link != new_hovered {
             self.hovered_link = new_hovered;

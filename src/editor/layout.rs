@@ -1363,6 +1363,39 @@ impl Editor {
             has_overflow: max_scroll > px(2.0),
         }
     }
+
+    pub(crate) fn scrollbar_thumb_geometry(
+        &self,
+        track_h: Pixels,
+        metrics: ScrollbarMetrics,
+    ) -> ScrollbarThumbGeometry {
+        let (corner_top, corner_bottom) = self.canvas_corner_radii;
+        let raw_top = corner_top.max(px(0.0));
+        let raw_bottom = corner_bottom.max(px(0.0));
+        let (inset_top, available_track_h) = if raw_top + raw_bottom < track_h {
+            (raw_top, track_h - raw_top - raw_bottom)
+        } else {
+            (px(0.0), track_h.max(px(0.0)))
+        };
+        let scale = if track_h > px(0.0) {
+            available_track_h / track_h
+        } else {
+            1.0
+        };
+        let thumb_h = (metrics.thumb_h * scale)
+            .max(px(4.0))
+            .min(available_track_h);
+        let max_thumb_y = inset_top + (available_track_h - thumb_h).max(px(0.0));
+        let thumb_y = (inset_top + metrics.thumb_y * scale).min(max_thumb_y);
+        let drag_track_h = (available_track_h - thumb_h).max(px(0.0));
+        ScrollbarThumbGeometry {
+            inset_top,
+            available_track_h,
+            thumb_y,
+            thumb_h,
+            drag_track_h,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1371,6 +1404,15 @@ pub struct ScrollbarMetrics {
     pub thumb_y: Pixels,
     pub thumb_h: Pixels,
     pub has_overflow: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScrollbarThumbGeometry {
+    pub inset_top: Pixels,
+    pub available_track_h: Pixels,
+    pub thumb_y: Pixels,
+    pub thumb_h: Pixels,
+    pub drag_track_h: Pixels,
 }
 
 #[cfg(test)]

@@ -74,6 +74,7 @@ pub struct ScrollState {
     pub(crate) anchor_line: Option<usize>,
     pub physics: crate::ui::SmoothScrollPhysics,
     pub is_scrollbar_dragging: bool,
+    pub is_scrollbar_hovered: bool,
     pub scrollbar_drag_start_y: Option<Pixels>,
     pub scrollbar_drag_start_scroll: Option<Pixels>,
     pub last_scroll_action: std::time::Instant,
@@ -107,6 +108,7 @@ impl ScrollState {
             anchor_line: None,
             physics: crate::ui::SmoothScrollPhysics::new(),
             is_scrollbar_dragging: false,
+            is_scrollbar_hovered: false,
             scrollbar_drag_start_y: None,
             scrollbar_drag_start_scroll: None,
             last_scroll_action: std::time::Instant::now(),
@@ -197,6 +199,7 @@ pub struct Editor {
     pub(crate) drag_code_block_bounds: Option<(Position, Position)>,
     pub(crate) marked_range: Option<Range<usize>>,
     pub(crate) viewport_bounds: Bounds<Pixels>,
+    pub(crate) canvas_corner_radii: (Pixels, Pixels),
     pub(crate) last_cursor_action: std::time::Instant,
     pub(crate) pixel_column_goal: Option<Pixels>,
     pub(crate) last_mouse_pos: Option<Point<Pixels>>,
@@ -696,6 +699,7 @@ impl Editor {
             drag_code_block_bounds: None,
             marked_range: None,
             viewport_bounds: Bounds::default(),
+            canvas_corner_radii: (px(0.0), px(0.0)),
             last_cursor_action: std::time::Instant::now(),
             pixel_column_goal: None,
             last_mouse_pos: None,
@@ -1750,6 +1754,8 @@ impl Render for Editor {
 
         let cursor_style = if self.hovered_link.is_some() {
             CursorStyle::PointingHand
+        } else if self.scroll.is_scrollbar_hovered || self.scroll.is_scrollbar_dragging {
+            CursorStyle::Arrow
         } else {
             CursorStyle::IBeam
         };

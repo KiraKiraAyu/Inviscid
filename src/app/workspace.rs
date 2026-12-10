@@ -1949,6 +1949,15 @@ impl Render for Workspace {
         let canvas_corners =
             crate::app::editor_chrome::EditorChrome::from_app(self.docked_edges(), tab_flush, cx)
                 .canvas_corners();
+        // Push the canvas corner radii into the active editor so the scrollbar thumb
+        // can be inset enough to stay behind the rounded corners.
+        if let Some(editor) = self.active_editor() {
+            let top_right = canvas_corners.top_right;
+            let bottom_right = canvas_corners.bottom_right;
+            editor.update(cx, |ed, _| {
+                ed.canvas_corner_radii = (top_right, bottom_right);
+            });
+        }
         let theme = cx
             .try_global::<ThemeManager>()
             .map(|m| m.theme())
