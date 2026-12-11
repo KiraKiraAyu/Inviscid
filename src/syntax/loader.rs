@@ -5,20 +5,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::http::{HttpWorkerPool, fetch_bytes_sync};
+use crate::http::{
+    HttpStatusError, HttpWorkerPool, fetch_bytes_sync, fetch_bytes_sync_with_on_start,
+};
 use crate::sync::{Condvar, Mutex};
 
 use super::builtins::{GrammarSpec, resolve_grammar_spec};
 use super::queries::sanitize_remote_highlights_scm;
 use super::registry::{
     LoadedGrammar, clear_global_loading, get_global_config_snapshot, is_global_loaded,
-    mark_global_failed_if_loading, mark_global_loaded, notify_syntax_mutation,
+    mark_global_failed_if_loading, mark_global_loaded, mark_global_remote_failure,
+    notify_syntax_mutation,
 };
 
 const MAX_WASM_SIZE: u64 = 16 * 1024 * 1024; // 16 MiB safety cap
 const MAX_SCM_SIZE: u64 = 512 * 1024; // 512 KiB safety cap
+const MISSING_GRAMMAR_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const TYPING_PREFIX_MIN_GAP: Duration = Duration::from_millis(10);
 
 /// Configured CDN source for remote Tree-sitter grammar packages.
@@ -67,6 +71,35 @@ impl GrammarSource {
 /// Trims surrounding whitespace and trailing slashes from a grammar CDN base URL.
 pub fn normalize_grammar_base_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
+}
+
+/// Returns the expiry time for a valid 404 entry for the normalized CDN base URL.
+pub(super) fn cached_missing_grammar_expiry(
+    cache_dir: &Path,
+    canonical_id: &str,
+    base_url: &str,
+    now: SystemTime,
+) -> Option<SystemTime> {
+    let entry = fs::read_to_string(cache_dir.join(canonical_id).join(".missing")).ok()?;
+    let (timestamp, cached_url) = entry.split_once('\n')?;
+    if cached_url != base_url {
+        return None;
+    }
+    let timestamp = UNIX_EPOCH.checked_add(Duration::from_secs(timestamp.parse().ok()?))?;
+    let expiry = timestamp.checked_add(MISSING_GRAMMAR_TTL)?;
+    (timestamp <= now && now < expiry).then_some(expiry)
+}
+
+fn cache_missing_grammar(
+    cache_dir: &Path,
+    canonical_id: &str,
+    base_url: &str,
+    now: SystemTime,
+) -> Option<SystemTime> {
+    let timestamp = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let path = cache_dir.join(canonical_id).join(".missing");
+    crate::fs::atomic_write(&path, format!("{timestamp}\n{base_url}")).ok()?;
+    (UNIX_EPOCH + Duration::from_secs(timestamp)).checked_add(MISSING_GRAMMAR_TTL)
 }
 
 fn locate_in_dir(canonical_id: &str, dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
@@ -320,7 +353,7 @@ fn dispatch_remote_loader(canonical_id: String, cancel_token: Arc<AtomicBool>) {
     let (base_url, cache_dir) = get_global_config_snapshot();
 
     if base_url.is_empty() {
-        mark_global_failed_if_loading(&canonical_id);
+        mark_global_remote_failure(&canonical_id, &base_url, None);
         return;
     }
 
@@ -330,9 +363,11 @@ fn dispatch_remote_loader(canonical_id: String, cancel_token: Arc<AtomicBool>) {
             return;
         }
 
-        notify_remote_download_started(crate::notifications::global_store(), &canonical_id);
-
-        match fetch_remote_grammar_by_id_cancelable(&base_url, &canonical_id, Some(&ct)) {
+        match fetch_remote_grammar_by_id_cancelable(&base_url, &canonical_id, Some(&ct), || {
+            if !ct.load(Ordering::Relaxed) {
+                notify_remote_download_started(crate::notifications::global_store(), &canonical_id);
+            }
+        }) {
             Ok((wasm_bytes, remote_scm, grammar)) => {
                 if ct.load(Ordering::Relaxed) {
                     return;
@@ -370,13 +405,24 @@ fn dispatch_remote_loader(canonical_id: String, cancel_token: Arc<AtomicBool>) {
                 if ct.load(Ordering::Relaxed) {
                     return;
                 }
-                let err_msg = format!("{err:#}");
-                notify_remote_download_error(
-                    crate::notifications::global_store(),
-                    &canonical_id,
-                    &err_msg,
-                );
-                mark_global_failed_if_loading(&canonical_id);
+                let missing_until = if is_http_not_found(&err) {
+                    cache_dir.as_deref().and_then(|cache_root| {
+                        cache_missing_grammar(
+                            cache_root,
+                            &canonical_id,
+                            &base_url,
+                            SystemTime::now(),
+                        )
+                    })
+                } else {
+                    notify_remote_download_error(
+                        crate::notifications::global_store(),
+                        &canonical_id,
+                        &format!("{err:#}"),
+                    );
+                    None
+                };
+                mark_global_remote_failure(&canonical_id, &base_url, missing_until);
             }
         }
     });
@@ -429,6 +475,7 @@ fn fetch_remote_grammar_by_id_cancelable(
     base_url: &str,
     canonical_id: &str,
     cancel_token: Option<&AtomicBool>,
+    on_download_start: impl FnOnce(),
 ) -> Result<(Vec<u8>, Option<String>, LoadedGrammar)> {
     let normalized = normalize_grammar_base_url(base_url);
     if normalized.is_empty() {
@@ -441,11 +488,22 @@ fn fetch_remote_grammar_by_id_cancelable(
         bail!("Grammar download cancelled for '{}'", canonical_id);
     }
 
+    let mut on_download_start = Some(on_download_start);
+    let mut fetch_wasm = |url: &str| {
+        fetch_bytes_sync_with_on_start(url, Duration::from_secs(8), MAX_WASM_SIZE, |status| {
+            if status == 200
+                && let Some(on_start) = on_download_start.take()
+            {
+                on_start();
+            }
+        })
+    };
+
     if let Some(spec) = resolve_grammar_spec(canonical_id) {
         let download_url = build_grammar_download_url(&normalized, spec).ok_or_else(|| {
             anyhow!("Grammar not found locally and remote downloading is disabled")
         })?;
-        let wasm_bytes = fetch_bytes_sync(&download_url, Duration::from_secs(8), MAX_WASM_SIZE)
+        let wasm_bytes = fetch_wasm(&download_url)
             .with_context(|| format!("Fetching built-in grammar from '{}'", download_url))?;
         let grammar = LoadedGrammar::from_wasm_bytes(spec, &wasm_bytes, None)
             .with_context(|| format!("Compiling grammar downloaded from '{}'", download_url))?;
@@ -459,7 +517,8 @@ fn fetch_remote_grammar_by_id_cancelable(
         format!("{}/@tree-sitter-grammars/{}@latest", normalized, pkg_name),
     ];
 
-    let mut last_err = anyhow!("No remote grammar package found for '{}'", canonical_id);
+    let mut last_missing = None;
+    let mut last_error = None;
     for pkg_root in candidate_roots {
         if let Some(token) = cancel_token
             && token.load(Ordering::Relaxed)
@@ -468,10 +527,15 @@ fn fetch_remote_grammar_by_id_cancelable(
         }
 
         let wasm_url = format!("{}/{}", pkg_root, wasm_filename);
-        let wasm_bytes = match fetch_bytes_sync(&wasm_url, Duration::from_secs(8), MAX_WASM_SIZE) {
+        let wasm_bytes = match fetch_wasm(&wasm_url) {
             Ok(bytes) => bytes,
             Err(e) => {
-                last_err = e.context(format!("Fetching wasm binary from '{}'", wasm_url));
+                let err = e.context(format!("Fetching wasm binary from '{}'", wasm_url));
+                if is_http_not_found(&err) {
+                    last_missing = Some(err);
+                } else {
+                    last_error = Some(err);
+                }
                 continue;
             }
         };
@@ -498,12 +562,20 @@ fn fetch_remote_grammar_by_id_cancelable(
                 return Ok((wasm_bytes, kept_scm, grammar));
             }
             Err(e) => {
-                last_err = e.context(format!("Loading remote grammar from '{}'", wasm_url));
+                last_error = Some(e.context(format!("Loading remote grammar from '{}'", wasm_url)));
             }
         }
     }
 
-    Err(last_err)
+    // A missing candidate cannot establish that the grammar is absent if another probe failed.
+    Err(last_error
+        .or(last_missing)
+        .unwrap_or_else(|| anyhow!("No remote grammar package found for '{}'", canonical_id)))
+}
+
+fn is_http_not_found(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<HttpStatusError>()
+        .is_some_and(|err| err.status == 404)
 }
 
 /// Builds the download URL for `spec` from `base_url`, or returns `None` if `base_url` is empty
@@ -514,4 +586,98 @@ pub fn build_grammar_download_url(base_url: &str, spec: GrammarSpec) -> Option<S
         return None;
     }
     Some(format!("{}/{}", normalized, spec.cdn_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_grammar_cache_persists_and_expires_per_base_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path();
+        let base_url = normalize_grammar_base_url(" https://example.com/npm/// ");
+        let other_url = "https://other.example/npm";
+        let now = UNIX_EPOCH + Duration::from_secs(1234);
+        let expiry = now + MISSING_GRAMMAR_TTL;
+        let cached_expiry =
+            |url, time| cached_missing_grammar_expiry(cache_dir, "batch", url, time);
+
+        assert_eq!(cached_expiry(&base_url, now), None);
+        assert_eq!(
+            cache_missing_grammar(cache_dir, "batch", &base_url, now),
+            Some(expiry)
+        );
+        assert_eq!(
+            fs::read_to_string(cache_dir.join("batch/.missing")).unwrap(),
+            "1234\nhttps://example.com/npm"
+        );
+
+        assert_eq!(cached_expiry(&base_url, now), Some(expiry));
+        assert_eq!(cached_expiry(other_url, now), None);
+        assert_eq!(
+            cached_expiry(&base_url, expiry - Duration::from_secs(1)),
+            Some(expiry)
+        );
+        assert_eq!(cached_expiry(&base_url, expiry), None);
+
+        let new_expiry = expiry + MISSING_GRAMMAR_TTL;
+        assert_eq!(
+            cache_missing_grammar(cache_dir, "batch", other_url, expiry),
+            Some(new_expiry)
+        );
+        assert_eq!(cached_expiry(other_url, expiry), Some(new_expiry));
+        assert_eq!(cached_expiry(&base_url, expiry), None);
+    }
+
+    #[test]
+    fn remote_wasm_probes_distinguish_missing_grammars_and_notify_once() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let cases: &[(&[&str], bool, usize)] = &[
+            (&["404 Not Found", "404 Not Found"], true, 0),
+            (&["500 Internal Server Error", "404 Not Found"], false, 0),
+            (
+                &["200 OK", "404 Not Found", "200 OK", "404 Not Found"],
+                false,
+                1,
+            ),
+        ];
+
+        for &(responses, missing, expected_starts) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let (done_tx, done_rx) = mpsc::channel();
+            let server = std::thread::spawn(move || {
+                for status in responses {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut request = [0; 1024];
+                    assert_ne!(stream.read(&mut request).unwrap(), 0);
+                    // The 200 responses deliberately contain invalid WASM to exercise the fallback.
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"
+                    )
+                    .unwrap();
+                }
+                done_tx.send(()).unwrap();
+            });
+
+            let mut starts = 0;
+            let result =
+                fetch_remote_grammar_by_id_cancelable(&base_url, "batch", None, || starts += 1);
+            let Err(err) = result else {
+                panic!("the fixture serves no usable WASM");
+            };
+            assert_eq!(starts, expected_starts, "{err:#}");
+            assert_eq!(is_http_not_found(&err), missing, "{err:#}");
+            done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            server.join().unwrap();
+        }
+    }
 }

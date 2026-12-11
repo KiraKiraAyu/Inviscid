@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 use tree_sitter::{Language, Query, StreamingIterator};
 
 use crate::config::AppConfig;
@@ -12,8 +13,8 @@ use crate::wasm::WasmHost;
 
 use super::builtins::{GrammarSpec, resolve_grammar_spec};
 use super::loader::{
-    DebouncedGrammarLoader, GrammarSource, has_grammar_in_dirs_by_id, normalize_grammar_base_url,
-    spawn_local_grammar_loader,
+    DebouncedGrammarLoader, GrammarSource, cached_missing_grammar_expiry,
+    has_grammar_in_dirs_by_id, normalize_grammar_base_url, spawn_local_grammar_loader,
 };
 use super::queries::{compile_resilient_query, normalize_language_id, synthesize_highlights_scm};
 use super::token::SyntaxToken;
@@ -140,6 +141,7 @@ pub enum GrammarState {
 struct RegistrySlot {
     state: GrammarState,
     last_used_seq: AtomicU64,
+    failed_until: Option<SystemTime>,
 }
 
 impl RegistrySlot {
@@ -147,6 +149,7 @@ impl RegistrySlot {
         Self {
             state,
             last_used_seq: AtomicU64::new(seq),
+            failed_until: None,
         }
     }
 
@@ -218,7 +221,10 @@ impl SyntaxRegistry {
     }
 
     pub fn get_state(&self, canonical_id: &str) -> Option<&GrammarState> {
-        self.entries.get(canonical_id).map(|slot| &slot.state)
+        let slot = self.entries.get(canonical_id)?;
+        slot.failed_until
+            .is_none_or(|expiry| SystemTime::now() < expiry)
+            .then_some(&slot.state)
     }
 
     /// Reads a loaded grammar without updating its LRU recency sequence.
@@ -299,11 +305,13 @@ impl SyntaxRegistry {
     }
 
     pub fn mark_failed(&mut self, canonical_id: &str) {
-        let seq = self.alloc_seq();
-        self.entries.insert(
-            canonical_id.to_string(),
-            RegistrySlot::new(GrammarState::Failed, seq),
-        );
+        self.mark_failed_until(canonical_id, None);
+    }
+
+    fn mark_failed_until(&mut self, canonical_id: &str, expiry: Option<SystemTime>) {
+        let mut slot = RegistrySlot::new(GrammarState::Failed, self.alloc_seq());
+        slot.failed_until = expiry;
+        self.entries.insert(canonical_id.to_string(), slot);
     }
 
     /// Transitions `canonical_id` to `Failed` only if it is still `Loading`, so a stale
@@ -595,6 +603,20 @@ pub(crate) fn mark_global_failed_if_loading(canonical_id: &str) {
     write_registry(|reg| reg.mark_failed_if_loading(canonical_id));
 }
 
+pub(super) fn mark_global_remote_failure(
+    canonical_id: &str,
+    base_url: &str,
+    missing_until: Option<SystemTime>,
+) {
+    write_registry(|reg| {
+        if reg.base_url() != base_url {
+            reg.clear_loading(canonical_id);
+        } else if matches!(reg.get_state(canonical_id), Some(GrammarState::Loading)) {
+            reg.mark_failed_until(canonical_id, missing_until);
+        }
+    });
+}
+
 /// Synchronously registers a `.wasm` grammar in the global [`SyntaxRegistry`] and increments
 /// [`syntax_cache_version`].
 #[cfg(test)]
@@ -653,7 +675,7 @@ enum RegistryLookup {
     Loaded(Arc<LoadedGrammar>),
     Missing {
         cache_dir: Option<PathBuf>,
-        has_remote_url: bool,
+        base_url: String,
     },
     InFlightOrFailed,
 }
@@ -673,7 +695,7 @@ pub fn highlight_code_block(lang_hint: &str, lines: &[String]) -> Vec<Vec<Inline
         return plain_spans_for_lines(lines);
     };
 
-    let (cache_dir, has_remote_url) = match read_registry(|reg| {
+    let (cache_dir, base_url) = match read_registry(|reg| {
         if let Some(loaded) = reg.get_loaded(&canonical_id) {
             RegistryLookup::Loaded(loaded)
         } else if reg.get_state(&canonical_id).is_some() {
@@ -681,7 +703,7 @@ pub fn highlight_code_block(lang_hint: &str, lines: &[String]) -> Vec<Vec<Inline
         } else {
             RegistryLookup::Missing {
                 cache_dir: reg.cache_dir.clone(),
-                has_remote_url: !reg.base_url().is_empty(),
+                base_url: reg.base_url().to_owned(),
             }
         }
     }) {
@@ -689,40 +711,45 @@ pub fn highlight_code_block(lang_hint: &str, lines: &[String]) -> Vec<Vec<Inline
         RegistryLookup::InFlightOrFailed => return plain_spans_for_lines(lines),
         RegistryLookup::Missing {
             cache_dir,
-            has_remote_url,
-        } => (cache_dir, has_remote_url),
+            base_url,
+        } => (cache_dir, base_url),
     };
 
     let is_local = cache_dir
         .as_deref()
         .is_some_and(|cache_root| has_grammar_in_dirs_by_id(&canonical_id, &[cache_root]));
 
-    if is_local {
-        let should_spawn = write_registry(|reg| {
-            if reg.get_state(&canonical_id).is_some() {
-                return false;
-            }
-            reg.mark_loading(&canonical_id);
-            true
-        });
-        if should_spawn {
-            spawn_local_grammar_loader(canonical_id);
-        }
-    } else if !has_remote_url {
-        write_registry(|reg| {
-            if reg.get_state(&canonical_id).is_none() {
-                reg.mark_failed(&canonical_id);
-            }
-        });
+    let missing_until = if !is_local && !base_url.is_empty() {
+        cache_dir.as_deref().and_then(|cache_root| {
+            cached_missing_grammar_expiry(cache_root, &canonical_id, &base_url, SystemTime::now())
+        })
     } else {
-        let should_schedule = write_registry(|reg| {
-            if reg.get_state(&canonical_id).is_some() {
+        None
+    };
+
+    let should_load = write_registry(|reg| {
+        if reg.get_state(&canonical_id).is_some() {
+            return false;
+        }
+        if !is_local {
+            if reg.base_url().is_empty() {
+                reg.mark_failed(&canonical_id);
                 return false;
             }
-            reg.mark_loading(&canonical_id);
-            true
-        });
-        if should_schedule {
+            if reg.base_url() == base_url
+                && let Some(expiry) = missing_until
+            {
+                reg.mark_failed_until(&canonical_id, Some(expiry));
+                return false;
+            }
+        }
+        reg.mark_loading(&canonical_id);
+        true
+    });
+    if should_load {
+        if is_local {
+            spawn_local_grammar_loader(canonical_id);
+        } else {
             static DEBOUNCED_LOADER: OnceLock<DebouncedGrammarLoader> = OnceLock::new();
             DEBOUNCED_LOADER
                 .get_or_init(DebouncedGrammarLoader::new)
