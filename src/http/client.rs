@@ -194,6 +194,30 @@ pub fn fetch_bytes_sync(
     timeout: std::time::Duration,
     max_bytes: u64,
 ) -> Result<Vec<u8>> {
+    fetch_bytes_sync_with_on_start(url, timeout, max_bytes, |_| {})
+}
+
+#[derive(Debug)]
+pub(crate) struct HttpStatusError {
+    pub(crate) status: u16,
+    url: String,
+}
+
+impl std::fmt::Display for HttpStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HTTP {} when fetching from '{}'", self.status, self.url)
+    }
+}
+
+impl std::error::Error for HttpStatusError {}
+
+/// Calls `on_start` with the response status after validating the headers, before reading the body.
+pub(crate) fn fetch_bytes_sync_with_on_start(
+    url: &str,
+    timeout: std::time::Duration,
+    max_bytes: u64,
+    on_start: impl FnOnce(u16),
+) -> Result<Vec<u8>> {
     let (agent, _) = shared_agent();
     let resp = agent
         .get(url)
@@ -205,7 +229,11 @@ pub fn fetch_bytes_sync(
 
     let status = resp.status().as_u16();
     if status >= 400 {
-        bail!("HTTP {} when fetching from '{}'", status, url);
+        return Err(HttpStatusError {
+            status,
+            url: url.to_owned(),
+        }
+        .into());
     }
 
     if let Some(content_length) = resp
@@ -213,17 +241,17 @@ pub fn fetch_bytes_sync(
         .get(http::header::CONTENT_LENGTH)
         .and_then(|val| val.to_str().ok())
         .and_then(|val| val.parse::<u64>().ok())
+        && content_length > max_bytes
     {
-        if content_length > max_bytes {
-            bail!(
-                "Payload from '{}' exceeds maximum size limit ({} > {} bytes)",
-                url,
-                content_length,
-                max_bytes
-            );
-        }
+        bail!(
+            "Payload from '{}' exceeds maximum size limit ({} > {} bytes)",
+            url,
+            content_length,
+            max_bytes
+        );
     }
 
+    on_start(status);
     read_limited_bytes(resp.into_body().into_reader(), max_bytes)
         .with_context(|| format!("Reading response body from '{}'", url))
 }
