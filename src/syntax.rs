@@ -267,6 +267,34 @@ mod tests {
     }
 
     #[test]
+    fn test_normalize_language_id_maps_batch_aliases() {
+        for hint in ["cmd", "bat", "batch", "dos", "```CMD title"] {
+            assert_eq!(normalize_language_id(hint).as_deref(), Some("batch"));
+        }
+    }
+
+    #[test]
+    fn test_normalize_language_id_skips_plain_text_and_mermaid() {
+        for hint in [
+            "text",
+            "plaintext",
+            "plain",
+            "txt",
+            "raw",
+            "none",
+            "nohighlight",
+            "output",
+            "console",
+            "log",
+            "mermaid",
+            "```Mermaid title",
+            "CONSOLE,example",
+        ] {
+            assert_eq!(normalize_language_id(hint), None, "{hint}");
+        }
+    }
+
+    #[test]
     fn test_synthesize_highlights_scm_and_multiline_resilience() {
         let language = crate::wasm::WasmHost::global()
             .unwrap()

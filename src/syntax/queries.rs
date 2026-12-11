@@ -7,22 +7,37 @@ use super::builtins::{canonical_language_id, extract_fence_token};
 /// into a canonical Tree-sitter language identifier (`[a-z][a-z0-9_]*`).
 pub fn normalize_language_id(lang_hint: &str) -> Option<String> {
     let token = extract_fence_token(lang_hint)?;
-    if let Some(canonical) = canonical_language_id(token.as_ref()) {
+    let token = token.as_ref();
+    if matches!(
+        token,
+        "text"
+            | "plaintext"
+            | "plain"
+            | "txt"
+            | "raw"
+            | "none"
+            | "nohighlight"
+            | "output"
+            | "console"
+            | "log"
+            | "mermaid"
+    ) {
+        return None;
+    }
+    if let Some(canonical) = canonical_language_id(token) {
         return Some(canonical.to_string());
     }
 
-    let token_ref = token.as_ref();
-    if token_ref.is_empty()
-        || token_ref.len() > 32
-        || !token_ref.starts_with(|c: char| c.is_ascii_lowercase())
-        || !token_ref
+    if token.len() > 32
+        || !token.starts_with(|c: char| c.is_ascii_lowercase())
+        || !token
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
     {
         return None;
     }
 
-    Some(token_ref.replace('-', "_"))
+    Some(token.replace('-', "_"))
 }
 
 /// Compiles a Tree-sitter highlight query against `language`, stripping individual incompatible

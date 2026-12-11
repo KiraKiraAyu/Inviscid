@@ -55,6 +55,7 @@ pub fn canonical_language_id(token: &str) -> Option<&'static str> {
         "css" | "scss" => Some("css"),
 
         // Remote / niche language aliases and short-token exemptions:
+        "cmd" | "bat" | "batch" | "dos" => Some("batch"),
         "haskell" | "hs" => Some("haskell"),
         "elixir" | "ex" | "exs" => Some("elixir"),
         "erlang" | "erl" | "hrl" => Some("erlang"),
