@@ -264,8 +264,7 @@ impl Editor {
         viewport: Bounds<Pixels>,
     ) -> Bounds<Pixels> {
         let layout = self.layout_snapshot();
-        let content_width =
-            crate::editor::shaping::compute_content_width(viewport.size.width, self.render_mode);
+        let content_width = self.content_width(viewport.size.width);
         let container_x =
             viewport.origin.x + (viewport.size.width - content_width).max(px(0.0)) / 2.0;
         let left_offset = if self.render_mode == RenderMode::Source {
@@ -586,6 +585,7 @@ impl Editor {
                                     &img.url,
                                     self.buffer.file_path(),
                                     spec.available_width,
+                                    self.font_size,
                                 );
                                 if remaining_y <= seg_h {
                                     resolved = Some(img.group_range.1.min(raw_len));
@@ -1033,7 +1033,9 @@ impl Editor {
     ) -> Stateful<EditorElement> {
         element
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                this.handle_scroll_wheel_in_window(event, window, cx);
+                if this.handle_scroll_wheel_in_window(event, window, cx) {
+                    cx.stop_propagation();
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1075,8 +1077,8 @@ impl Editor {
             }))
     }
 
-    pub fn handle_scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        self.apply_scroll_wheel(event, None, cx);
+    pub fn handle_scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) -> bool {
+        self.apply_scroll_wheel(event, None, cx)
     }
 
     pub fn handle_scroll_wheel_in_window(
@@ -1084,8 +1086,78 @@ impl Editor {
         event: &ScrollWheelEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.apply_scroll_wheel(event, Some(window), cx);
+    ) -> bool {
+        self.apply_scroll_wheel(event, Some(window), cx)
+    }
+
+    #[inline]
+    fn is_zoom_wheel_modifier(modifiers: &Modifiers) -> bool {
+        if cfg!(target_os = "macos") {
+            (modifiers.control || modifiers.platform) && !modifiers.alt && !modifiers.shift
+        } else {
+            modifiers.control && !modifiers.alt && !modifiers.shift && !modifiers.platform
+        }
+    }
+
+    fn apply_scroll_wheel_zoom(
+        &mut self,
+        event: &ScrollWheelEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        const PIXEL_ZOOM_STEP_PX: f32 = 24.0;
+
+        if matches!(event.touch_phase, TouchPhase::Ended) {
+            self.scroll_zoom_delta_accum = 0.0;
+            return true;
+        }
+
+        let mut delta_steps: i32 = 0;
+        match event.delta {
+            ScrollDelta::Lines(l) => {
+                self.scroll_zoom_delta_accum = 0.0;
+                if l.y > 0.01 {
+                    delta_steps = 1;
+                } else if l.y < -0.01 {
+                    delta_steps = -1;
+                }
+            }
+            ScrollDelta::Pixels(p) => {
+                if p.y.abs() > px(0.01) {
+                    self.scroll_zoom_delta_accum += f32::from(p.y);
+                    while self.scroll_zoom_delta_accum.abs() >= PIXEL_ZOOM_STEP_PX {
+                        let up = self.scroll_zoom_delta_accum > 0.0;
+                        self.scroll_zoom_delta_accum += if up {
+                            -PIXEL_ZOOM_STEP_PX
+                        } else {
+                            PIXEL_ZOOM_STEP_PX
+                        };
+                        delta_steps += if up { 1 } else { -1 };
+                    }
+                }
+            }
+        }
+
+        if delta_steps != 0 {
+            self.context_menu = None;
+            let up = delta_steps > 0;
+            let mut latest_size = None;
+            for _ in 0..delta_steps.abs() {
+                if let Some(next) = crate::config::AppConfig::adjust_editor_font_size(cx, Some(up))
+                {
+                    latest_size = Some(next);
+                } else {
+                    self.scroll_zoom_delta_accum = 0.0;
+                    break;
+                }
+            }
+            if let Some(new_size) = latest_size {
+                self.font_size = new_size;
+                self.ensure_layout_cache();
+                cx.refresh_windows();
+                cx.notify();
+            }
+        }
+        true
     }
 
     fn apply_scroll_wheel(
@@ -1093,7 +1165,12 @@ impl Editor {
         event: &ScrollWheelEvent,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if Self::is_zoom_wheel_modifier(&event.modifiers) {
+            return self.apply_scroll_wheel_zoom(event, cx);
+        }
+        self.scroll_zoom_delta_accum = 0.0;
+
         let max_scroll = self.get_max_scroll_top();
         match event.delta {
             ScrollDelta::Pixels(p) => {
@@ -1119,6 +1196,7 @@ impl Editor {
                 }
             }
         }
+        false
     }
 
     const SCROLLBAR_TRACK_HIT_WIDTH: Pixels = px(14.0);

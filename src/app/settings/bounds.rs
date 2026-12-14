@@ -4,8 +4,14 @@
 //! in fixed granular increments without accumulating floating-point drift. Also defines
 //! the canonical bounds for UI font size, editor font size, and line height multipliers.
 
+use crate::config::UserPreferences;
+
 pub const UI_FONT_SIZE_BOUNDS: NumericBounds = NumericBounds::new(11.0, 20.0, 1.0);
-pub const EDITOR_FONT_SIZE_BOUNDS: NumericBounds = NumericBounds::new(12.0, 28.0, 1.0);
+pub const EDITOR_FONT_SIZE_BOUNDS: NumericBounds = NumericBounds::new(
+    UserPreferences::MIN_EDITOR_FONT_SIZE,
+    UserPreferences::MAX_EDITOR_FONT_SIZE,
+    UserPreferences::STEP_EDITOR_FONT_SIZE,
+);
 pub const LINE_HEIGHT_BOUNDS: NumericBounds = NumericBounds::new(1.2, 2.4, 0.1);
 
 /// An inclusive range plus the granularity a stepper moves at.

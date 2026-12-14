@@ -125,4 +125,13 @@ fn attach_view_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
     .on_action(cx.listener(|this, _: &ToggleFpsDisplay, _, cx| {
         commands::toggle_fps_display(this, cx);
     }))
+    .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+        commands::adjust_editor_zoom(this, Some(true), cx);
+    }))
+    .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+        commands::adjust_editor_zoom(this, Some(false), cx);
+    }))
+    .on_action(cx.listener(|this, _: &ResetZoom, _, cx| {
+        commands::adjust_editor_zoom(this, None, cx);
+    }))
 }

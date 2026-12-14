@@ -8,7 +8,6 @@ use super::line_metrics::DOCUMENT_BOTTOM_PADDING;
 use super::line_metrics::LineMetrics;
 use super::{Editor, RenderMode};
 use crate::buffer::{LineSource, SourceLine};
-use crate::editor::shaping::compute_content_width;
 #[cfg(test)]
 use crate::markdown::MarkdownScanner;
 use crate::markdown::{BlockKind, ParsedLine, QuoteProjection};
@@ -603,6 +602,7 @@ pub fn get_line_layout_height(
                     &images,
                     lcx.doc_path,
                     available_w,
+                    lcx.font_size,
                 );
                 return spec.padding_vertical + text_h + cards_h;
             }
@@ -636,6 +636,7 @@ pub fn get_line_layout_height(
                             &img.url,
                             lcx.doc_path,
                             available_w,
+                            lcx.font_size,
                         );
                     }
                 }
@@ -780,6 +781,7 @@ pub fn get_line_layout_height(
                 url,
                 lcx.doc_path,
                 available_w,
+                lcx.font_size,
             );
             if show_source {
                 let scx = LineShapingContext::new(
@@ -1279,10 +1281,22 @@ impl Editor {
         self.rebase_scroll();
     }
 
+    /// Centered document content width for the given viewport width, render mode,
+    /// configured width preset, and current editor zoom (`font_size`).
+    #[inline]
+    pub(crate) fn content_width(&self, viewport_width: Pixels) -> Pixels {
+        crate::editor::shaping::compute_content_width_for(
+            viewport_width,
+            self.render_mode,
+            self.editor_width,
+            self.font_size,
+        )
+    }
+
     pub fn ensure_layout_cache(&self) {
         self.display_map.synchronize(&self.buffer);
         let viewport = self.viewport_bounds_val();
-        let content_width = compute_content_width(viewport.size.width, self.render_mode);
+        let content_width = self.content_width(viewport.size.width);
         let disclosure = self.disclosure_position();
         self.ensure_window_layout(
             content_width,

@@ -24,16 +24,38 @@ pub fn quote_content_indent_px(parsed: &ParsedLine, space_width: Pixels) -> Pixe
         * f32::from(space_width))
 }
 
-/// Computes the centered document content container width based on window width and render mode
-pub fn compute_content_width(window_width: Pixels, mode: RenderMode) -> Pixels {
-    let max_w = if mode == RenderMode::Source {
-        crate::editor::layout::MAX_CONTENT_WIDTH_SOURCE
-    } else {
-        crate::editor::layout::MAX_CONTENT_WIDTH_LIVE
+/// Computes the centered document content container width based on window width,
+/// render mode, the configured [`EditorWidth`](crate::config::EditorWidth) preset,
+/// and the current editor font size (scaling the preset proportionally with zoom).
+pub fn compute_content_width_for(
+    window_width: Pixels,
+    mode: RenderMode,
+    editor_width: crate::config::EditorWidth,
+    font_size: f32,
+) -> Pixels {
+    let scale = (font_size / crate::config::UserPreferences::DEFAULT_EDITOR_FONT_SIZE).max(0.1);
+    let available = window_width - crate::editor::layout::CONTENT_HORIZONTAL_PADDING;
+    let capped = match editor_width.max_container_width(mode) {
+        Some(max_w) => {
+            let base_content_w =
+                f32::from(max_w - crate::editor::layout::CONTENT_HORIZONTAL_PADDING);
+            available.min(px((base_content_w * scale).round()))
+        }
+        None => available,
     };
-    (window_width - crate::editor::layout::CONTENT_HORIZONTAL_PADDING)
-        .min(max_w - crate::editor::layout::CONTENT_HORIZONTAL_PADDING)
-        .max(px(200.0))
+    capped.max(px(200.0))
+}
+
+/// Computes the centered document content container width using the default `Standard` preset
+/// at the default `15px` zoom level.
+#[inline]
+pub fn compute_content_width(window_width: Pixels, mode: RenderMode) -> Pixels {
+    compute_content_width_for(
+        window_width,
+        mode,
+        crate::config::EditorWidth::Standard,
+        crate::config::UserPreferences::DEFAULT_EDITOR_FONT_SIZE,
+    )
 }
 
 /// Effective width available to a parsed line after its outer quote and raw
@@ -605,7 +627,13 @@ pub(crate) fn calculate_table_row_height_cached(
                     shaped_rows,
                 );
                 let images = collect_inline_images(&cell.spans);
-                text_h + inline_image_cards_total_height(&images, doc_path, inner_cell_w)
+                text_h
+                    + inline_image_cards_total_height(
+                        &images,
+                        doc_path,
+                        inner_cell_w,
+                        base_font_size,
+                    )
             } else {
                 let mut sum_h = px(0.0);
                 for segment in segment_spans_for_flow(&cell.spans) {
@@ -633,7 +661,12 @@ pub(crate) fn calculate_table_row_height_cached(
                             sum_h += seg_h;
                         }
                         InlineFlowSegment::Image(img) => {
-                            sum_h += image_card_total_height(&img.url, doc_path, inner_cell_w);
+                            sum_h += image_card_total_height(
+                                &img.url,
+                                doc_path,
+                                inner_cell_w,
+                                base_font_size,
+                            );
                         }
                     }
                 }

@@ -837,6 +837,18 @@ pub fn toggle_fps_display(app: &mut InviscidWindow, cx: &mut Context<InviscidWin
     cx.notify();
 }
 
+pub fn adjust_editor_zoom(
+    app: &mut InviscidWindow,
+    direction: Option<bool>,
+    cx: &mut Context<InviscidWindow>,
+) {
+    app.close_menu(cx);
+    if AppConfig::adjust_editor_font_size(cx, direction).is_some() {
+        cx.refresh_windows();
+        cx.notify();
+    }
+}
+
 pub fn open_workspace_search(
     app: &mut InviscidWindow,
     window: &mut Window,

@@ -3,7 +3,6 @@ use gpui::*;
 
 use crate::buffer::LineSource;
 use crate::editor::render::{render_live_line_content, render_source_line};
-use crate::editor::shaping::compute_content_width;
 use crate::editor::{Editor, LineRenderContext, RenderMode};
 use crate::theme::ActiveTheme;
 
@@ -179,7 +178,7 @@ impl Element for EditorElement {
                         .try_global::<crate::i18n::LocaleManager>()
                         .map(|m| m.catalog())
                         .unwrap_or(&crate::i18n::DEFAULT_CATALOG);
-                    let content_width = compute_content_width(bounds.size.width, mode);
+                    let content_width = editor.content_width(bounds.size.width);
                     let container_x =
                         bounds.origin.x + (bounds.size.width - content_width).max(px(0.0)) / 2.0;
 

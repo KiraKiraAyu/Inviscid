@@ -39,28 +39,31 @@ pub(crate) fn unique_image_element_id(line_idx: usize, col_start: usize) -> u64 
 }
 
 /// Computes the rendered `(width, height, has_known_dimensions)` of an image card
-/// constrained to `max_width`.
+/// scaled by editor zoom (`base_font_size / 15.0`) and constrained to `max_width`.
 pub(crate) fn image_card_display_size(
     url: &str,
     doc_path: Option<&std::path::Path>,
     max_width: Pixels,
+    base_font_size: f32,
 ) -> (Pixels, Pixels, bool) {
     let max_w = max_width.max(px(1.0));
+    let scale = (base_font_size / crate::config::UserPreferences::DEFAULT_EDITOR_FONT_SIZE).max(0.1);
     if crate::http::is_url_loaded(url) {
         if let Some((w, h)) = crate::http::read_cache(|cache| {
             cache.get_size(&crate::http::image_size_key(url, doc_path))
         }) && w > 0
         {
-            let display_w = px((w as f32).min(f32::from(max_w))).max(px(1.0));
+            let scaled_w = (w as f32) * scale;
+            let display_w = px(scaled_w.min(f32::from(max_w))).max(px(1.0));
             let display_h = px((h as f32) * f32::from(display_w) / (w as f32));
             (display_w, display_h, true)
         } else {
-            (max_w, px(40.0), false)
+            (max_w, px((40.0 * scale).round()), false)
         }
     } else if crate::http::is_url_failed(url) {
-        (max_w, px(40.0), false)
+        (max_w, px((40.0 * scale).round()), false)
     } else {
-        (max_w, px(140.0), false)
+        (max_w, px((140.0 * scale).round()), false)
     }
 }
 
@@ -70,8 +73,9 @@ pub(crate) fn image_card_total_height(
     url: &str,
     doc_path: Option<&std::path::Path>,
     max_width: Pixels,
+    base_font_size: f32,
 ) -> Pixels {
-    let (_, img_h, _) = image_card_display_size(url, doc_path, max_width);
+    let (_, img_h, _) = image_card_display_size(url, doc_path, max_width, base_font_size);
     img_h + IMAGE_CARD_MARGIN_Y * 2.0
 }
 
@@ -80,10 +84,14 @@ pub(crate) fn inline_image_cards_total_height(
     images: &[InlineImageRef],
     doc_path: Option<&std::path::Path>,
     available_w: Pixels,
+    base_font_size: f32,
 ) -> Pixels {
     images
         .iter()
-        .map(|image| image_card_total_height(&image.url, doc_path, available_w) + IMAGE_SOURCE_GAP)
+        .map(|image| {
+            image_card_total_height(&image.url, doc_path, available_w, base_font_size)
+                + IMAGE_SOURCE_GAP
+        })
         .fold(px(0.0), |total, height| total + height)
 }
 
@@ -187,6 +195,7 @@ fn render_mixed_flow_content_with_fallback(
                 &img_ref.url,
                 img_ref.group_range,
                 spec.available_width,
+                lrc.font_size,
                 align,
                 false,
                 true,
@@ -213,6 +222,7 @@ fn render_mixed_flow_content_with_fallback(
                 &fallback.url,
                 fallback.group_range,
                 spec.available_width,
+                lrc.font_size,
                 align,
                 true,
                 false,
@@ -255,6 +265,7 @@ fn render_mixed_flow_content_with_fallback(
                         &img_ref.url,
                         img_ref.group_range,
                         spec.available_width,
+                        lrc.font_size,
                         align,
                         true,
                         false,
@@ -290,6 +301,7 @@ pub(crate) fn render_image_preview_card(
     url: &str,
     group_range: (usize, usize),
     max_width: Pixels,
+    base_font_size: f32,
     align: CardAlign,
     record_flow_bounds: bool,
     is_active_caret: bool,
@@ -317,7 +329,8 @@ pub(crate) fn render_image_preview_card(
         )
         .into();
 
-    let (display_w, display_h, has_dims) = image_card_display_size(url, doc_path, max_width);
+    let (display_w, display_h, has_dims) =
+        image_card_display_size(url, doc_path, max_width, base_font_size);
     let mut img_element = img(image_source)
         .id(ElementId::NamedInteger("editor_img".into(), elem_id))
         .w(display_w)

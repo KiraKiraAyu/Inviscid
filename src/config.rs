@@ -344,6 +344,39 @@ impl WorkspaceState {
     }
 }
 
+/// Maximum horizontal width preset for the centered editor document container.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorWidth {
+    Narrow,
+    #[default]
+    Standard,
+    Wide,
+    Full,
+}
+
+impl EditorWidth {
+    /// Returns the maximum outer container width in pixels for the given `RenderMode`,
+    /// or `None` when set to `Full` (fill available viewport width).
+    #[inline]
+    pub fn max_container_width(self, mode: RenderMode) -> Option<gpui::Pixels> {
+        let std_live = f32::from(crate::editor::layout::MAX_CONTENT_WIDTH_LIVE);
+        let std_source = f32::from(crate::editor::layout::MAX_CONTENT_WIDTH_SOURCE);
+        let live_base = match self {
+            Self::Narrow => 720.0,
+            Self::Standard => std_live,
+            Self::Wide => 1160.0,
+            Self::Full => return None,
+        };
+        let total = if mode == RenderMode::Source {
+            live_base + (std_source - std_live)
+        } else {
+            live_base
+        };
+        Some(gpui::px(total))
+    }
+}
+
 /// User-configurable preferences persisted in `config.toml`.
 ///
 /// # Note
@@ -359,6 +392,7 @@ pub struct UserPreferences {
     pub collocated_mode: bool,
     pub auto_save: bool,
     pub editor_font_size: f32,
+    pub editor_width: EditorWidth,
     pub line_height: f32,
     pub soft_wrap: bool,
     pub cursor_blink: bool,
@@ -384,8 +418,19 @@ impl UserPreferences {
     pub const DEFAULT_THEME: &'static str = "GitHub Light";
     pub const DEFAULT_UI_FONT_SIZE: f32 = 13.0;
     pub const DEFAULT_EDITOR_FONT_SIZE: f32 = 15.0;
+    pub const MIN_EDITOR_FONT_SIZE: f32 = 12.0;
+    pub const MAX_EDITOR_FONT_SIZE: f32 = 28.0;
+    pub const STEP_EDITOR_FONT_SIZE: f32 = 1.0;
     pub const DEFAULT_LINE_HEIGHT: f32 = 1.6;
     pub const DEFAULT_ASSET_DIR: &'static str = "assets";
+
+    /// Steps `editor_font_size` by one increment, snapping to step multiples and clamping.
+    #[inline]
+    pub fn step_editor_font_size(current: f32, up: bool) -> f32 {
+        let units = (current / Self::STEP_EDITOR_FONT_SIZE).round() + if up { 1.0 } else { -1.0 };
+        (units * Self::STEP_EDITOR_FONT_SIZE)
+            .clamp(Self::MIN_EDITOR_FONT_SIZE, Self::MAX_EDITOR_FONT_SIZE)
+    }
 
     #[inline]
     pub fn effective_grammar_base_url(&self) -> &str {
@@ -408,6 +453,7 @@ impl Default for UserPreferences {
             collocated_mode: false,
             auto_save: false,
             editor_font_size: Self::DEFAULT_EDITOR_FONT_SIZE,
+            editor_width: EditorWidth::default(),
             line_height: Self::DEFAULT_LINE_HEIGHT,
             soft_wrap: true,
             cursor_blink: true,
@@ -468,6 +514,25 @@ impl AppConfig {
     pub fn with_theme(mut self, theme: impl Into<String>) -> Self {
         self.preferences.theme = theme.into();
         self
+    }
+
+    /// Adjusts `editor_font_size` in global `AppConfig` (`Some(true)` = zoom in,
+    /// `Some(false)` = zoom out, `None` = reset to default), persisting to `config.toml`
+    /// and returning `Some(new_size)` if the value changed.
+    pub fn adjust_editor_font_size(cx: &mut gpui::App, direction: Option<bool>) -> Option<f32> {
+        let mut cfg = cx.try_global::<Self>().cloned().unwrap_or_default();
+        let before = cfg.editor_font_size;
+        let next = match direction {
+            Some(up) => UserPreferences::step_editor_font_size(before, up),
+            None => UserPreferences::DEFAULT_EDITOR_FONT_SIZE,
+        };
+        if (next - before).abs() <= f32::EPSILON {
+            return None;
+        }
+        cfg.editor_font_size = next;
+        cfg.persist_preferences_async(cx.background_executor());
+        cx.set_global(cfg);
+        Some(next)
     }
 
     #[inline]
@@ -594,6 +659,13 @@ impl AppConfig {
 
     /// Loads application configuration from `config.toml` and session state from `state.toml`.
     pub fn load() -> Self {
+        #[cfg(feature = "foreground-benchmark")]
+        if let Some(profile) = std::env::var_os("INVISCID_BENCH_PROFILE").filter(|p| !p.is_empty())
+        {
+            let profile = PathBuf::from(profile);
+            return Self::load_from_paths(profile.join("config.toml"), profile.join("state.toml"));
+        }
+
         let config_path = Self::config_path().unwrap_or_else(|| PathBuf::from("config.toml"));
         let state_path = Self::state_path().unwrap_or_else(|| PathBuf::from("state.toml"));
         Self::load_from_paths(config_path, state_path)
@@ -1021,6 +1093,7 @@ mod tests {
         assert!(!parsed.collocated_mode);
         assert!(!parsed.auto_save);
         assert_eq!(parsed.editor_font_size, 15.0);
+        assert_eq!(parsed.editor_width, EditorWidth::Standard);
         assert_eq!(parsed.line_height, 1.6);
         assert!(parsed.soft_wrap);
         assert!(parsed.cursor_blink);
@@ -1031,6 +1104,7 @@ mod tests {
         let mut full_config = AppConfig::default().with_theme("Dracula");
         full_config.ui_font_size = 14.0;
         full_config.editor_font_size = 18.0;
+        full_config.editor_width = EditorWidth::Wide;
         full_config.line_height = 1.8;
         full_config.collocated_mode = true;
         full_config.auto_save = true;
@@ -1043,6 +1117,7 @@ mod tests {
         assert_eq!(deserialized.theme, "Dracula");
         assert_eq!(deserialized.ui_font_size, 14.0);
         assert_eq!(deserialized.editor_font_size, 18.0);
+        assert_eq!(deserialized.editor_width, EditorWidth::Wide);
         assert_eq!(deserialized.line_height, 1.8);
         assert!(deserialized.collocated_mode);
         assert!(deserialized.auto_save);
@@ -1052,6 +1127,45 @@ mod tests {
         assert_eq!(
             deserialized.custom_keybindings.get("NewTab"),
             Some(&"ctrl-t".to_string())
+        );
+    }
+
+    #[test]
+    fn test_editor_width_and_font_size_stepping() {
+        assert_eq!(
+            EditorWidth::Narrow.max_container_width(RenderMode::LivePreview),
+            Some(gpui::px(720.0))
+        );
+        assert_eq!(
+            EditorWidth::Narrow.max_container_width(RenderMode::Source),
+            Some(gpui::px(820.0))
+        );
+        assert_eq!(
+            EditorWidth::Standard.max_container_width(RenderMode::LivePreview),
+            Some(gpui::px(860.0))
+        );
+        assert_eq!(
+            EditorWidth::Standard.max_container_width(RenderMode::Source),
+            Some(gpui::px(960.0))
+        );
+        assert_eq!(
+            EditorWidth::Wide.max_container_width(RenderMode::LivePreview),
+            Some(gpui::px(1160.0))
+        );
+        assert_eq!(
+            EditorWidth::Full.max_container_width(RenderMode::LivePreview),
+            None
+        );
+
+        assert_eq!(UserPreferences::step_editor_font_size(15.0, true), 16.0);
+        assert_eq!(UserPreferences::step_editor_font_size(15.0, false), 14.0);
+        assert_eq!(
+            UserPreferences::step_editor_font_size(UserPreferences::MAX_EDITOR_FONT_SIZE, true),
+            UserPreferences::MAX_EDITOR_FONT_SIZE
+        );
+        assert_eq!(
+            UserPreferences::step_editor_font_size(UserPreferences::MIN_EDITOR_FONT_SIZE, false),
+            UserPreferences::MIN_EDITOR_FONT_SIZE
         );
     }
 

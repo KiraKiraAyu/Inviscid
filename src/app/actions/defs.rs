@@ -53,6 +53,9 @@ actions!(
         ToggleWholeWord,
         ToggleRegex,
         ToggleFpsDisplay,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
     ]
 );
 

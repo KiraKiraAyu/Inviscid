@@ -211,6 +211,7 @@ pub struct Editor {
     _focus_subscriptions: Vec<Subscription>,
 
     pub(crate) scroll: ScrollState,
+    pub(crate) scroll_zoom_delta_accum: f32,
     pub(crate) scroll_task: Option<Task<()>>,
     pub(crate) scroll_frame_scheduled: bool,
     pub(crate) drag_scroll_task: Option<Task<()>>,
@@ -242,6 +243,7 @@ pub struct Editor {
     pub(crate) collocated_mode: bool,
     pub(crate) workspace_root_dir: Option<PathBuf>,
     pub(crate) font_size: f32,
+    pub(crate) editor_width: crate::config::EditorWidth,
     pub(crate) line_height: f32,
     pub(crate) soft_wrap: bool,
     pub(crate) cursor_blink: bool,
@@ -656,6 +658,7 @@ impl Editor {
             default_mode,
             collocated_mode,
             font_size,
+            editor_width,
             line_height,
             soft_wrap,
             cursor_blink,
@@ -667,13 +670,23 @@ impl Editor {
                     c.default_render_mode,
                     c.collocated_mode,
                     c.editor_font_size,
+                    c.editor_width,
                     c.line_height,
                     c.soft_wrap,
                     c.cursor_blink,
                     c.cursor_breathing,
                 )
             })
-            .unwrap_or((RenderMode::LivePreview, false, 15.0, 1.6, true, true, true));
+            .unwrap_or((
+                RenderMode::LivePreview,
+                false,
+                15.0,
+                crate::config::EditorWidth::default(),
+                1.6,
+                true,
+                true,
+                true,
+            ));
 
         let is_dark_theme = cx.theme().is_dark();
         let doc_path = buffer.file_path_buf();
@@ -690,6 +703,7 @@ impl Editor {
             collocated_mode,
             workspace_root_dir: None,
             font_size,
+            editor_width,
             line_height,
             soft_wrap,
             cursor_blink,
@@ -709,6 +723,7 @@ impl Editor {
             blink_task: None,
             _focus_subscriptions: Vec::new(),
             scroll: ScrollState::new(),
+            scroll_zoom_delta_accum: 0.0,
             scroll_task: None,
             scroll_frame_scheduled: false,
             drag_scroll_task: None,
@@ -1683,6 +1698,10 @@ impl Render for Editor {
             let mut layout_changed = prev_dark != self.is_dark_theme;
             if (self.font_size - config.editor_font_size).abs() > f32::EPSILON {
                 self.font_size = config.editor_font_size;
+                layout_changed = true;
+            }
+            if self.editor_width != config.editor_width {
+                self.editor_width = config.editor_width;
                 layout_changed = true;
             }
             if (self.line_height - config.line_height).abs() > f32::EPSILON {

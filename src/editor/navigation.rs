@@ -4,7 +4,7 @@ use super::{Editor, RenderMode};
 use crate::buffer::Position;
 use crate::editor::geometry::{LineTextSpec, resolve_line_text_spec};
 use crate::editor::shaping::{
-    LineShapingContext, calculate_col_from_point, calculate_pos_from_col, compute_content_width,
+    LineShapingContext, calculate_col_from_point, calculate_pos_from_col,
 };
 use crate::markdown::live_line_prefix_len;
 use crate::theme::Theme;
@@ -25,7 +25,7 @@ impl Editor {
         theme: &Theme,
     ) -> LineTextSpec {
         let viewport = self.viewport_bounds_val();
-        let content_width = compute_content_width(viewport.size.width, self.render_mode);
+        let content_width = self.content_width(viewport.size.width);
         let indent_px = self.parsed_line_indent_px(parsed);
         let quote_content_indent =
             crate::editor::shaping::quote_content_indent_px(parsed, self.space_width());
@@ -464,6 +464,7 @@ impl Editor {
                             &img.url,
                             self.buffer.file_path(),
                             inner_cell_w,
+                            self.font_size,
                         )
                     })
                     .fold(px(0.0), |acc, h| acc + h);

@@ -582,6 +582,9 @@ fn render_view_dropdown(view_state: Option<ViewMenuState>, cx: &mut App) -> impl
     let next_tab_label = cx.t(TextKey::MenuNextTab).to_string();
     let prev_tab_label = cx.t(TextKey::MenuPreviousTab).to_string();
     let fps_counter_label = cx.t(TextKey::MenuFpsCounter).to_string();
+    let zoom_in_label = cx.t(TextKey::ActionZoomIn).to_string();
+    let zoom_out_label = cx.t(TextKey::ActionZoomOut).to_string();
+    let reset_zoom_label = cx.t(TextKey::ActionResetZoom).to_string();
     let message_history_label = cx.t(TextKey::MessageHistoryTitle).to_string();
 
     let items = vec![
@@ -643,6 +646,37 @@ fn render_view_dropdown(view_state: Option<ViewMenuState>, cx: &mut App) -> impl
             display_keystroke_for("PrevTab", cx),
             |_, window, cx| {
                 window.dispatch_action(crate::app::actions::PrevTab.boxed_clone(), cx);
+            },
+        )
+        .into_any_element(),
+        render_menu_separator(cx).into_any_element(),
+        render_menu_item(
+            "menu_zoom_in",
+            "menu_item_Zoom In",
+            zoom_in_label,
+            display_keystroke_for("ZoomIn", cx),
+            |_, window, cx| {
+                window.dispatch_action(crate::app::actions::ZoomIn.boxed_clone(), cx);
+            },
+        )
+        .into_any_element(),
+        render_menu_item(
+            "menu_zoom_out",
+            "menu_item_Zoom Out",
+            zoom_out_label,
+            display_keystroke_for("ZoomOut", cx),
+            |_, window, cx| {
+                window.dispatch_action(crate::app::actions::ZoomOut.boxed_clone(), cx);
+            },
+        )
+        .into_any_element(),
+        render_menu_item(
+            "menu_reset_zoom",
+            "menu_item_Reset Zoom",
+            reset_zoom_label,
+            display_keystroke_for("ResetZoom", cx),
+            |_, window, cx| {
+                window.dispatch_action(crate::app::actions::ResetZoom.boxed_clone(), cx);
             },
         )
         .into_any_element(),

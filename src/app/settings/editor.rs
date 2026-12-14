@@ -12,7 +12,7 @@ use gpui::*;
 use super::SettingsWindow;
 use super::bounds::{EDITOR_FONT_SIZE_BOUNDS, LINE_HEIGHT_BOUNDS};
 use super::persistence::{update_config, update_config_all_windows};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, EditorWidth};
 use crate::i18n::{ActiveLocale, TextKey};
 use crate::theme::ThemeManager;
 use crate::ui::{FontSize, LineHeight, OptionPill, SettingRow, Spacing, Stepper, Switch};
@@ -35,6 +35,7 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(Spacing::MDS)
                     .child(self.editor_font_size_row(cx))
+                    .child(self.editor_width_row(cx))
                     .child(self.line_height_row(cx))
                     .child(self.auto_save_row(cx))
                     .child(self.soft_wrap_row(cx))
@@ -67,6 +68,48 @@ impl SettingsWindow {
                 })),
         )
         .description(cx.tf(TextKey::SettingsEditorFontSizeDesc, &[("bounds", &bounds)]))
+    }
+
+    fn editor_width_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = cx.global::<AppConfig>().editor_width;
+        let options = [
+            (
+                "editor_width_narrow",
+                TextKey::SettingsEditorWidthNarrow,
+                EditorWidth::Narrow,
+            ),
+            (
+                "editor_width_standard",
+                TextKey::SettingsEditorWidthStandard,
+                EditorWidth::Standard,
+            ),
+            (
+                "editor_width_wide",
+                TextKey::SettingsEditorWidthWide,
+                EditorWidth::Wide,
+            ),
+            (
+                "editor_width_full",
+                TextKey::SettingsEditorWidthFull,
+                EditorWidth::Full,
+            ),
+        ];
+
+        SettingRow::new(
+            cx.t(TextKey::SettingsEditorWidth).to_string(),
+            div()
+                .flex()
+                .flex_row()
+                .gap(Spacing::XS)
+                .children(options.into_iter().map(|(id, label_key, width)| {
+                    OptionPill::new(id, cx.t(label_key).to_string(), current == width).on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            update_config_all_windows(cx, |cfg| cfg.editor_width = width)
+                        }),
+                    )
+                })),
+        )
+        .description(cx.t(TextKey::SettingsEditorWidthDesc).to_string())
     }
 
     fn line_height_row(&self, cx: &mut Context<Self>) -> impl IntoElement {

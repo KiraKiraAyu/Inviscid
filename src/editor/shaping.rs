@@ -45,6 +45,6 @@ pub(crate) use wrap::{
 pub use wrap::{
     calculate_table_row_height_with_metrics, calculate_visual_lines_with_runs,
     calculate_wrapped_visual_lines_with_runs_fallback, char_advance_ratio_with_mono,
-    compute_content_width, effective_content_width, quote_content_indent_px,
-    table_cell_font_metrics_for,
+    compute_content_width, compute_content_width_for, effective_content_width,
+    quote_content_indent_px, table_cell_font_metrics_for,
 };

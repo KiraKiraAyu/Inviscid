@@ -3810,6 +3810,7 @@ fn test_typography_and_settings_dynamic_sync(cx: &mut gpui::TestAppContext) {
 
     let mut config = crate::config::AppConfig::default();
     config.editor_font_size = 18.0;
+    config.editor_width = crate::config::EditorWidth::Narrow;
     config.line_height = 2.0;
     config.soft_wrap = false;
     config.cursor_blink = false;
@@ -3820,6 +3821,7 @@ fn test_typography_and_settings_dynamic_sync(cx: &mut gpui::TestAppContext) {
         let mut editor = Editor::new(cx);
         assert_eq!(editor.render_mode, RenderMode::Source);
         assert_eq!(editor.font_size, 18.0);
+        assert_eq!(editor.editor_width, crate::config::EditorWidth::Narrow);
         assert_eq!(editor.line_height, 2.0);
         assert_eq!(editor.soft_wrap, false);
         assert_eq!(editor.cursor_blink, false);
@@ -3828,6 +3830,7 @@ fn test_typography_and_settings_dynamic_sync(cx: &mut gpui::TestAppContext) {
         // Update global settings to simulate user modifying Settings panel
         let mut updated = cx.global::<crate::config::AppConfig>().clone();
         updated.editor_font_size = 24.0;
+        updated.editor_width = crate::config::EditorWidth::Full;
         updated.line_height = 1.4;
         updated.soft_wrap = true;
         updated.cursor_blink = true;
@@ -3840,6 +3843,7 @@ fn test_typography_and_settings_dynamic_sync(cx: &mut gpui::TestAppContext) {
         // Editor dynamically adopts updated settings
         assert_eq!(editor.render_mode, RenderMode::LivePreview);
         assert_eq!(editor.font_size, 24.0);
+        assert_eq!(editor.editor_width, crate::config::EditorWidth::Full);
         assert_eq!(editor.line_height, 1.4);
         assert_eq!(editor.soft_wrap, true);
         assert_eq!(editor.cursor_blink, true);
@@ -8716,6 +8720,7 @@ fn test_inline_and_list_image_layout_heights_and_resources() {
         &imgs,
         None,
         two_image_spec.available_width,
+        15.0,
     );
     let (text_lines, _) = crate::editor::shaping::measure_spans_block_height(
         &parsed[6].spans,
@@ -8932,6 +8937,161 @@ fn test_mixed_flow_render_live_and_click_to_edit_gpui(cx: &mut gpui::TestAppCont
                 ed.find_pos_for_mouse_point(click_cell_img, window),
                 Position::new(SourceLine::new(3), cell_img_group.1)
             );
+        });
+    });
+}
+
+#[test]
+fn test_compute_content_width_for_presets() {
+    use crate::config::EditorWidth;
+    use crate::editor::RenderMode;
+    use crate::editor::shaping::compute_content_width_for;
+
+    let vp = px(1920.0);
+    let pad = crate::editor::layout::CONTENT_HORIZONTAL_PADDING;
+
+    assert_eq!(
+        compute_content_width_for(vp, RenderMode::LivePreview, EditorWidth::Narrow, 15.0),
+        px(720.0) - pad
+    );
+    assert_eq!(
+        compute_content_width_for(vp, RenderMode::LivePreview, EditorWidth::Standard, 15.0),
+        px(860.0) - pad
+    );
+    assert_eq!(
+        compute_content_width_for(vp, RenderMode::Source, EditorWidth::Standard, 15.0),
+        px(960.0) - pad
+    );
+    assert_eq!(
+        compute_content_width_for(vp, RenderMode::LivePreview, EditorWidth::Wide, 15.0),
+        px(1160.0) - pad
+    );
+    assert_eq!(
+        compute_content_width_for(vp, RenderMode::LivePreview, EditorWidth::Full, 15.0),
+        vp - pad
+    );
+
+    // Zooming scales the centered container width proportionally with font_size / 15.0,
+    // clamped by the available viewport width.
+    assert_eq!(
+        compute_content_width_for(vp, RenderMode::LivePreview, EditorWidth::Standard, 12.0),
+        px((f32::from(px(860.0) - pad) * (12.0 / 15.0)).round())
+    );
+    assert_eq!(
+        compute_content_width_for(vp, RenderMode::LivePreview, EditorWidth::Standard, 24.0),
+        px((f32::from(px(860.0) - pad) * (24.0 / 15.0)).round())
+    );
+    assert_eq!(
+        compute_content_width_for(px(1000.0), RenderMode::LivePreview, EditorWidth::Standard, 24.0),
+        px(1000.0) - pad
+    );
+}
+
+#[gpui::test]
+fn test_ctrl_wheel_zooms_editor_font_size_without_scrolling(cx: &mut gpui::TestAppContext) {
+    use gpui::{Bounds, Modifiers, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px, size};
+
+    cx.update(|cx| {
+        cx.set_global(crate::config::AppConfig::default());
+    });
+
+    let content = (0..80)
+        .map(|i| format!("Line {}", i))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let (editor, cx) = cx.add_window_view(|_window, cx| {
+        super::Editor::new_with_buffer(crate::buffer::TextBuffer::from_str(&content, None), cx)
+    });
+    cx.run_until_parked();
+
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.viewport_bounds = Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(px(800.0), px(400.0)),
+            };
+            assert_eq!(ed.font_size, 15.0);
+            let initial_scroll = ed.scroll.target_scroll_top;
+
+            // Ctrl + wheel up (Lines > 0) zooms in once without scrolling.
+            let handled = ed.handle_scroll_wheel(
+                &ScrollWheelEvent {
+                    delta: ScrollDelta::Lines(Point::new(0.0, 3.0)),
+                    modifiers: Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(handled);
+            assert_eq!(ed.font_size, 16.0);
+            assert_eq!(
+                cx.global::<crate::config::AppConfig>().editor_font_size,
+                16.0
+            );
+            assert_eq!(ed.scroll.target_scroll_top, initial_scroll);
+
+            // Ctrl + wheel down (Lines < 0) zooms out once.
+            let handled_down = ed.handle_scroll_wheel(
+                &ScrollWheelEvent {
+                    delta: ScrollDelta::Lines(Point::new(0.0, -3.0)),
+                    modifiers: Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(handled_down);
+            assert_eq!(ed.font_size, 15.0);
+
+            // Sub-threshold pixel wheel deltas accumulate until crossing 24px.
+            ed.handle_scroll_wheel(
+                &ScrollWheelEvent {
+                    delta: ScrollDelta::Pixels(Point::new(px(0.0), px(12.0))),
+                    modifiers: Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(ed.font_size, 15.0);
+            ed.handle_scroll_wheel(
+                &ScrollWheelEvent {
+                    delta: ScrollDelta::Pixels(Point::new(px(0.0), px(14.0))),
+                    modifiers: Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(ed.font_size, 16.0);
+
+            // Regular wheel without Ctrl scrolls normally and does not zoom.
+            let handled_plain = ed.handle_scroll_wheel(
+                &ScrollWheelEvent {
+                    delta: ScrollDelta::Lines(Point::new(0.0, -3.0)),
+                    modifiers: Modifiers::default(),
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(!handled_plain);
+            assert_eq!(ed.font_size, 16.0);
+            assert!(ed.scroll.target_scroll_top > initial_scroll);
         });
     });
 }
