@@ -1,35 +1,37 @@
-diff --git a/src/text_system/line.rs b/src/text_system/line.rs
---- a/src/text_system/line.rs
-+++ b/src/text_system/line.rs
-@@ -204,8 +204,7 @@ fn paint_line(
-         ),
-     );
-     window.paint_layer(line_bounds, |window| {
--        let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
--        let baseline_offset = point(px(0.), padding_top + layout.ascent);
-+        let baseline_offset = stable_baseline_offset(line_height, layout.ascent, layout.descent);
-         let mut decoration_runs = decoration_runs.iter();
-         let mut wraps = wrap_boundaries.iter().peekable();
-         let mut run_end = 0;
-@@ -589,3 +588,64 @@ fn aligned_origin_x(
-         TextAlign::Right => origin.x + align_width - line_width,
+diff --git a/src/direct_write.rs b/src/direct_write.rs
+--- a/src/direct_write.rs
++++ b/src/direct_write.rs
+@@ -618,15 +618,12 @@
+                 layout
+             };
+ 
+-            let (ascent, descent) = {
+-                let mut first_metrics = [DWRITE_LINE_METRICS::default(); 4];
+-                let mut line_count = 0u32;
+-                text_layout.GetLineMetrics(Some(&mut first_metrics), &mut line_count)?;
+-                (
+-                    px(first_metrics[0].baseline),
+-                    px(first_metrics[0].height - first_metrics[0].baseline),
+-                )
+-            };
++            // Anchor the line box to the requested font. Fallback glyphs must
++            // not move existing text when the script mix changes during editing.
++            let metrics = self.font_metrics(font_runs[0].font_id);
++            let ascent = metrics.ascent(font_size);
++            // FontMetrics uses a signed descent; LineLayout stores its magnitude.
++            let descent = -metrics.descent(font_size);
+             let mut break_ligatures = true;
+             for run in &font_runs[1..] {
+                 let font_info = &self.fonts[run.font_id.0];
+@@ -2495,5 +2492,47 @@
+         converter.reset("é");
+         assert_eq!(converter.utf8_ix_for_utf16_ix(1), 2);
+         assert_eq!(converter.utf16_to_utf8.capacity(), capacity);
      }
- }
-+
-+fn stable_baseline_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Point<Pixels> {
-+    let padding_top = (line_height - ascent - descent) / 2.;
-+    point(px(0.), padding_top + ascent)
-+}
-+
-+#[cfg(all(test, target_os = "windows"))]
-+mod windows_baseline_tests {
-+    use super::*;
-+    use crate::{Font, FontRun, FontWeight, PlatformTextSystem};
 +
 +    #[test]
-+    fn windows_baseline_is_stable_when_editing_cjk_text() {
-+        let devices = crate::platform::DirectXDevices::new().unwrap();
-+        let system = Arc::new(crate::platform::DirectWriteTextSystem::new(&devices).unwrap());
++    fn windows_baseline_is_stable_when_editing_cjk_text() -> Result<()> {
++        let system = DirectWriteTextSystem::new()?;
 +        let cjk = "\u{4e2d}\u{6587}\u{6bb5}\u{843d}";
 +        let edits = [
 +            cjk.to_string(),
@@ -41,12 +43,11 @@ diff --git a/src/text_system/line.rs b/src/text_system/line.rs
 +        ];
 +        for family in ["Segoe UI", "Consolas"] {
 +            for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
-+                let font_id = system
-+                    .font_id(&Font {
-+                        weight,
-+                        ..crate::font(family)
-+                    })
-+                    .unwrap();
++                let font_id = system.font_id(&Font {
++                    family: family.into(),
++                    weight,
++                    ..Default::default()
++                })?;
 +                let metrics = system.font_metrics(font_id);
 +                for font_size in [px(15.0), px(24.0), px(32.0)] {
 +                    let expected_ascent = metrics.ascent(font_size);
@@ -63,126 +64,10 @@ diff --git a/src/text_system/line.rs b/src/text_system/line.rs
 +                            (expected_ascent, expected_descent),
 +                            "baseline metrics changed for {family} {weight:?} {font_size:?}: {text}"
 +                        );
-+                        for line_height in [font_size, font_size * 1.6, font_size * 2.0] {
-+                            assert_eq!(
-+                                stable_baseline_offset(line_height, layout.ascent, layout.descent).y,
-+                                (line_height + expected_ascent - expected_descent) / 2.0,
-+                                "painted baseline changed for {family}: {text}"
-+                            );
-+                        }
 +                    }
 +                }
 +            }
 +        }
++        Ok(())
 +    }
-+}
-diff --git a/src/platform/windows/direct_write.rs b/src/platform/windows/direct_write.rs
---- a/src/platform/windows/direct_write.rs
-+++ b/src/platform/windows/direct_write.rs
-@@ -606,16 +606,15 @@ impl DirectWriteState {
-             };
- 
-             let mut first_run = true;
--            let mut ascent = Pixels::default();
--            let mut descent = Pixels::default();
-+            // Anchor the line box to the requested font. Fallback glyphs must
-+            // not move existing text when the script mix changes during editing.
-+            let metrics = self.font_metrics(font_runs[0].font_id);
-+            let ascent = metrics.ascent(font_size);
-+            // FontMetrics uses a signed descent; LineLayout stores its magnitude.
-+            let descent = -metrics.descent(font_size);
-             for run in font_runs {
-                 if first_run {
-                     first_run = false;
--                    let mut metrics = vec![DWRITE_LINE_METRICS::default(); 4];
--                    let mut line_count = 0u32;
--                    text_layout.GetLineMetrics(Some(&mut metrics), &mut line_count as _)?;
--                    ascent = px(metrics[0].baseline);
--                    descent = px(metrics[0].height - metrics[0].baseline);
-                     continue;
-                 }
-                 let font_info = &self.fonts[run.font_id.0];
-diff --git a/src/platform/mac/text_system.rs b/src/platform/mac/text_system.rs
---- a/src/platform/mac/text_system.rs
-+++ b/src/platform/mac/text_system.rs
-@@ -438,8 +438,18 @@ impl MacTextState {
-         self.zwnjs_scratch_space.clear();
-         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
-         let mut string = CFMutableAttributedString::new();
--        let mut max_ascent = 0.0f32;
--        let mut max_descent = 0.0f32;
-+        // Anchor the line box to the requested primary font so fallback or
-+        // secondary runs do not shift the line baseline.
-+        let (ascent, descent) = if let Some(first_run) = font_runs.first() {
-+            let font_metrics = self.fonts[first_run.font_id.0].metrics();
-+            let font_scale = font_size.0 / font_metrics.units_per_em as f32;
-+            (
-+                font_metrics.ascent * font_scale,
-+                -font_metrics.descent * font_scale,
-+            )
-+        } else {
-+            (0.0f32, 0.0f32)
-+        };
- 
-         {
-             let mut ix_converter = StringIndexConverter::new(&text);
-@@ -468,11 +477,6 @@ impl MacTextState {
-                 let cf_range = CFRange::init(utf16_start, utf16_end - utf16_start);
-                 let font = &self.fonts[run.font_id.0];
- 
--                let font_metrics = font.metrics();
--                let font_scale = font_size.0 / font_metrics.units_per_em as f32;
--                max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
--                max_descent = max_descent.max(-font_metrics.descent * font_scale);
--
-                 unsafe {
-                     string.set_attribute(
-                         cf_range,
-@@ -541,8 +545,8 @@ impl MacTextState {
-             runs,
-             font_size,
-             width: typographic_bounds.width.into(),
--            ascent: max_ascent.into(),
--            descent: max_descent.into(),
-+            ascent: ascent.into(),
-+            descent: descent.into(),
-             len: text.len(),
-         }
-     }
-diff --git a/src/platform/linux/text_system.rs b/src/platform/linux/text_system.rs
---- a/src/platform/linux/text_system.rs
-+++ b/src/platform/linux/text_system.rs
-@@ -373,6 +373,16 @@ impl CosmicTextState {
- 
-     #[profiling::function]
-     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
-+        // Anchor the line box to the requested primary font so fallback glyphs
-+        // do not shift the line baseline when the script mix changes.
-+        let anchored_metrics = font_runs.first().map(|first_run| {
-+            let metrics = self.loaded_font(first_run.font_id).font.as_swash().metrics(&[]);
-+            let scale = font_size.0 / metrics.units_per_em as f32;
-+            (
-+                Pixels(metrics.ascent * scale),
-+                Pixels(metrics.descent * scale),
-+            )
-+        });
-         let mut attrs_list = AttrsList::new(&Attrs::new());
-         let mut offs = 0;
-         for run in font_runs {
-@@ -446,11 +456,14 @@ impl CosmicTextState {
-             }
-         }
- 
-+        let (ascent, descent) = anchored_metrics
-+            .unwrap_or_else(|| (layout.max_ascent.into(), layout.max_descent.into()));
-+
-         LineLayout {
-             font_size,
-             width: layout.w.into(),
--            ascent: layout.max_ascent.into(),
--            descent: layout.max_descent.into(),
-+            ascent,
-+            descent,
-             runs,
-             len: text.len(),
-         }
+ }

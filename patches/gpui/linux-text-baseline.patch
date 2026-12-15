@@ -1,0 +1,28 @@
+diff --git a/src/cosmic_text_system.rs b/src/cosmic_text_system.rs
+--- a/src/cosmic_text_system.rs
++++ b/src/cosmic_text_system.rs
+@@ -591,11 +591,22 @@
+
+     #[profiling::function]
+     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
+-        if contains_paragraph_separator(text) {
++        let mut layout = if contains_paragraph_separator(text) {
+             self.layout_line_with_separators(text, font_size, font_runs)
+         } else {
+             self.layout_line_no_separators(text, font_size, font_runs)
+-        }
++        };
++
++        // Use the requested font for both layout paths. Fallback glyphs can
++        // change the ink bounds, but must not move the baseline while editing.
++        if let Some(first) = font_runs.first() {
++            let font = self.loaded_font(first.font_id);
++            let metrics = font.font.as_swash().metrics(&[]);
++            let scale = f32::from(font_size) / metrics.units_per_em as f32;
++            layout.ascent = Pixels::from(metrics.ascent * scale);
++            layout.descent = Pixels::from(metrics.descent * scale);
++        }
++        layout
+     }
+
+     fn layout_line_with_separators(

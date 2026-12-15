@@ -1,16 +1,23 @@
+diff --git a/src/gpui.rs b/src/gpui.rs
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -351,3 +351,5 @@
+     /// Further information about the driver, as reported by Vulkan.
+     pub driver_info: String,
+ }
++
++pub use text_system::InlineAtom;
 diff --git a/src/text_system.rs b/src/text_system.rs
-index 85a3133..694ce7d 100644
 --- a/src/text_system.rs
 +++ b/src/text_system.rs
-@@ -413,9 +413,23 @@ impl WindowTextSystem {
-         runs: &[TextRun],
+@@ -833,8 +833,22 @@
          wrap_width: Option<Pixels>,
          line_clamp: Option<usize>,
-+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
+     ) -> Result<SmallVec<[WrappedLine; 1]>> {
 +        self.shape_text_with_atoms(text, font_size, runs, &[], wrap_width, line_clamp)
 +    }
 +
-+    /// Shape a multi line string of text while reserving exact horizontal advances for `inline_atoms`.
++    /// Shapes and wraps text while reserving exact horizontal advances for `inline_atoms`.
 +    pub fn shape_text_with_atoms(
 +        &self,
 +        text: SharedString,
@@ -19,20 +26,18 @@ index 85a3133..694ce7d 100644
 +        inline_atoms: &[InlineAtom],
 +        wrap_width: Option<Pixels>,
 +        line_clamp: Option<usize>,
-     ) -> Result<SmallVec<[WrappedLine; 1]>> {
++    ) -> Result<SmallVec<[WrappedLine; 1]>> {
          let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
-         let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
+         let mut font_runs = self.font_runs_buffer.take();
 +        let mut line_atoms = SmallVec::<[InlineAtom; 2]>::new();
- 
+
          let mut lines = SmallVec::new();
-         let mut line_start = 0;
-@@ -424,8 +438,19 @@ impl WindowTextSystem {
- 
-         let mut process_line = |line_text: SharedString| {
+         let max_wrap_lines = line_clamp;
+@@ -843,6 +857,16 @@
+         let mut process_line = |line_text: SharedString, line_start, line_end| {
              font_runs.clear();
-+            line_atoms.clear();
-             let line_end = line_start + line_text.len();
  
++            line_atoms.clear();
 +            for atom in inline_atoms {
 +                if atom.start >= line_start && atom.end <= line_end && atom.start < atom.end {
 +                    line_atoms.push(InlineAtom {
@@ -42,14 +47,13 @@ index 85a3133..694ce7d 100644
 +                    });
 +                }
 +            }
-+
-             let mut decoration_runs = SmallVec::<[DecorationRun; 32]>::new();
+             let mut decoration_runs = <Vec<DecorationRun>>::new();
              let mut run_start = line_start;
              while run_start < line_end {
-@@ -476,10 +501,11 @@ impl WindowTextSystem {
+@@ -893,10 +917,11 @@
                  run_start += run_len_within_line;
              }
- 
+
 -            let layout = self.line_layout_cache.layout_wrapped_line(
 +            let layout = self.line_layout_cache.layout_wrapped_line_with_atoms(
                  &line_text,
@@ -57,31 +61,33 @@ index 85a3133..694ce7d 100644
                  &font_runs,
 +                &line_atoms,
                  wrap_width,
-                 Some(max_wrap_lines - wrapped_lines),
+                 max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
              );
+@@ -1642,3 +1667,5 @@
+         MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
+     }
+ }
++
++pub use line_layout::InlineAtom;
 diff --git a/src/text_system/line.rs b/src/text_system/line.rs
-index 504a158..60a3c25 100644
 --- a/src/text_system/line.rs
 +++ b/src/text_system/line.rs
-@@ -367,7 +367,9 @@ fn paint_line(
+@@ -725,7 +725,7 @@
                  };
- 
+
                  let content_mask = window.content_mask();
 -                if max_glyph_bounds.intersects(&content_mask.bounds) {
-+                if glyph.id != crate::INLINE_ATOM_GLYPH_ID
-+                    && max_glyph_bounds.intersects(&content_mask.bounds)
-+                {
++                if glyph.id != crate::INLINE_ATOM_GLYPH_ID && (max_glyph_bounds.intersects(&content_mask.bounds)) {
+                     let vertical_offset = point(px(0.0), glyph.position.y);
                      if glyph.is_emoji {
                          window.paint_emoji(
-                             glyph_origin + baseline_offset,
 diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
-index 375a9bd..ff27a4e 100644
 --- a/src/text_system/line_layout.rs
 +++ b/src/text_system/line_layout.rs
-@@ -53,6 +53,20 @@ pub struct ShapedGlyph {
+@@ -245,6 +245,20 @@
      pub is_emoji: bool,
  }
- 
+
 +pub(crate) const INLINE_ATOM_GLYPH_ID: GlyphId = GlyphId(u32::MAX);
 +
 +/// Reserves an exact horizontal advance for an atomic inline placeholder span
@@ -99,10 +105,10 @@ index 375a9bd..ff27a4e 100644
  impl LineLayout {
      /// The index for the character at the given x coordinate
      pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
-@@ -90,12 +104,8 @@ impl LineLayout {
+@@ -282,12 +296,8 @@
              }
          }
- 
+
 -        if self.len == 1 {
 -            if x > self.width / 2. {
 -                return 1;
@@ -112,12 +118,13 @@ index 375a9bd..ff27a4e 100644
 +        if x < self.width && self.width - x > x - prev_x {
 +            return prev_index;
          }
- 
+
          self.len
-@@ -387,6 +397,40 @@ impl WrappedLineLayout {
- 
+@@ -651,6 +661,41 @@
+
          None
      }
++
 +
 +    /// Returns the pixel position where a visual span starting at `index` begins.
 +    ///
@@ -153,24 +160,25 @@ index 375a9bd..ff27a4e 100644
 +        None
 +    }
  }
- 
- pub(crate) struct LineLayoutCache {
-@@ -465,6 +509,7 @@ impl LineLayoutCache {
-         curr_frame.used_wrapped_lines.clear();
+
+ /// Moves the layouts in `unused` that are held outside the cache into `cache`, and drops
+@@ -795,23 +840,42 @@
+         self.state.borrow().previous_frame.used_wrapped_lines.len()
      }
- 
+
 +    #[allow(dead_code)]
      pub fn layout_wrapped_line<Text>(
          &self,
          text: Text,
-@@ -473,6 +518,23 @@ impl LineLayoutCache {
+         font_size: Pixels,
+         runs: &[FontRun],
          wrap_width: Option<Pixels>,
          max_lines: Option<usize>,
      ) -> Arc<WrappedLineLayout>
-+    where
-+        Text: AsRef<str>,
-+        SharedString: From<Text>,
-+    {
+     where
+         Text: AsRef<str>,
+         SharedString: From<Text>,
+     {
 +        self.layout_wrapped_line_with_atoms(text, font_size, runs, &[], wrap_width, max_lines)
 +    }
 +
@@ -184,43 +192,40 @@ index 375a9bd..ff27a4e 100644
 +        wrap_width: Option<Pixels>,
 +        max_lines: Option<usize>,
 +    ) -> Arc<WrappedLineLayout>
-     where
-         Text: AsRef<str>,
-         SharedString: From<Text>,
-@@ -481,6 +543,7 @@ impl LineLayoutCache {
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
+         let _font_generation = self.clear_if_font_generation_changed();
+         let key = &CacheKeyRef {
              text: text.as_ref(),
              font_size,
              runs,
 +            inline_atoms,
              wrap_width,
+             max_lines,
              force_width: None,
-         } as &dyn AsCacheKeyRef;
-@@ -501,7 +564,8 @@ impl LineLayoutCache {
+@@ -835,7 +898,7 @@
          } else {
-             drop(current_frame);
+             drop(state);
              let text = SharedString::from(text);
 -            let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
-+            let unwrapped_layout =
-+                self.layout_line_with_atoms::<&SharedString>(&text, font_size, runs, inline_atoms, None);
++            let unwrapped_layout = self.layout_line_with_atoms::<&SharedString>(&text, font_size, runs, inline_atoms, None);
              let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                 unwrapped_layout.compute_wrap_boundaries(text.as_ref(), wrap_width, max_lines)
-             } else {
-@@ -516,6 +580,7 @@ impl LineLayoutCache {
+                 unwrapped_layout.compute_wrap_boundaries(
+                     text.as_ref(),
+@@ -855,6 +918,7 @@
                  text,
                  font_size,
                  runs: SmallVec::from(runs),
 +                inline_atoms: SmallVec::from(inline_atoms),
                  wrap_width,
+                 max_lines,
                  force_width: None,
-             });
-@@ -537,6 +602,21 @@ impl LineLayoutCache {
-         runs: &[FontRun],
-         force_width: Option<Pixels>,
-     ) -> Arc<LineLayout>
-+    where
-+        Text: AsRef<str>,
-+        SharedString: From<Text>,
-+    {
+@@ -882,11 +946,27 @@
+         Text: AsRef<str>,
+         SharedString: From<Text>,
+     {
 +        self.layout_line_with_atoms(text, font_size, runs, &[], force_width)
 +    }
 +
@@ -232,18 +237,20 @@ index 375a9bd..ff27a4e 100644
 +        inline_atoms: &[InlineAtom],
 +        force_width: Option<Pixels>,
 +    ) -> Arc<LineLayout>
-     where
-         Text: AsRef<str>,
-         SharedString: From<Text>,
-@@ -545,6 +625,7 @@ impl LineLayoutCache {
++    where
++        Text: AsRef<str>,
++        SharedString: From<Text>,
++    {
+         let _font_generation = self.clear_if_font_generation_changed();
+         let key = &CacheKeyRef {
              text: text.as_ref(),
              font_size,
              runs,
 +            inline_atoms,
              wrap_width: None,
+             max_lines: None,
              force_width,
-         } as &dyn AsCacheKeyRef;
-@@ -561,9 +642,18 @@ impl LineLayoutCache {
+@@ -909,9 +989,17 @@
              layout
          } else {
              let text = SharedString::from(text);
@@ -251,32 +258,31 @@ index 375a9bd..ff27a4e 100644
 -                .platform_text_system
 -                .layout_line(&text, font_size, runs);
 +            let mut layout = if inline_atoms.is_empty() {
-+                self.platform_text_system
-+                    .layout_line(&text, font_size, runs)
++                self.platform_text_system.layout_line(&text, font_size, runs)
 +            } else {
 +                layout_line_segmented(
 +                    self.platform_text_system.as_ref(),
-+                    &text,
++                    text.as_ref(),
 +                    font_size,
 +                    runs,
 +                    inline_atoms,
 +                )
 +            };
- 
+
              if let Some(force_width) = force_width {
-                 let mut glyph_pos = 0;
-@@ -581,6 +671,7 @@ impl LineLayoutCache {
+                 apply_force_width_to_layout(&mut layout, force_width);
+@@ -921,6 +1009,7 @@
                  text,
                  font_size,
                  runs: SmallVec::from(runs),
 +                inline_atoms: SmallVec::from(inline_atoms),
                  wrap_width: None,
+                 max_lines: None,
                  force_width,
-             });
-@@ -592,6 +683,122 @@ impl LineLayoutCache {
+@@ -980,6 +1069,124 @@
      }
  }
- 
+
 +fn slice_font_runs(runs: &[FontRun], start: usize, end: usize) -> SmallVec<[FontRun; 4]> {
 +    let mut sliced = SmallVec::new();
 +    let mut offset = 0usize;
@@ -350,10 +356,12 @@ index 375a9bd..ff27a4e 100644
 +        let mut seg_layout =
 +            platform_text_system.layout_line(&text[seg_start..seg_end], font_size, &seg_runs);
 +        for run in &mut seg_layout.runs {
-+            for glyph in &mut run.glyphs {
++            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
++            for glyph in &mut glyphs {
 +                glyph.position.x += *cursor_x;
 +                glyph.index += seg_start;
 +            }
++            run.glyphs = ShapedGlyphs::from_vec(glyphs);
 +        }
 +        combined_runs.extend(seg_layout.runs);
 +        *cursor_x += seg_layout.width;
@@ -370,12 +378,12 @@ index 375a9bd..ff27a4e 100644
 +        let atom_font_id = font_id_at_offset(runs, atom.start).unwrap_or(first_run.font_id);
 +        combined_runs.push(ShapedRun {
 +            font_id: atom_font_id,
-+            glyphs: vec![ShapedGlyph {
++            glyphs: ShapedGlyphs::from_vec(vec![ShapedGlyph {
 +                id: INLINE_ATOM_GLYPH_ID,
 +                position: point(cursor_x, px(0.)),
 +                index: atom.start,
 +                is_emoji: false,
-+            }],
++            }]),
 +        });
 +        cursor_x += atom.width.max(px(0.));
 +        seg_start = atom.end;
@@ -395,33 +403,33 @@ index 375a9bd..ff27a4e 100644
 +
  /// A run of text with a single font.
  #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
- pub struct FontRun {
-@@ -608,6 +815,7 @@ struct CacheKey {
+ #[expect(missing_docs)]
+@@ -997,6 +1204,7 @@
      text: SharedString,
      font_size: Pixels,
      runs: SmallVec<[FontRun; 1]>,
 +    inline_atoms: SmallVec<[InlineAtom; 2]>,
      wrap_width: Option<Pixels>,
+     max_lines: Option<usize>,
      force_width: Option<Pixels>,
- }
-@@ -617,6 +825,7 @@ struct CacheKeyRef<'a> {
+@@ -1007,6 +1215,7 @@
      text: &'a str,
      font_size: Pixels,
      runs: &'a [FontRun],
 +    inline_atoms: &'a [InlineAtom],
      wrap_width: Option<Pixels>,
+     max_lines: Option<usize>,
      force_width: Option<Pixels>,
- }
-@@ -641,6 +850,7 @@ impl AsCacheKeyRef for CacheKey {
+@@ -1032,6 +1241,7 @@
              text: &self.text,
              font_size: self.font_size,
              runs: self.runs.as_slice(),
 +            inline_atoms: self.inline_atoms.as_slice(),
              wrap_width: self.wrap_width,
+             max_lines: self.max_lines,
              force_width: self.force_width,
-         }
-@@ -670,3 +880,84 @@ impl AsCacheKeyRef for CacheKeyRef<'_> {
-         *self
+@@ -1386,3 +1596,84 @@
+         assert!(clamped.wrap_boundaries.is_empty());
      }
  }
 +

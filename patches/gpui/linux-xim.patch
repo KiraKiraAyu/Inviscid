@@ -1,0 +1,12 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -243,7 +243,7 @@
+ optional = true
+
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.xim]
+-version = "=0.3.0"
++version = "=0.4.0-zed"
+ features = [
+     "x11rb-xcb",
+     "x11rb-client",

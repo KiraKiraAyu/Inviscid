@@ -2,3 +2,4 @@
 .DS_Store
 refs
 vendor
+.cargo

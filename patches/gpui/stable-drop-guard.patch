@@ -1,0 +1,49 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1,3 +1,36 @@
++struct DropGuard<T, F: FnOnce(T)> {
++    value: Option<T>,
++    on_drop: Option<F>,
++}
++
++impl<T, F: FnOnce(T)> DropGuard<T, F> {
++    fn new(value: T, on_drop: F) -> Self {
++        Self { value: Some(value), on_drop: Some(on_drop) }
++    }
++}
++
++impl<T, F: FnOnce(T)> std::ops::Deref for DropGuard<T, F> {
++    type Target = T;
++
++    fn deref(&self) -> &Self::Target {
++        self.value.as_ref().expect("DropGuard value is present until drop")
++    }
++}
++
++impl<T, F: FnOnce(T)> std::ops::DerefMut for DropGuard<T, F> {
++    fn deref_mut(&mut self) -> &mut Self::Target {
++        self.value.as_mut().expect("DropGuard value is present until drop")
++    }
++}
++
++impl<T, F: FnOnce(T)> Drop for DropGuard<T, F> {
++    fn drop(&mut self) {
++        let value = self.value.take().expect("DropGuard value is present until drop");
++        let on_drop = self.on_drop.take().expect("DropGuard closure is present until drop");
++        on_drop(value);
++    }
++}
++
+ use gpui_scheduler::Instant;
+ use std::{
+     any::{TypeId, type_name},
+@@ -6,7 +39,7 @@
+     collections::VecDeque,
+     ffi::OsString,
+     marker::PhantomData,
+-    mem::{self, DropGuard},
++    mem,
+     ops::{Deref, DerefMut},
+     path::{Path, PathBuf},
+     rc::{Rc, Weak},

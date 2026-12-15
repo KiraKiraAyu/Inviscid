@@ -1,74 +1,7 @@
-diff --git a/src/elements/div.rs b/src/elements/div.rs
-index 4d4e176..cf1084b 100644
---- a/src/elements/div.rs
-+++ b/src/elements/div.rs
-@@ -1397,32 +1397,39 @@ impl Element for Div {
-             scroll_handle.scroll_to_active_item();
-         }
- 
--        self.interactivity.prepaint(
--            global_id,
--            inspector_id,
--            bounds,
--            content_size,
--            window,
--            cx,
--            |style, scroll_offset, hitbox, window, cx| {
--                // skip children
--                if style.display == Display::None {
--                    return hitbox;
--                }
-+        let image_cache = self
-+            .image_cache
-+            .as_mut()
-+            .map(|provider| provider.provide(window, cx));
- 
--                window.with_element_offset(scroll_offset, |window| {
--                    for child in &mut self.children {
--                        child.prepaint(window, cx);
-+        window.with_image_cache(image_cache, |window| {
-+            self.interactivity.prepaint(
-+                global_id,
-+                inspector_id,
-+                bounds,
-+                content_size,
-+                window,
-+                cx,
-+                |style, scroll_offset, hitbox, window, cx| {
-+                    // skip children
-+                    if style.display == Display::None {
-+                        return hitbox;
-                     }
--                });
- 
--                if let Some(listener) = self.prepaint_listener.as_ref() {
--                    listener(children_bounds, window, cx);
--                }
-+                    window.with_element_offset(scroll_offset, |window| {
-+                        for child in &mut self.children {
-+                            child.prepaint(window, cx);
-+                        }
-+                    });
- 
--                hitbox
--            },
--        )
-+                    if let Some(listener) = self.prepaint_listener.as_ref() {
-+                        listener(children_bounds, window, cx);
-+                    }
-+
-+                    hitbox
-+                },
-+            )
-+        })
-     }
- 
-     #[stacksafe]
 diff --git a/src/elements/image_cache.rs b/src/elements/image_cache.rs
-index ee14361..3083919 100644
 --- a/src/elements/image_cache.rs
 +++ b/src/elements/image_cache.rs
-@@ -137,9 +137,12 @@ impl Element for ImageCacheElement {
+@@ -129,9 +129,12 @@
          window: &mut Window,
          cx: &mut App,
      ) -> Self::PrepaintState {
@@ -82,9 +15,9 @@ index ee14361..3083919 100644
 +            }
 +        })
      }
- 
+
      fn paint(
-@@ -214,7 +217,7 @@ pub trait ImageCache: 'static {
+@@ -201,7 +204,7 @@
  /// An object that can create an ImageCache during the render phase.
  /// See the ImageCache trait for more information.
  pub trait ImageCacheProvider: 'static {
@@ -92,8 +25,8 @@ index ee14361..3083919 100644
 +    /// Called during layout, prepaint, and paint to provide an ImageCache.
      fn provide(&mut self, _window: &mut Window, _cx: &mut App) -> AnyImageCache;
  }
- 
-@@ -351,3 +354,165 @@ impl ImageCacheProvider for RetainAllImageCacheProvider {
+
+@@ -321,3 +324,157 @@
              .into()
      }
  }
@@ -126,14 +59,6 @@ index ee14361..3083919 100644
 +    }
 +
 +    struct PrepaintAsRootImg(Resource);
-+
-+    impl IntoElement for PrepaintAsRootImg {
-+        type Element = Self;
-+
-+        fn into_element(self) -> Self::Element {
-+            self
-+        }
-+    }
 +
 +    impl Element for PrepaintAsRootImg {
 +        type RequestLayoutState = ();

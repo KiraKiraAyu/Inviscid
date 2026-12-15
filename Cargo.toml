@@ -24,8 +24,9 @@ anyhow = "1.0"
 dirs = "7.0.0"
 fontdb = "0.23"
 futures = "0.3"
-gpui = "0.2.2"
-gpui_sum_tree = "0.2.2"
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11", "font-kit"] }
+sum_tree = { package = "gpui_sum_tree", version = "0.3.0" }
 latex-rust = "3.0.1"
 ttf-parser = "0.25"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
@@ -80,7 +81,7 @@ libc = "0.2"
 tar = { version = "0.4.46", default-features = false }
 
 [dev-dependencies]
-gpui = { version = "0.2.2", features = ["test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
 flate2 = "1.1"
 tar = { version = "0.4.46", default-features = false }
 zip = { version = "9.8.2", default-features = false, features = [
@@ -90,6 +91,10 @@ zip = { version = "9.8.2", default-features = false, features = [
 [patch.crates-io]
 # Run python patches/gpui/prepare.py first; see patches/gpui/README.md.
 gpui = { path = "vendor/gpui" }
+gpui-macros = { path = "vendor/gpui-macros" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 
 [build-dependencies]
 embed-resource = "3.0.12"
@@ -162,7 +167,7 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.tiny-skia-path]
 opt-level = "z"
-[profile.release.package.rustybuzz]
+[profile.release.package.harfrust]
 opt-level = "z"
 [profile.release.package.skrifa]
 opt-level = "z"

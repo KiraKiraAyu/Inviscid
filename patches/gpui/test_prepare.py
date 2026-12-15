@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -22,16 +23,16 @@ class PreparationTests(unittest.TestCase):
         self.archive = self.make_archive()
         self.patch = self.make_patch(2)
         checksum = hashlib.sha256(self.archive.read_bytes()).hexdigest()
-        self.checksum_patch = patch.object(subject, 'ARCHIVE_SHA256', checksum)
+        self.checksum_patch = patch.dict(subject.PACKAGES, {'gpui': (checksum, ('fix.patch',))})
         self.checksum_patch.start()
         self.addCleanup(self.checksum_patch.stop)
 
     def make_archive(self, extra=(), filename='gpui.crate'):
         archive = self.root / filename
         members = [
-            ('gpui-0.2.2/Cargo.toml', b'[package]\nname = "gpui"\nversion = "0.2.2"\n'),
-            ('gpui-0.2.2/src/lib.rs', b'pub const VALUE: u8 = 1;\n'),
-            ('gpui-0.2.2/LICENSE-APACHE', b'Fixture license\n'),
+            ('gpui-0.3.0/Cargo.toml', b'[package]\nname = "gpui"\nversion = "0.3.0"\n'),
+            ('gpui-0.3.0/src/lib.rs', b'pub const VALUE: u8 = 1;\n'),
+            ('gpui-0.3.0/LICENSE-APACHE', b'Fixture license\n'),
         ]
         with tarfile.open(archive, 'w:gz') as stream:
             for name, content in members:
@@ -93,7 +94,7 @@ class PreparationTests(unittest.TestCase):
                          b'pub const VALUE: u8 = 2;\n')
         self.assertTrue((self.destination / 'Cargo.toml').is_file())
         self.assertTrue((self.destination / 'LICENSE-APACHE').is_file())
-        self.assertFalse((self.destination / 'gpui-0.2.2').exists())
+        self.assertFalse((self.destination / 'gpui-0.3.0').exists())
 
     def test_repeated_prepare_preserves_contents_and_timestamps(self):
         self.prepare()
@@ -204,8 +205,8 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(set(self.contents()), {Path('local.txt')})
 
     def test_extract_rejects_unsafe_paths_and_links(self):
-        unsafe = ['../escape', '/absolute', 'gpui-0.2.2/../escape',
-                  'gpui-0.2.2/src/../../escape', r'gpui-0.2.2\escape',
+        unsafe = ['../escape', '/absolute', 'gpui-0.3.0/../escape',
+                  'gpui-0.3.0/src/../../escape', r'gpui-0.3.0\escape',
                   'C:/absolute', 'unrelated-package/file']
         for index, name in enumerate(unsafe):
             with self.subTest(name=name):
@@ -214,7 +215,7 @@ class PreparationTests(unittest.TestCase):
                     subject.extract_archive(archive, self.root / f'out-{index}')
         for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE):
             with self.subTest(link_type=kind):
-                member = tarfile.TarInfo('gpui-0.2.2/link')
+                member = tarfile.TarInfo('gpui-0.3.0/link')
                 member.type = kind
                 member.linkname = '../outside'
                 archive = self.make_archive([member], f'link-{kind!r}.crate')
@@ -223,7 +224,7 @@ class PreparationTests(unittest.TestCase):
 
     def test_custom_cargo_home_archive_is_used_offline_without_network(self):
         cargo_home = self.root / 'custom-cargo-home'
-        cached = cargo_home / 'registry/cache/test-registry/gpui-0.2.2.crate'
+        cached = cargo_home / 'registry/cache/test-registry/gpui-0.3.0.crate'
         cached.parent.mkdir(parents=True)
         cached.write_bytes(self.archive.read_bytes())
         with patch.dict(os.environ, {'CARGO_HOME': str(cargo_home)}), \
@@ -245,19 +246,21 @@ class PreparationTests(unittest.TestCase):
         with patch.object(subject, 'ROOT', project), \
                 patch.object(sys, 'argv', ['prepare.py', '--archive', str(self.archive), '--offline']), \
                 patch.object(subject, 'find_archive', return_value=self.archive) as locate, \
-                patch.object(subject, 'prepare', return_value=True) as materialize, \
+                patch.object(subject, 'validate_destination'), \
+                patch.object(subject, 'validate_package'), \
+                patch.object(subject, 'stage_packages', return_value=[]) as stage, \
+                patch.object(subject, 'commit_packages') as commit, \
                 patch('builtins.print'):
             subject.main()
-        locate.assert_called_once_with(self.archive, True)
-        materialize.assert_called_once_with(
-            project / 'vendor/gpui',
-            [Path(subject.__file__).with_name('windows-frame-upload.patch'),
-             Path(subject.__file__).with_name('windows-ime-input.patch'),
-             Path(subject.__file__).with_name('windows-text-baseline.patch'),
-             Path(subject.__file__).with_name('windows-atlas-deallocate.patch'),
-             Path(subject.__file__).with_name('image-cache-prepaint.patch'),
-             Path(subject.__file__).with_name('windows-clipboard-image.patch'),
-             Path(subject.__file__).with_name('inline-atomic-objects.patch')], self.archive)
+        self.assertEqual(locate.call_count, len(subject.PACKAGES))
+        expected = []
+        for package, (_, names) in subject.PACKAGES.items():
+            explicit = self.archive if package == 'gpui' else None
+            locate.assert_any_call(explicit, True, package)
+            patches = [Path(subject.__file__).with_name(name) for name in names]
+            expected.append((package, project / 'vendor' / package, patches, self.archive))
+        stage.assert_called_once_with(expected)
+        commit.assert_called_once_with([])
 
     def test_explicit_archive_bypasses_cache_lookup_and_download(self):
         with patch.object(subject, 'urlopen') as network:
@@ -270,14 +273,14 @@ class PreparationTests(unittest.TestCase):
                 patch.object(subject, 'ROOT', project), \
                 patch.object(subject, 'urlopen', return_value=io.BytesIO(self.archive.read_bytes())) as network:
             downloaded = subject.find_archive(None, False)
-        self.assertEqual(downloaded, project / 'target/dependency-archives/gpui-0.2.2.crate')
+        self.assertEqual(downloaded, project / 'target/dependency-archives/gpui-0.3.0.crate')
         self.assertEqual(downloaded.read_bytes(), self.archive.read_bytes())
         network.assert_called_once_with(
-            'https://static.crates.io/crates/gpui/gpui-0.2.2.crate', timeout=30)
+            'https://static.crates.io/crates/gpui/gpui-0.3.0.crate', timeout=30)
 
     def test_download_checksum_failure_does_not_replace_cache(self):
         project = self.root / 'download-project'
-        cached = project / 'target/dependency-archives/gpui-0.2.2.crate'
+        cached = project / 'target/dependency-archives/gpui-0.3.0.crate'
         cached.parent.mkdir(parents=True)
         cached.write_bytes(b'Preexisting invalid cache entry\n')
         with patch.dict(os.environ, {'CARGO_HOME': str(self.root / 'empty-cache')}), \
@@ -286,6 +289,23 @@ class PreparationTests(unittest.TestCase):
             with self.assertRaises(subject.PreparationError):
                 subject.find_archive(None, False)
         self.assertEqual(cached.read_bytes(), b'Preexisting invalid cache entry\n')
+
+
+class PatchConfigurationTests(unittest.TestCase):
+    def test_patches_match_cargo_overrides(self):
+        manifest = tomllib.loads((subject.ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
+        overrides = manifest['patch']['crates-io']
+        for package in subject.PACKAGES:
+            self.assertEqual(overrides[package]['path'], f'vendor/{package}')
+        names = [name for _, series in subject.PACKAGES.values() for name in series]
+        files = Path(subject.__file__).parent.glob('*.patch')
+        self.assertCountEqual(names, [path.name for path in files])
+
+    def test_linux_desktop_backends_use_patched_wgpu(self):
+        manifest = tomllib.loads((subject.ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
+        features = manifest['dependencies']['gpui_platform']['features']
+        self.assertTrue({'x11', 'wayland'}.issubset(features))
+        self.assertIn('linux-text-baseline.patch', subject.PACKAGES['gpui_renderer_wgpu'][1])
 
 
 if __name__ == '__main__':
