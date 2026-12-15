@@ -121,7 +121,7 @@ impl Editor {
         self.reset_find_search();
         self.find_state.clear();
         if let Some(window) = window {
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
         } else {
             self.needs_focus_after_find = true;
         }

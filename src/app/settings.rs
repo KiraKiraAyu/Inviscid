@@ -138,8 +138,8 @@ impl SettingsWindow {
         (&mut self.content_scroll, handle)
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus_handle);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
     }
 
     pub fn set_category(&mut self, category: SettingsCategory, cx: &mut Context<Self>) {
@@ -325,8 +325,8 @@ impl Render for SettingsWindow {
                     .track_focus(&self.focus_handle)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, _cx| {
-                            window.focus(&this.focus_handle);
+                        cx.listener(|this, _, window, cx| {
+                            window.focus(&this.focus_handle, cx);
                         }),
                     )
                     .flex_1()
@@ -398,14 +398,14 @@ mod tests {
         cx.run_until_parked();
 
         settings.read_with(cx, |s, _| {
-            let max_h = s.scroll_handle.max_offset().height;
+            let max_h = s.scroll_handle.max_offset().y;
             assert!(
                 max_h > px(0.0),
                 "keybindings list should overflow vertically"
             );
         });
 
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(400.0), px(300.0)),
             delta: ScrollDelta::Lines(point(0.0, -3.0)),
             ..Default::default()
@@ -449,7 +449,7 @@ mod tests {
 
         cx.update(|window, cx| {
             let focus = settings.read(cx).focus_handle.clone();
-            window.focus(&focus);
+            window.focus(&focus, cx);
         });
         cx.run_until_parked();
 

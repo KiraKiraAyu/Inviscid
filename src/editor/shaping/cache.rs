@@ -176,7 +176,7 @@ pub(crate) fn shape_spans_with_atoms(
     hovered_link_range: Option<(usize, usize)>,
     font_size: Pixels,
     wrap_width: Option<Pixels>,
-    text_system: &Arc<WindowTextSystem>,
+    text_system: &Rc<WindowTextSystem>,
     base_style: &TextStyle,
 ) -> Option<Vec<WrappedLine>> {
     let prepared =
@@ -205,7 +205,7 @@ pub(crate) fn shape_line_or_cached(
     hovered_link_range: Option<(usize, usize)>,
     font_size: Pixels,
     wrap_width: Option<Pixels>,
-    text_system: &Arc<WindowTextSystem>,
+    text_system: &Rc<WindowTextSystem>,
     base_style: &TextStyle,
     cache: Option<&Rc<RefCell<ShapedRowCache>>>,
 ) -> Option<CachedShapedLine> {

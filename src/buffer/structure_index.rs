@@ -1,8 +1,8 @@
 use super::parser_summary::{BlockState, PrefixSummary};
 use super::{LineSource, SourceLine};
 use crate::markdown::structure::{LineStructure, classify};
-use gpui_sum_tree::{Bias, ContextLessSummary, Item, SeekTarget, SumTree};
 use std::{cmp::Ordering, ops::Range};
+use sum_tree::{Bias, ContextLessSummary, Item, SeekTarget, SumTree};
 
 #[derive(Clone, Copy, Debug)]
 struct StructureLine {

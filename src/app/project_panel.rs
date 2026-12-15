@@ -402,7 +402,7 @@ impl ProjectPanel {
             input.select_all();
             cx.notify();
         });
-        window.focus(&input.read(cx).focus_handle(cx));
+        window.focus(&input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -782,7 +782,7 @@ impl ProjectPanel {
         })
         .detach();
 
-        window.focus(&focus_handle);
+        window.focus(&focus_handle, cx);
         self.inline_input = Some(input);
         cx.notify();
     }
@@ -1132,7 +1132,7 @@ impl ProjectPanel {
         self.active_confirm_modal = Some(
             ConfirmModalState::new(kind, target, is_dir).with_collocated_doc(is_collocated_doc),
         );
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -1358,7 +1358,7 @@ impl ProjectPanel {
         self.selected_path = Some(path.clone());
         if is_dir {
             self.toggle_expand(&path, cx);
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
         } else if let Some(open_path) =
             crate::fs::resolve_openable_document_path(&path, self.collocated_mode)
         {
@@ -1384,7 +1384,7 @@ impl ProjectPanel {
             has_root: self.root_dir.is_some(),
             collocated_mode: self.collocated_mode,
         });
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -1585,7 +1585,7 @@ impl Render for ProjectPanel {
                     )
                 }
             })
-            .track_scroll(self.scroll_handle.clone())
+            .track_scroll(&self.scroll_handle)
             .debug_selector(|| "project_panel_tree_scroll".into())
             .flex_1()
             .w_full(),
@@ -1652,7 +1652,7 @@ impl Render for ProjectPanel {
                 has_root: true,
                 collocated_mode: this.collocated_mode,
             });
-            window.focus(&this.focus_handle);
+            window.focus(&this.focus_handle, cx);
             cx.notify();
         });
 
@@ -1660,7 +1660,7 @@ impl Render for ProjectPanel {
             this.commit_or_cancel_inline_input(cx);
             this.clear_selection(cx);
             this.close_context_menu(cx);
-            window.focus(&this.focus_handle);
+            window.focus(&this.focus_handle, cx);
         });
 
         // File-tree commands arrive as actions, so the keyboard path and the context-menu path
@@ -1990,7 +1990,7 @@ mod tests {
     // shadows it and keeps bare `#[test]` resolving to the built-in test attribute.
     use crate::config::AppConfig;
     use core::prelude::v1::test;
-    use gpui::{AppContext, ScrollDelta, ScrollWheelEvent, TestAppContext, px};
+    use gpui::{AppContext, ScrollDelta, ScrollEvent, TestAppContext, px};
 
     /// Hosts the panel inside a deliberately short viewport so the file tree overflows.
     struct PanelHost {
@@ -2039,7 +2039,7 @@ mod tests {
                 .read(cx)
                 .scroll_handle()
                 .max_offset()
-                .height
+                .y
         });
         assert!(
             max_scroll > px(0.0),
@@ -2048,7 +2048,7 @@ mod tests {
 
         // A mouse wheel notch becomes an animated impulse on the shared physics state.
         cx.update(|window, cx| {
-            let event = ScrollWheelEvent {
+            let event = ScrollEvent {
                 delta: ScrollDelta::Lines(gpui::Point::new(0.0, -3.0)),
                 ..Default::default()
             };

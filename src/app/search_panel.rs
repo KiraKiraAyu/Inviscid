@@ -197,7 +197,7 @@ impl SearchPanel {
             input.select_all();
             cx.notify();
         });
-        window.focus(&self.input.read(cx).focus_handle(cx));
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
     }
 
     #[inline]
@@ -267,7 +267,7 @@ impl SearchPanel {
             input.select_all();
             cx.notify();
         });
-        window.focus(&self.replace_input.read(cx).focus_handle(cx));
+        window.focus(&self.replace_input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 

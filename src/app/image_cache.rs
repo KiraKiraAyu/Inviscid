@@ -853,14 +853,6 @@ pub fn bounded_image_cache(
     }
 }
 
-impl IntoElement for BoundedImageCacheScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for BoundedImageCacheScope {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -1308,13 +1300,13 @@ mod tests {
                 cx.notify();
             });
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             view.update(cx, |v, cx| {
                 v.sources.clear();
                 cx.notify();
             });
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
 
@@ -1448,7 +1440,7 @@ mod tests {
         for _ in 0..5 {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
             cx.run_until_parked();
             cache.read_with(cx, |c, _| {
@@ -1640,7 +1632,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
             cx.run_until_parked();
 

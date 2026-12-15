@@ -114,6 +114,9 @@ impl MessageHistoryWindow {
 
     pub fn with_store(store: &'static NotificationStore, cx: &mut Context<Self>) -> Self {
         let mut rx = store.subscribe();
+        if cx.is_test() {
+            rx = rx.bind_to_current_thread();
+        }
         let store_task = cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while rx.next().await.is_some() {
@@ -147,8 +150,8 @@ impl MessageHistoryWindow {
         }
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus_handle);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
     }
 
     #[inline]
@@ -237,7 +240,7 @@ impl MessageHistoryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.context_menu = Some(TextContextMenuState { position });
         cx.notify();
     }
@@ -255,7 +258,7 @@ impl MessageHistoryWindow {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         match action {
             TextContextMenuAction::Copy => self.copy_selection(cx),
             TextContextMenuAction::SelectAll => self.select_all(cx),
@@ -297,7 +300,7 @@ impl MessageHistoryWindow {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let Some(pos) = self.hit_test(event.position) else {
             self.selection = None;
             self.is_dragging = false;
@@ -602,7 +605,14 @@ impl MessageHistoryWindow {
                                 }
                             }
 
-                            let _ = shaped.paint(point(origin_x, y), line_h, window, cx);
+                            let _ = shaped.paint(
+                                point(origin_x, y),
+                                line_h,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
                         }
                     },
                 )

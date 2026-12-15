@@ -1032,7 +1032,7 @@ impl Editor {
         cx: &Context<Editor>,
     ) -> Stateful<EditorElement> {
         element
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 if this.handle_scroll_wheel_in_window(event, window, cx) {
                     cx.stop_propagation();
                 }
@@ -1077,13 +1077,13 @@ impl Editor {
             }))
     }
 
-    pub fn handle_scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) -> bool {
+    pub fn handle_scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         self.apply_scroll_wheel(event, None, cx)
     }
 
     pub fn handle_scroll_wheel_in_window(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1099,11 +1099,7 @@ impl Editor {
         }
     }
 
-    fn apply_scroll_wheel_zoom(
-        &mut self,
-        event: &ScrollWheelEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn apply_scroll_wheel_zoom(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         const PIXEL_ZOOM_STEP_PX: f32 = 24.0;
 
         if matches!(event.touch_phase, TouchPhase::Ended) {
@@ -1162,7 +1158,7 @@ impl Editor {
 
     fn apply_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1254,7 +1250,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.reset_cursor_blink(cx);
         self.drag_code_block_bounds = None;
 

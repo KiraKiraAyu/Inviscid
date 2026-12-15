@@ -211,7 +211,6 @@ mod tests {
     #[test]
     fn test_ureq_client_http_client_compliance() {
         let client = UreqClient::new();
-        assert_eq!(client.type_name(), "UreqClient");
         assert!(client.user_agent().is_some());
         let _ = client.proxy();
     }

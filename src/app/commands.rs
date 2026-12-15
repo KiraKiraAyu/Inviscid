@@ -223,7 +223,7 @@ pub fn save_file(app: &mut InviscidWindow, cx: &mut Context<InviscidWindow>) {
         cx.spawn(async move |this, cx| {
             let task_res = active_editor.update(cx, |editor, cx| editor.save_file_async(cx));
             match task_res {
-                Ok(Ok(task)) => {
+                Ok(task) => {
                     if let Err(e) = task.await {
                         crate::notifications::error(
                             "editor",
@@ -239,9 +239,6 @@ pub fn save_file(app: &mut InviscidWindow, cx: &mut Context<InviscidWindow>) {
                             cx.notify();
                         });
                     }
-                }
-                Ok(Err(e)) => {
-                    crate::notifications::error("editor", format!("Failed to save file: {}", e));
                 }
                 Err(e) => {
                     crate::notifications::error(
@@ -303,31 +300,26 @@ pub fn save_file_as_prompt(app: &mut InviscidWindow, cx: &mut Context<InviscidWi
                     };
                     let task =
                         editor.update(cx, |editor, cx| editor.save_file_as_async(path.clone(), cx));
-                    if let Ok(task) = task {
-                        if let Err(e) = task.await {
-                            crate::notifications::error(
+                    if let Err(e) = task.await {
+                        crate::notifications::error(
+                            "editor",
+                            format!("Failed to save file as {:?}: {}", path, e),
+                        );
+                    } else {
+                        let saved_name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("document.md")
+                            .to_string();
+                        let _ = this.update(cx, |app, cx| {
+                            crate::notifications::info(
                                 "editor",
-                                format!("Failed to save file as {:?}: {}", path, e),
+                                cx.tf(TextKey::ToastFileSaved, &[("name", saved_name.as_str())]),
                             );
-                        } else {
-                            let saved_name = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("document.md")
-                                .to_string();
-                            let _ = this.update(cx, |app, cx| {
-                                crate::notifications::info(
-                                    "editor",
-                                    cx.tf(
-                                        TextKey::ToastFileSaved,
-                                        &[("name", saved_name.as_str())],
-                                    ),
-                                );
-                                app.workspace().update(cx, |ws, cx| ws.refresh_panels(cx));
-                                sync_workspace_to_global(app, cx);
-                                cx.notify();
-                            });
-                        }
+                            app.workspace().update(cx, |ws, cx| ws.refresh_panels(cx));
+                            sync_workspace_to_global(app, cx);
+                            cx.notify();
+                        });
                     }
                 }
             }
@@ -568,15 +560,13 @@ pub fn new_window(cx: &mut App) {
         main_window_options(display_id, window_bounds),
         |window, cx| {
             let app = cx.new(InviscidWindow::new);
-            app.read(cx)
-                .workspace()
-                .read(cx)
-                .focus_active_editor(window, cx);
+            let focus_handle = app.read(cx).workspace().read(cx).active_focus_handle(cx);
+            window.focus(&focus_handle, cx);
             window.activate_window();
             app
         },
     )
-    .ok();
+    .detach();
 }
 
 pub fn open_workspace_in_new_window(state: crate::config::WorkspaceState, cx: &mut App) {
@@ -588,7 +578,7 @@ pub fn open_workspace_in_new_window(state: crate::config::WorkspaceState, cx: &m
 
     cx.open_window(
         main_window_options(display_id, window_bounds),
-        |window, cx| {
+        move |window, cx| {
             let app = cx.new(|cx| InviscidWindow::new_from_workspace(&state, cx));
             let workspace = app.read(cx).workspace().clone();
             let wb = WindowLayoutState::from_window(window, cx);
@@ -596,12 +586,13 @@ pub fn open_workspace_in_new_window(state: crate::config::WorkspaceState, cx: &m
                 cx.global::<AppConfig>()
                     .persist_session_async(cx.background_executor());
             }
-            workspace.read(cx).focus_active_editor(window, cx);
+            let focus_handle = workspace.read(cx).active_focus_handle(cx);
+            window.focus(&focus_handle, cx);
             window.activate_window();
             app
         },
     )
-    .ok();
+    .detach();
 }
 
 fn centered_child_window_bounds(width: Pixels, height: Pixels, cx: &mut App) -> Bounds<Pixels> {
@@ -619,20 +610,26 @@ fn centered_child_window_bounds(width: Pixels, height: Pixels, cx: &mut App) -> 
 fn open_singleton_window<S, V>(
     cx: &mut App,
     slot: fn(&mut S) -> &mut Option<WindowHandle<V>>,
+    opening: fn(&mut S) -> &mut bool,
     window_size: Size<Pixels>,
     options: impl FnOnce(Bounds<Pixels>) -> WindowOptions,
     build: impl FnOnce(&mut Context<V>) -> V + 'static,
-    focus: fn(&V, &mut Window),
 ) where
     S: gpui::Global + Default,
-    V: gpui::Render + 'static,
+    V: gpui::Render + gpui::Focusable + 'static,
 {
-    let existing_handle = *slot(cx.default_global::<S>());
+    let state = cx.default_global::<S>();
+    if *opening(state) {
+        return;
+    }
+
+    let existing_handle = *slot(state);
     if let Some(handle) = existing_handle {
         let activated = handle
-            .update(cx, |view, window, _cx| {
+            .update(cx, |view, window, cx| {
                 window.activate_window();
-                focus(view, window);
+                let focus_handle = view.focus_handle(cx);
+                window.focus(&focus_handle, cx);
             })
             .is_ok();
         if activated {
@@ -642,19 +639,31 @@ fn open_singleton_window<S, V>(
     }
 
     let bounds = centered_child_window_bounds(window_size.width, window_size.height, cx);
-    if let Ok(handle) = cx.open_window(options(bounds), |window, cx| {
+    let open_window = cx.open_window(options(bounds), move |window, cx| {
         let view = cx.new(build);
-        focus(view.read(cx), window);
+        let focus_handle = view.read(cx).focus_handle(cx);
+        window.focus(&focus_handle, cx);
         window.activate_window();
         view
-    }) {
-        *slot(cx.default_global::<S>()) = Some(handle);
-    }
+    });
+    *opening(cx.default_global::<S>()) = true;
+    cx.spawn(async move |cx| {
+        let result = open_window.await;
+        let _ = cx.update(|cx| {
+            let state = cx.default_global::<S>();
+            *opening(state) = false;
+            if let Ok(handle) = result {
+                *slot(state) = Some(handle);
+            }
+        });
+    })
+    .detach();
 }
 
 #[derive(Default)]
 pub struct SettingsWindowState {
     pub handle: Option<WindowHandle<crate::app::settings::SettingsWindow>>,
+    pub opening: bool,
 }
 
 impl gpui::Global for SettingsWindowState {}
@@ -664,6 +673,7 @@ pub fn open_settings_window(cx: &mut App) {
     open_singleton_window::<SettingsWindowState, crate::app::settings::SettingsWindow>(
         cx,
         |state| &mut state.handle,
+        |state| &mut state.opening,
         size(px(800.0), px(560.0)),
         move |bounds| WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -680,13 +690,13 @@ pub fn open_settings_window(cx: &mut App) {
             ..Default::default()
         },
         crate::app::settings::SettingsWindow::new,
-        |view, window| view.focus(window),
     );
 }
 
 #[derive(Default)]
 pub struct AboutWindowState {
     pub handle: Option<WindowHandle<crate::app::about::AboutWindow>>,
+    pub opening: bool,
 }
 
 impl gpui::Global for AboutWindowState {}
@@ -695,6 +705,7 @@ pub fn open_about_window(cx: &mut App) {
     open_singleton_window::<AboutWindowState, crate::app::about::AboutWindow>(
         cx,
         |state| &mut state.handle,
+        |state| &mut state.opening,
         size(px(360.0), px(360.0)),
         |bounds| WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -707,13 +718,13 @@ pub fn open_about_window(cx: &mut App) {
             ..Default::default()
         },
         crate::app::about::AboutWindow::new,
-        |view, window| view.focus(window),
     );
 }
 
 #[derive(Default)]
 pub struct MessageHistoryWindowState {
     pub handle: Option<WindowHandle<crate::app::message_history::MessageHistoryWindow>>,
+    pub opening: bool,
 }
 
 impl gpui::Global for MessageHistoryWindowState {}
@@ -726,6 +737,7 @@ pub fn open_message_history_window(cx: &mut App) {
     >(
         cx,
         |state| &mut state.handle,
+        |state| &mut state.opening,
         size(px(680.0), px(460.0)),
         move |bounds| WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -742,7 +754,6 @@ pub fn open_message_history_window(cx: &mut App) {
             ..Default::default()
         },
         crate::app::message_history::MessageHistoryWindow::new,
-        |view, window| view.focus(window),
     );
 }
 

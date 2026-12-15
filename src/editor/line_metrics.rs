@@ -1,6 +1,6 @@
 use gpui::{Pixels, px};
-use gpui_sum_tree::{Bias, ContextLessSummary, Item, SeekTarget, SumTree};
 use std::{cmp::Ordering, ops::Range};
+use sum_tree::{Bias, ContextLessSummary, Item, SeekTarget, SumTree};
 
 pub const DOCUMENT_TOP_PADDING: Pixels = px(24.0);
 pub const DOCUMENT_BOTTOM_PADDING: Pixels = px(24.0);

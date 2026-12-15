@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(dead_code)]
-use gpui::{App, Application};
+use gpui::App;
 use inviscid::app;
 use inviscid::assets::Assets;
 use inviscid::config::AppConfig;
@@ -15,7 +15,7 @@ fn main() {
     let initial_cli_paths = app::open_urls::collect_cli_paths(std::env::args());
     let (open_urls_tx, open_urls_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
 
-    let application = Application::new().with_assets(Assets);
+    let application = gpui_platform::application().with_assets(Assets);
     application.on_open_urls(move |urls| {
         let _ = open_urls_tx.unbounded_send(urls);
     });
@@ -46,7 +46,7 @@ fn main() {
         app::commands::start_update_event_pump(cx);
         app::commands::schedule_startup_update_check(cx);
 
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _window_id| {
             if let Some(config) = cx.try_global::<AppConfig>() {
                 config.save_session();
             }

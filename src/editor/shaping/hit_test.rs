@@ -1,7 +1,6 @@
 use gpui::*;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::markdown::{InlineSpan, ParsedLine};
 use crate::theme::Theme;
@@ -29,7 +28,7 @@ pub(crate) fn caret_visual_y_in_spans_cached(
     override_color: Option<Hsla>,
     scx: LineShapingContext<'_>,
     hovered_link_range: Option<(usize, usize)>,
-    text_system: &Arc<WindowTextSystem>,
+    text_system: &Rc<WindowTextSystem>,
     shaped_rows: Option<&Rc<RefCell<ShapedRowCache>>>,
 ) -> Option<(Pixels, usize)> {
     let key = ShapedLineKey::new(

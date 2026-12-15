@@ -112,7 +112,7 @@ impl FindBar {
                 cx.notify();
             }
         });
-        window.focus(&self.input.focus_handle(cx));
+        window.focus(&self.input.focus_handle(cx), cx);
     }
 
     pub fn query_text(&self, cx: &App) -> String {
@@ -141,7 +141,7 @@ impl FindBar {
             input.select_all();
             cx.notify();
         });
-        window.focus(&self.replace_input.focus_handle(cx));
+        window.focus(&self.replace_input.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -412,11 +412,11 @@ impl Render for FindBar {
                             .is_focused(window)
                         {
                             cx.stop_propagation();
-                            window.focus(&this.input.read(cx).focus_handle(cx));
+                            window.focus(&this.input.read(cx).focus_handle(cx), cx);
                         }
                     } else if this.input.read(cx).focus_handle(cx).is_focused(window) {
                         cx.stop_propagation();
-                        window.focus(&this.replace_input.read(cx).focus_handle(cx));
+                        window.focus(&this.replace_input.read(cx).focus_handle(cx), cx);
                     }
                 }
             }))

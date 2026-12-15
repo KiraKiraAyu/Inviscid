@@ -12,6 +12,7 @@ pub(crate) struct LayoutStats {
 }
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
@@ -251,7 +252,7 @@ pub struct Editor {
     pub(crate) is_dark_theme: bool,
 
     /// Window text system handle, captured on first render (`None` before then and in headless tests).
-    pub(crate) text_system: Option<Arc<WindowTextSystem>>,
+    pub(crate) text_system: Option<Rc<WindowTextSystem>>,
 
     /// Memoized width of one space character in the UI font, keyed by the font
     /// size it was measured at. Single measurement feeds visual indent layout.
@@ -639,8 +640,12 @@ impl Editor {
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
-        let image_rx = crate::http::subscribe_image_updates();
-        let syntax_rx = crate::syntax::subscribe_syntax_updates();
+        let mut image_rx = crate::http::subscribe_image_updates();
+        let mut syntax_rx = crate::syntax::subscribe_syntax_updates();
+        if cx.is_test() {
+            image_rx = image_rx.bind_to_current_thread();
+            syntax_rx = syntax_rx.bind_to_current_thread();
+        }
         let mut async_update_rx = futures::stream::select(image_rx, syntax_rx);
         let async_update_task = cx.spawn(async move |this, cx| {
             use futures::StreamExt;
@@ -1117,7 +1122,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.reset_cursor_blink(cx);
         self.context_menu = Some(crate::ui::TextContextMenuState { position });
         cx.notify();
@@ -1136,7 +1141,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         match action {
             crate::ui::TextContextMenuAction::Copy => self.copy(cx),
             crate::ui::TextContextMenuAction::Cut => self.cut(cx),
@@ -1574,6 +1579,22 @@ impl Editor {
 
     fn start_file_watcher(&mut self, cx: &mut Context<Self>) {
         self.file_watch_task = None;
+        // `notify` runs on its own OS thread, which trips GPUI 0.3.0's deterministic
+        // `TestScheduler` when it wakes our foreground stream. External file reload tests
+        // invoke `handle_external_file_change` directly instead.
+        if cx.is_test() {
+            return;
+        }
+        self.start_file_watcher_inner(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_file_watcher_for_test(&mut self, cx: &mut Context<Self>) {
+        self.file_watch_task = None;
+        self.start_file_watcher_inner(cx);
+    }
+
+    fn start_file_watcher_inner(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.buffer.file_path_buf() else {
             return;
         };
@@ -1751,6 +1772,11 @@ impl Render for Editor {
             self.reset_cursor_blink(cx);
         }
 
+        if self.needs_focus_after_find {
+            self.needs_focus_after_find = false;
+            window.focus(&self.focus_handle, cx);
+        }
+
         let theme = cx.theme();
 
         if self.is_loading && self.buffer.is_empty() {
@@ -1786,11 +1812,6 @@ impl Render for Editor {
             .cursor(cursor_style);
 
         let element = Self::register_actions(element, cx);
-        if self.needs_focus_after_find {
-            self.needs_focus_after_find = false;
-            window.focus(&self.focus_handle);
-        }
-
         let element = Self::register_mouse_listeners(element, cx);
 
         let context_menu = self.context_menu;
@@ -1978,7 +1999,7 @@ pub struct LineRenderContext<'a> {
     pub quote_content_indent_px: Pixels,
     /// Whether an inactive paragraph line is a syntactic separator.
     pub is_syntactic_separator: bool,
-    pub text_system: Option<&'a Arc<WindowTextSystem>>,
+    pub text_system: Option<&'a Rc<WindowTextSystem>>,
     pub highlights: &'a [LineHighlight],
     pub buffer_revision: u64,
     pub(crate) painted_lines: Option<&'a std::rc::Rc<RefCell<geometry::PaintedLineGeometryCache>>>,

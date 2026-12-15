@@ -314,7 +314,7 @@ impl Render for InviscidWindow {
         self.attach_window_observers(window, cx);
         // App actions need a dispatch path even before an editor or panel takes focus.
         if window.focused(cx).is_none() {
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
         }
         let bg_app = cx.global::<ThemeManager>().theme().bg_app;
         let config = cx.global::<AppConfig>();
@@ -391,7 +391,7 @@ mod tests {
             let editor = workspace.read(cx).active_editor().unwrap().clone();
             // Park loading independently of file I/O so the menu must work before EOF.
             editor.update(cx, |editor, _| editor.begin_loading("loading.md".into()));
-            window.blur();
+            window.blur(cx);
             editor
         });
         cx.run_until_parked();

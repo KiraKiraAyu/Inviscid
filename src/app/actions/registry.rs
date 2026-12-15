@@ -71,7 +71,7 @@ pub struct KeybindingSpec {
     /// A gpui context predicate such as `"Editor || InlineInput"`. `None` binds globally.
     pub context: Option<&'static str>,
     pub platform: Platform,
-    bind: fn(&[&str], Option<&'static str>, &mut App),
+    bind: fn(&str, Option<&'static str>, &mut App),
 }
 
 macro_rules! define_keybindings {
@@ -90,9 +90,30 @@ macro_rules! define_keybindings {
                     },
                     context: $ctx,
                     platform: $platform,
-                    bind: |keystrokes, context, cx| {
-                        for keystroke in keystrokes {
-                            cx.bind_keys([gpui::KeyBinding::new(keystroke, $id, context)]);
+                    bind: |keystroke, context, cx| {
+                        let context_predicate = context.map(|context| {
+                            gpui::KeyBindingContextPredicate::parse(context)
+                                .expect("built-in keybinding context must be valid")
+                                .into()
+                        });
+                        match gpui::KeyBinding::load(
+                            keystroke,
+                            Box::new($id),
+                            context_predicate,
+                            false,
+                            None,
+                            cx,
+                        ) {
+                            Ok(binding) => cx.bind_keys([binding]),
+                            Err(error) => {
+                                crate::notifications::warn(
+                                    "keybindings",
+                                    format!(
+                                        "Ignoring invalid keystroke {keystroke:?} for {}: {error:?}",
+                                        stringify!($id)
+                                    ),
+                                );
+                            }
                         }
                     },
                 },
@@ -256,7 +277,9 @@ fn specs_for_platform() -> impl Iterator<Item = &'static KeybindingSpec> {
 /// Binds every action to each of its default keystrokes, for the current platform.
 pub fn bind_default_bindings(cx: &mut App) {
     for spec in specs_for_platform() {
-        (spec.bind)(spec.meta.default_keystrokes, spec.context, cx);
+        for &keystroke in spec.meta.default_keystrokes {
+            (spec.bind)(keystroke, spec.context, cx);
+        }
     }
 }
 
@@ -271,7 +294,7 @@ fn spec_for(action_id: &str) -> Option<&'static KeybindingSpec> {
 /// Rebinds a single action to one keystroke.
 pub fn bind_keys_for_action(action_id: &str, keystroke: &str, cx: &mut App) {
     if let Some(spec) = spec_for(action_id) {
-        (spec.bind)(std::slice::from_ref(&keystroke), spec.context, cx);
+        (spec.bind)(keystroke, spec.context, cx);
     }
 }
 
@@ -287,7 +310,9 @@ pub fn apply_configured_keys(config: &AppConfig, cx: &mut App) {
     for spec in
         specs_for_platform().filter(|spec| !config.custom_keybindings.contains_key(spec.meta.id))
     {
-        (spec.bind)(spec.meta.default_keystrokes, spec.context, cx);
+        for &keystroke in spec.meta.default_keystrokes {
+            (spec.bind)(keystroke, spec.context, cx);
+        }
     }
     for (action_id, keystroke) in &config.custom_keybindings {
         bind_keys_for_action(action_id, keystroke, cx);

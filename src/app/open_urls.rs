@@ -1,9 +1,10 @@
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{App, AppContext as _, WindowHandle};
+use gpui::{App, AppContext as _, Task, WindowHandle};
 
 use crate::app::commands;
 use crate::app::workspace::TabKind;
@@ -171,22 +172,63 @@ fn resolve_window_bounds_for_open(
     }
 }
 
-/// Opens the default initial window (restoring `last_workspace` when configured).
-pub fn open_initial_window(cx: &mut App) {
+#[derive(Default)]
+struct ExternalOpenState {
+    pending_paths: VecDeque<PathBuf>,
+    processing_paths: bool,
+    opening_initial: bool,
+}
+
+impl gpui::Global for ExternalOpenState {}
+
+fn open_initial_window_task(cx: &mut App) -> Task<anyhow::Result<WindowHandle<InviscidWindow>>> {
     let (display_id, window_bounds) = resolve_window_bounds_for_open(false, cx);
-    let _ = cx.open_window(
+    cx.open_window(
         commands::main_window_options(display_id, window_bounds),
         |window, cx| {
             let app = cx.new(|cx| InviscidWindow::open_initial(None, cx));
-            app.read(cx)
-                .workspace()
-                .read(cx)
-                .focus_active_editor(window, cx);
+            let focus_handle = app.read(cx).workspace().read(cx).active_focus_handle(cx);
+            window.focus(&focus_handle, cx);
             window.activate_window();
+            cx.activate(true);
             app
         },
-    );
-    cx.activate(true);
+    )
+}
+
+/// Opens the default initial window (restoring `last_workspace` when configured).
+pub fn open_initial_window(cx: &mut App) {
+    let state = cx.default_global::<ExternalOpenState>();
+    if state.opening_initial {
+        return;
+    }
+    state.opening_initial = true;
+    let task = open_initial_window_task(cx);
+    cx.spawn(async move |cx| {
+        let _ = task.await;
+        let _ = cx.update(|cx| {
+            cx.default_global::<ExternalOpenState>().opening_initial = false;
+        });
+    })
+    .detach();
+}
+
+fn open_path_in_new_window_task(
+    path: PathBuf,
+    cx: &mut App,
+) -> Task<anyhow::Result<WindowHandle<InviscidWindow>>> {
+    let (display_id, window_bounds) = resolve_window_bounds_for_open(true, cx);
+    cx.open_window(
+        commands::main_window_options(display_id, window_bounds),
+        |window, cx| {
+            let app = cx.new(|cx| InviscidWindow::new_with_file(path, cx));
+            let focus_handle = app.read(cx).workspace().read(cx).active_focus_handle(cx);
+            window.focus(&focus_handle, cx);
+            window.activate_window();
+            cx.activate(true);
+            app
+        },
+    )
 }
 
 /// Opens a file or folder directly in a new [`InviscidWindow`].
@@ -194,20 +236,7 @@ pub fn open_initial_window(cx: &mut App) {
 /// For single files, `Workspace::new(Some(path))` marks `persists_session = false`
 /// so the temporary window does not overwrite `last_workspace`.
 pub fn open_path_in_new_window(path: PathBuf, cx: &mut App) {
-    let (display_id, window_bounds) = resolve_window_bounds_for_open(true, cx);
-    let _ = cx.open_window(
-        commands::main_window_options(display_id, window_bounds),
-        |window, cx| {
-            let app = cx.new(|cx| InviscidWindow::new_with_file(path, cx));
-            app.read(cx)
-                .workspace()
-                .read(cx)
-                .focus_active_editor(window, cx);
-            window.activate_window();
-            app
-        },
-    );
-    cx.activate(true);
+    open_path_in_new_window_task(path, cx).detach();
 }
 
 fn find_tab_for_path(ws: &Workspace, target_path: &Path, cx: &App) -> Option<usize> {
@@ -234,12 +263,53 @@ fn find_tab_for_path(ws: &Workspace, target_path: &Path, cx: &App) -> Option<usi
 /// 5. No open window (cold start or all windows closed): opens a new temporary
 ///    window (`persists_session = false`) without restoring `last_workspace`.
 pub fn open_external_paths(paths: Vec<PathBuf>, cx: &mut App) {
-    for path in paths {
-        open_external_path(path, cx);
+    if paths.is_empty() {
+        return;
+    }
+    let state = cx.default_global::<ExternalOpenState>();
+    state.pending_paths.extend(paths);
+    if state.processing_paths {
+        return;
+    }
+    state.processing_paths = true;
+
+    if let Some(mut task) = drain_external_open_queue_until_async(cx) {
+        cx.spawn(async move |cx| {
+            loop {
+                let _ = task.await;
+                let next = cx.update(drain_external_open_queue_until_async);
+                match next {
+                    Some(next_task) => task = next_task,
+                    None => break,
+                }
+            }
+        })
+        .detach();
     }
 }
 
-fn open_external_path(path: PathBuf, cx: &mut App) {
+fn drain_external_open_queue_until_async(
+    cx: &mut App,
+) -> Option<Task<anyhow::Result<WindowHandle<InviscidWindow>>>> {
+    loop {
+        let next_path = cx
+            .default_global::<ExternalOpenState>()
+            .pending_paths
+            .pop_front();
+        let Some(path) = next_path else {
+            cx.default_global::<ExternalOpenState>().processing_paths = false;
+            return None;
+        };
+        if let Some(task) = open_external_path(path, cx) {
+            return Some(task);
+        }
+    }
+}
+
+fn open_external_path(
+    path: PathBuf,
+    cx: &mut App,
+) -> Option<Task<anyhow::Result<WindowHandle<InviscidWindow>>>> {
     let collocated_mode = cx
         .try_global::<AppConfig>()
         .is_some_and(|cfg| cfg.collocated_mode);
@@ -258,22 +328,21 @@ fn open_external_path(path: PathBuf, cx: &mut App) {
                 .is_some_and(|root| paths_equal(&root, &path));
             if matches_root {
                 let _ = handle.update(cx, |app, window, cx| {
-                    app.workspace().read(cx).focus_active_editor(window, cx);
+                    let focus_handle = app.workspace().read(cx).active_focus_handle(cx);
+                    window.focus(&focus_handle, cx);
                     window.activate_window();
                 });
                 cx.activate(true);
-                return;
+                return None;
             }
         }
-        open_path_in_new_window(path, cx);
-        return;
+        return Some(open_path_in_new_window_task(path, cx));
     }
 
     let target_file = collocated_index.as_deref().unwrap_or(path.as_path());
     let windows = open_inviscid_windows(cx);
     if windows.is_empty() {
-        open_path_in_new_window(path, cx);
-        return;
+        return Some(open_path_in_new_window_task(path, cx));
     }
 
     let active_handle = cx
@@ -297,7 +366,7 @@ fn open_external_path(path: PathBuf, cx: &mut App) {
                 cx.notify();
             });
             cx.activate(true);
-            return;
+            return None;
         }
     }
 
@@ -341,14 +410,16 @@ fn open_external_path(path: PathBuf, cx: &mut App) {
             cx.notify();
         });
         cx.activate(true);
+        None
     } else {
-        open_path_in_new_window(path, cx);
+        Some(open_path_in_new_window_task(path, cx))
     }
 }
 
 /// Handles macOS Dock / reopen events by opening a window if none are currently open.
 pub fn handle_reopen(cx: &mut App) {
-    if open_inviscid_windows(cx).is_empty() {
+    let state = cx.default_global::<ExternalOpenState>();
+    if !state.opening_initial && !state.processing_paths && open_inviscid_windows(cx).is_empty() {
         open_initial_window(cx);
     }
 }
@@ -603,17 +674,20 @@ mod tests {
 
         init_test_globals(cx, None);
 
-        let (handle_a, handle_b) = cx.update(|cx| {
-            let handle_a = cx
-                .open_window(gpui::WindowOptions::default(), |_, cx| {
-                    cx.new(|cx| InviscidWindow::new_with_file(ws_a.clone(), cx))
-                })
-                .unwrap();
-            let handle_b = cx
-                .open_window(gpui::WindowOptions::default(), |_, cx| {
-                    cx.new(|cx| InviscidWindow::new_with_file(ws_b.clone(), cx))
-                })
-                .unwrap();
+        let ws_a_win = ws_a.clone();
+        let ws_b_win = ws_b.clone();
+        let (task_a, task_b) = cx.update(|cx| {
+            let task_a = cx.open_window(gpui::WindowOptions::default(), move |_, cx| {
+                cx.new(|cx| InviscidWindow::new_with_file(ws_a_win, cx))
+            });
+            let task_b = cx.open_window(gpui::WindowOptions::default(), move |_, cx| {
+                cx.new(|cx| InviscidWindow::new_with_file(ws_b_win, cx))
+            });
+            (task_a, task_b)
+        });
+        let handle_a = cx.foreground_executor().block_test(task_a).unwrap();
+        let handle_b = cx.foreground_executor().block_test(task_b).unwrap();
+        cx.update(|cx| {
             handle_a
                 .update(cx, |app, _, cx| {
                     app.workspace()
@@ -627,7 +701,6 @@ mod tests {
                     window.activate_window();
                 })
                 .unwrap();
-            (handle_a, handle_b)
         });
         cx.run_until_parked();
 
@@ -732,8 +805,15 @@ mod tests {
         cx.update(|cx| {
             assert!(open_inviscid_windows(cx).is_empty());
             handle_reopen(cx);
+            handle_reopen(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
             assert_eq!(open_inviscid_windows(cx).len(), 1);
             handle_reopen(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
             assert_eq!(open_inviscid_windows(cx).len(), 1);
         });
     }

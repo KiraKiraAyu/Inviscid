@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, Pixels, Point, ScrollDelta,
-    ScrollHandle, ScrollWheelEvent, Task, Window, px,
+    ScrollEvent, ScrollHandle, Task, Window, px,
 };
 use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
@@ -581,8 +581,8 @@ impl SmoothScrollController {
     fn max_scroll_for(&self, handle: &ScrollHandle) -> Pixels {
         let max_offset = handle.max_offset();
         match self.axis {
-            ScrollAxis::Vertical => max_offset.height,
-            ScrollAxis::Horizontal => max_offset.width,
+            ScrollAxis::Vertical => max_offset.y,
+            ScrollAxis::Horizontal => max_offset.x,
         }
     }
 
@@ -632,7 +632,7 @@ impl SmoothScrollController {
     /// after each scroll offset change.
     pub fn handle_wheel_with<E: 'static>(
         entity: &mut E,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: Option<&mut Window>,
         cx: &mut Context<E>,
         access: impl Fn(&mut E) -> (&mut Self, ScrollHandle) + Copy + 'static,
@@ -791,7 +791,7 @@ impl SmoothScrollController {
         access: impl Fn(&mut E) -> (&mut Self, ScrollHandle) + Copy + 'static,
         after_step: impl Fn(&mut E, &mut Context<E>) + Copy + 'static,
     ) -> AnyElement {
-        let on_wheel = cx.listener(move |this, event: &ScrollWheelEvent, window, cx| {
+        let on_wheel = cx.listener(move |this, event: &ScrollEvent, window, cx| {
             cx.stop_propagation();
             Self::handle_wheel_with(this, event, Some(window), cx, access, after_step);
         });
@@ -805,15 +805,7 @@ impl SmoothScrollController {
 
 struct SmoothScrollBox {
     child: AnyElement,
-    on_wheel: Option<Box<dyn Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static>>,
-}
-
-impl IntoElement for SmoothScrollBox {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
+    on_wheel: Option<Box<dyn Fn(&ScrollEvent, &mut Window, &mut App) + 'static>>,
 }
 
 impl Element for SmoothScrollBox {
@@ -867,7 +859,7 @@ impl Element for SmoothScrollBox {
         self.child.paint(window, cx);
         let hitbox = hitbox.clone();
         if let Some(on_wheel) = self.on_wheel.take() {
-            window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     on_wheel(event, window, cx);
                 }
@@ -1147,9 +1139,9 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Dispatch a real window ScrollWheelEvent through GPUI's mouse dispatch pipeline and
+        // Dispatch a real window ScrollEvent through GPUI's mouse dispatch pipeline and
         // verify Div::paint_scroll_listener is intercepted *before* it teleports `handle.offset()`.
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(50.0), px(50.0)),
             delta: ScrollDelta::Lines(point(0.0, -3.0)),
             ..Default::default()
@@ -1170,11 +1162,11 @@ mod tests {
         cx.run_until_parked();
 
         vert_view.update(cx, |host, cx| {
-            let max_h = host.handle.max_offset().height;
+            let max_h = host.handle.max_offset().y;
             assert!(max_h > px(0.0), "expected vertical overflow");
 
             // Touchpad pixel delta applies 1:1 immediately
-            let pixel_ev = ScrollWheelEvent {
+            let pixel_ev = ScrollEvent {
                 delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
                 ..Default::default()
             };
@@ -1190,7 +1182,7 @@ mod tests {
             assert_eq!(host.handle.offset().y, px(-40.0));
 
             // Wheel line delta starts ease-in-out smooth scroll animation
-            let line_ev = ScrollWheelEvent {
+            let line_ev = ScrollEvent {
                 delta: ScrollDelta::Lines(point(0.0, -3.0)),
                 ..Default::default()
             };
@@ -1219,10 +1211,10 @@ mod tests {
         cx2.run_until_parked();
 
         horiz_view.update(cx2, |host, cx| {
-            let max_w = host.handle.max_offset().width;
+            let max_w = host.handle.max_offset().x;
             assert!(max_w > px(0.0), "expected horizontal overflow");
 
-            let wheel_ev = ScrollWheelEvent {
+            let wheel_ev = ScrollEvent {
                 delta: ScrollDelta::Lines(point(0.0, -3.0)),
                 ..Default::default()
             };

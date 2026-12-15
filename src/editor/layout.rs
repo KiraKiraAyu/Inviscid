@@ -1,6 +1,7 @@
 use gpui::*;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::line_metrics::DOCUMENT_BOTTOM_PADDING;
@@ -321,7 +322,7 @@ pub struct LineLayoutContext<'a> {
     pub soft_wrap: bool,
     pub indent_px: Pixels,
     pub quote_content_indent_px: Pixels,
-    pub text_system: Option<Arc<WindowTextSystem>>,
+    pub text_system: Option<Rc<WindowTextSystem>>,
 }
 
 impl<'a> std::fmt::Debug for LineLayoutContext<'a> {
@@ -458,7 +459,7 @@ impl<'a> LineLayoutContext<'a> {
         self
     }
 
-    pub fn with_text_system(mut self, text_system: Option<Arc<WindowTextSystem>>) -> Self {
+    pub fn with_text_system(mut self, text_system: Option<Rc<WindowTextSystem>>) -> Self {
         self.text_system = text_system;
         self
     }

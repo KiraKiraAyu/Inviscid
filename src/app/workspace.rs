@@ -660,12 +660,15 @@ impl Workspace {
         }
     }
 
-    pub fn focus_active_editor(&self, window: &mut Window, cx: &App) {
-        if let Some(editor) = self.active_editor() {
-            window.focus(&editor.focus_handle(cx));
-        } else {
-            window.focus(&self.focus_handle);
-        }
+    pub fn active_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.active_editor()
+            .map(|editor| editor.focus_handle(cx))
+            .unwrap_or_else(|| self.focus_handle.clone())
+    }
+
+    pub fn focus_active_editor(&self, window: &mut Window, cx: &mut App) {
+        let focus_handle = self.active_focus_handle(cx);
+        window.focus(&focus_handle, cx);
     }
 
     #[inline]
@@ -2343,7 +2346,7 @@ mod tests {
         // Switch back to tab 0 and scroll: viewport highlight updates and stays untouched when hidden.
         ws.update(cx, |ws, cx| ws.switch_tab(0, cx));
         let lower_y = ed0.read_with(cx, |ed, _| ed.layout_snapshot().metrics.top(42).unwrap());
-        let wheel_event = gpui::ScrollWheelEvent {
+        let wheel_event = gpui::ScrollEvent {
             delta: gpui::ScrollDelta::Pixels(gpui::Point::new(px(0.0), -lower_y)),
             ..Default::default()
         };
@@ -2357,7 +2360,7 @@ mod tests {
 
         // ScrollChanged while outline is hidden must not update outline_panel.
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.toggle_outline_panel(window, cx)));
-        let top_scroll = gpui::ScrollWheelEvent {
+        let top_scroll = gpui::ScrollEvent {
             delta: gpui::ScrollDelta::Pixels(gpui::Point::new(px(0.0), lower_y)),
             ..Default::default()
         };
@@ -2661,12 +2664,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
 
@@ -2719,7 +2722,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
             cx.run_until_parked();
         };

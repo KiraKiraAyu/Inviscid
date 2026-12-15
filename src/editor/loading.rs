@@ -223,7 +223,9 @@ pub(crate) fn spawn_session(
     let reader_path = path.clone();
     let read_work = executor.spawn(async move { reader_session.run_reader(reader_path) });
     let worker_session = session.clone();
-    let prepare_work = executor.spawn(async move { worker_session.run_worker(Some(path)).await });
+    let bind_to_thread = executor.is_test();
+    let prepare_work =
+        executor.spawn(async move { worker_session.run_worker(Some(path), bind_to_thread).await });
     (read_work, prepare_work, CancelSession(session.clone()))
 }
 
@@ -276,9 +278,10 @@ pub(crate) fn spawn_editor_worker(
 ) -> (Arc<DocumentSession>, gpui::Task<()>) {
     let session = DocumentSession::new(cx.theme().is_dark());
     let worker_session = session.clone();
+    let bind_to_thread = cx.is_test();
     let prepare_work = cx
         .background_executor()
-        .spawn(async move { worker_session.run_worker(doc_path).await });
+        .spawn(async move { worker_session.run_worker(doc_path, bind_to_thread).await });
     let task = listen_to_session(
         session.clone(),
         (prepare_work, CancelSession(session.clone())),

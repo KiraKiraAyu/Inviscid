@@ -525,6 +525,6 @@ fn render_list_item_row(
                 .justify_start()
                 .child(marker),
         )
-        .child(div().flex_grow().min_w_0().child(text_canvas))
+        .child(div().flex_grow(1.0).min_w_0().child(text_canvas))
         .into_any_element()
 }

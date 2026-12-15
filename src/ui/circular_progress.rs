@@ -89,7 +89,7 @@ pub(crate) fn build_arc_path(
     stroke_width: Pixels,
     start_angle_rad: f32,
     sweep_rad: f32,
-) -> Option<Path<Pixels>> {
+) -> Option<Path> {
     if !sweep_rad.is_finite() || sweep_rad <= 0.001 {
         return None;
     }

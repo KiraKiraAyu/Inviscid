@@ -152,12 +152,11 @@ where
                 if doc.has_file_path {
                     let task_res = doc.editor.update(cx, |ed, cx| ed.save_file_async(cx));
                     match task_res {
-                        Ok(Ok(task)) => {
+                        Ok(task) => {
                             if let Err(err) = task.await {
                                 return QuitOutcome::SaveFailed(err.to_string());
                             }
                         }
-                        Ok(Err(err)) => return QuitOutcome::SaveFailed(err.to_string()),
                         Err(err) => return QuitOutcome::SaveFailed(err.to_string()),
                     }
                 } else {
@@ -173,27 +172,20 @@ where
                     else {
                         return QuitOutcome::Cancelled;
                     };
-                    let collocated_mode = cx
-                        .update(|cx| {
-                            cx.try_global::<AppConfig>()
-                                .is_some_and(|cfg| cfg.collocated_mode)
-                        })
-                        .unwrap_or(false);
+                    let collocated_mode = cx.update(|cx| {
+                        cx.try_global::<AppConfig>()
+                            .is_some_and(|cfg| cfg.collocated_mode)
+                    });
                     let target_path =
                         match resolve_save_as_target(file.path().to_path_buf(), collocated_mode) {
                             Ok(path) => path,
                             Err(err) => return QuitOutcome::SaveFailed(err),
                         };
-                    let task_res = doc
+                    let task = doc
                         .editor
                         .update(cx, |ed, cx| ed.save_file_as_async(target_path, cx));
-                    match task_res {
-                        Ok(task) => {
-                            if let Err(err) = task.await {
-                                return QuitOutcome::SaveFailed(err.to_string());
-                            }
-                        }
-                        Err(err) => return QuitOutcome::SaveFailed(err.to_string()),
+                    if let Err(err) = task.await {
+                        return QuitOutcome::SaveFailed(err.to_string());
                     }
                 }
             }
@@ -229,9 +221,7 @@ where
     }
 
     cx.spawn(async move |cx| {
-        let unsaved = cx
-            .update(|cx| collect_unsaved_documents(cx))
-            .unwrap_or_default();
+        let unsaved = cx.update(|cx| collect_unsaved_documents(cx));
         if unsaved.is_empty() {
             let _ = cx.update(|cx| {
                 persist_all_windows_state_sync(cx);
@@ -280,15 +270,13 @@ where
     }
 
     cx.spawn(async move |cx| {
-        let unsaved = cx
-            .update(|cx| {
-                window_handle
-                    .read(cx)
-                    .ok()
-                    .map(|app| collect_window_unsaved_documents(window_handle, app.workspace(), cx))
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
+        let unsaved = cx.update(|cx| {
+            window_handle
+                .read(cx)
+                .ok()
+                .map(|app| collect_window_unsaved_documents(window_handle, app.workspace(), cx))
+                .unwrap_or_default()
+        });
 
         let close_window = move |cx: &mut App| {
             let _ = window_handle.update(cx, |app, window, cx| {
@@ -477,7 +465,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let outcome = cx.executor().block(task);
+        let outcome = cx.foreground_executor().block_test(task);
         assert_eq!(outcome, QuitOutcome::Cancelled);
         assert!(!confirmed.load(Ordering::SeqCst));
         assert_eq!(std::fs::read_to_string(&file_path).unwrap(), "initial");
@@ -505,7 +493,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let outcome = cx.executor().block(task);
+        let outcome = cx.foreground_executor().block_test(task);
         assert_eq!(outcome, QuitOutcome::Proceeded);
         assert!(confirmed.load(Ordering::SeqCst));
         assert_eq!(std::fs::read_to_string(&file_path).unwrap(), "initial");
@@ -534,7 +522,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let outcome = cx.executor().block(task);
+        let outcome = cx.foreground_executor().block_test(task);
         assert_eq!(outcome, QuitOutcome::Proceeded);
         assert!(confirmed.load(Ordering::SeqCst));
         let saved_disk = std::fs::read_to_string(&file_path).unwrap();
@@ -560,20 +548,20 @@ mod tests {
         let dir2 = tempfile::tempdir().unwrap();
         let file_path2 = dir2.path().join("other_window.md");
         std::fs::write(&file_path2, "other").unwrap();
-        let (win2_handle, editor2) = cx.cx.update(|cx| {
-            let win2_handle = cx
-                .open_window(gpui::WindowOptions::default(), |_, cx| {
-                    cx.new(InviscidWindow::new)
-                })
-                .unwrap();
-            let editor2 = win2_handle
+        let win2_task = cx.cx.update(|cx| {
+            cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+                cx.new(InviscidWindow::new)
+            })
+        });
+        let win2_handle = cx.cx.foreground_executor().block_test(win2_task).unwrap();
+        let editor2 = cx.cx.update(|cx| {
+            win2_handle
                 .update(cx, |app2, _window2, cx| {
                     let ws = app2.workspace().clone();
                     ws.update(cx, |ws, cx| ws.open_file(file_path2.clone(), cx));
                     ws.read(cx).active_editor().unwrap().clone()
                 })
-                .unwrap();
-            (win2_handle, editor2)
+                .unwrap()
         });
         cx.cx.run_until_parked();
         cx.cx.update(|cx| {
@@ -596,7 +584,7 @@ mod tests {
             })
         });
         cx.cx.run_until_parked();
-        assert_eq!(cx.executor().block(cancel_task), QuitOutcome::Cancelled);
+        assert_eq!(cx.foreground_executor().block_test(cancel_task), QuitOutcome::Cancelled);
         assert!(cx.cx.read(|cx| win1_handle.read(cx).is_ok()));
         assert_eq!(std::fs::read_to_string(&file_path1).unwrap(), "initial");
 
@@ -608,7 +596,7 @@ mod tests {
             })
         });
         cx.cx.run_until_parked();
-        assert_eq!(cx.executor().block(save_task), QuitOutcome::Proceeded);
+        assert_eq!(cx.foreground_executor().block_test(save_task), QuitOutcome::Proceeded);
         assert!(cx.cx.read(|cx| win1_handle.read(cx).is_err()));
         assert!(cx.cx.read(|cx| win2_handle.read(cx).is_ok()));
         assert!(

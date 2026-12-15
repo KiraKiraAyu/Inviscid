@@ -23,14 +23,6 @@ impl EditorElement {
     }
 }
 
-impl IntoElement for EditorElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Styled for EditorElement {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.interactivity.base_style

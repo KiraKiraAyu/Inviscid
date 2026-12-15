@@ -284,10 +284,6 @@ impl UreqClient {
 }
 
 impl HttpClient for UreqClient {
-    fn type_name(&self) -> &'static str {
-        "UreqClient"
-    }
-
     fn user_agent(&self) -> Option<&HeaderValue> {
         Some(&self.user_agent)
     }

@@ -151,6 +151,9 @@ impl StatusBar {
         }));
 
         let mut rx = self.notification_store.subscribe();
+        if cx.is_test() {
+            rx = rx.bind_to_current_thread();
+        }
         self._toast_sub_task = Some(cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while rx.next().await.is_some() {

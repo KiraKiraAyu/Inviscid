@@ -2,7 +2,6 @@ use gpui::*;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::editor::RenderMode;
 use crate::editor::geometry::MIN_LINE_CONTENT_WIDTH;
@@ -149,7 +148,7 @@ pub fn calculate_visual_lines_with_runs(
     font_size: Pixels,
     available_width: Pixels,
     soft_wrap: bool,
-    text_system: Option<&Arc<WindowTextSystem>>,
+    text_system: Option<&Rc<WindowTextSystem>>,
     is_monospace: bool,
 ) -> usize {
     calculate_visual_lines_with_atoms(
@@ -174,7 +173,7 @@ pub(crate) fn calculate_visual_lines_for_spans(
     font_size: Pixels,
     available_width: Pixels,
     soft_wrap: bool,
-    text_system: Option<&Arc<WindowTextSystem>>,
+    text_system: Option<&Rc<WindowTextSystem>>,
     is_monospace: bool,
 ) -> usize {
     let prepared = build_line_runs_for_font_size(
@@ -206,7 +205,7 @@ pub(crate) fn calculate_visual_lines_with_atoms(
     font_size: Pixels,
     available_width: Pixels,
     soft_wrap: bool,
-    text_system: Option<&Arc<WindowTextSystem>>,
+    text_system: Option<&Rc<WindowTextSystem>>,
     is_monospace: bool,
 ) -> usize {
     if !soft_wrap || text.is_empty() || available_width <= px(0.0) {
@@ -438,7 +437,7 @@ pub(crate) fn measure_spans_block_height(
     line_height: Pixels,
     available_width: Pixels,
     soft_wrap: bool,
-    text_system: Option<&Arc<WindowTextSystem>>,
+    text_system: Option<&Rc<WindowTextSystem>>,
     is_monospace: bool,
     source_line: Option<crate::buffer::SourceLine>,
     cell_idx: Option<usize>,
@@ -523,7 +522,7 @@ pub fn calculate_table_row_height_with_metrics(
     is_active: bool,
     cursor_col: usize,
     container_width: Pixels,
-    text_system: Option<&Arc<WindowTextSystem>>,
+    text_system: Option<&Rc<WindowTextSystem>>,
     is_selection_disclosure: bool,
     ime_preedit_cols: Option<(usize, usize)>,
     base_font_size: f32,
@@ -556,7 +555,7 @@ pub(crate) fn calculate_table_row_height_cached(
     is_active: bool,
     cursor_col: usize,
     container_width: Pixels,
-    text_system: Option<&Arc<WindowTextSystem>>,
+    text_system: Option<&Rc<WindowTextSystem>>,
     is_selection_disclosure: bool,
     ime_preedit_cols: Option<(usize, usize)>,
     base_font_size: f32,

@@ -140,7 +140,7 @@ pub fn render_source_line(
                     this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         ed.update(cx, |this, cx| {
                             this.buffer.select_line_at(source_line);
-                            window.focus(&this.focus_handle);
+                            window.focus(&this.focus_handle, cx);
                             cx.notify();
                         });
                     })
@@ -148,6 +148,6 @@ pub fn render_source_line(
                 .child(line_num_str),
         )
         // Line content area
-        .child(div().flex_grow().w_full().child(content_element))
+        .child(div().flex_grow(1.0).w_full().child(content_element))
         .into_any_element()
 }

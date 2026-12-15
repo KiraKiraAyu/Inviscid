@@ -271,7 +271,7 @@ pub fn minimize_window(window: &mut Window) {
 
 /// Toggles between normal and maximized window states.
 ///
-/// On Windows, GPUI 0.2.2's `zoom_window()` unconditionally calls `SW_MAXIMIZE` without restoring,
+/// On Windows, GPUI 0.3.0's `zoom_window()` unconditionally calls `SW_MAXIMIZE` without restoring,
 /// so we check `IsZoomed` and toggle between `SW_NORMAL` and `SW_MAXIMIZE`.
 pub fn toggle_maximize_window(window: &mut Window) {
     #[cfg(target_os = "windows")]

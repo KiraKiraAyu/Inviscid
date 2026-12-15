@@ -234,7 +234,7 @@ impl SettingsWindow {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.toggle_recording(meta.id, cx);
-                window.focus(&this.focus_handle);
+                window.focus(&this.focus_handle, cx);
             }));
 
         if let Some(display_key) = display_key {

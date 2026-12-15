@@ -231,7 +231,7 @@ impl TabBar {
                 vis_right >= viewport.right() - px(1.0),
             );
         }
-        let max_x = self.scroll_handle.max_offset().width;
+        let max_x = self.scroll_handle.max_offset().x;
         let flush_left = self.active_tab_idx == 0 && (-offset_x) <= px(1.0);
         let flush_right = max_x > px(0.0)
             && self.active_tab_idx + 1 == self.tabs_meta.len()
@@ -484,7 +484,7 @@ impl TabBar {
         (&mut self.tab_scroll, handle)
     }
 
-    pub fn handle_scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub fn handle_scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         crate::ui::SmoothScrollController::handle_wheel_with(
             self,
             event,
@@ -497,7 +497,7 @@ impl TabBar {
 
     pub fn handle_scroll_wheel_in_window(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

@@ -92,7 +92,7 @@ pub fn render_welcome_view(
                     display_keystroke_for("NewTab", cx),
                     theme,
                     move |_, window, cx| {
-                        window.focus(&fh_new);
+                        window.focus(&fh_new, cx);
                         window.dispatch_action(crate::app::actions::NewTab.boxed_clone(), cx);
                     },
                 ))
@@ -107,7 +107,7 @@ pub fn render_welcome_view(
                     display_keystroke_for("OpenFile", cx),
                     theme,
                     move |_, window, cx| {
-                        window.focus(&fh_open_file);
+                        window.focus(&fh_open_file, cx);
                         window.dispatch_action(crate::app::actions::OpenFile.boxed_clone(), cx);
                     },
                 ))
@@ -118,7 +118,7 @@ pub fn render_welcome_view(
                     display_keystroke_for("OpenFolder", cx),
                     theme,
                     move |_, window, cx| {
-                        window.focus(&fh_open_folder);
+                        window.focus(&fh_open_folder, cx);
                         window.dispatch_action(crate::app::actions::OpenFolder.boxed_clone(), cx);
                     },
                 )),

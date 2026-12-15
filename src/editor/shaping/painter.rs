@@ -327,6 +327,7 @@ fn paint_shaped_text(
                 let _ = window.paint_svg(
                     math.bounds,
                     math.asset_path,
+                    None,
                     TransformationMatrix::default(),
                     math.color,
                     cx,

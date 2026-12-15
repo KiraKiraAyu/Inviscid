@@ -72,7 +72,7 @@ impl SearchPanel {
                         .collect()
                 },
             )
-            .track_scroll(self.scroll_handle.clone())
+            .track_scroll(&self.scroll_handle)
             .flex_1()
             .w_full()
             .py(Spacing::XS),

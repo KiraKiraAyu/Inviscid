@@ -240,7 +240,7 @@ impl SettingsWindow {
                     OptionPill::new(id, cx.t(label_key).to_string(), current == level).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.select_toast_level(level, cx);
-                            this.focus(window);
+                            this.focus(window, cx);
                         }),
                     )
                 })),
@@ -314,14 +314,14 @@ impl SettingsWindow {
                             OptionPill::new("grammar_cdn_jsdelivr", "jsDelivr", is_jsdelivr)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.select_grammar_source(GrammarSource::JsDelivr, cx);
-                                    this.focus(window);
+                                    this.focus(window, cx);
                                 })),
                         )
                         .child(
                             OptionPill::new("grammar_cdn_unpkg", "unpkg", is_unpkg).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.select_grammar_source(GrammarSource::Unpkg, cx);
-                                    this.focus(window);
+                                    this.focus(window, cx);
                                 }),
                             ),
                         )
@@ -334,7 +334,7 @@ impl SettingsWindow {
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.select_grammar_source(GrammarSource::Offline, cx);
-                                    this.focus(window);
+                                    this.focus(window, cx);
                                 },
                             )),
                         )
@@ -453,7 +453,7 @@ impl SettingsWindow {
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.select_update_source(UpdateSource::GitHub, cx);
-                                    this.focus(window);
+                                    this.focus(window, cx);
                                 },
                             )),
                         )
@@ -466,7 +466,7 @@ impl SettingsWindow {
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.select_update_source(UpdateSource::Disabled, cx);
-                                    this.focus(window);
+                                    this.focus(window, cx);
                                 },
                             )),
                         ),
@@ -686,7 +686,7 @@ mod tests {
         });
 
         cx.update(|window, cx| {
-            settings.read(cx).focus(window);
+            settings.update(cx, |s, cx| s.focus(window, cx));
         });
         cx.run_until_parked();
 

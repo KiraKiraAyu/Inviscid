@@ -412,14 +412,6 @@ impl Element for ClampedMenuContainer {
     }
 }
 
-impl IntoElement for ClampedMenuContainer {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 fn render_separator(border_subtle: Hsla) -> impl IntoElement {
     div().w_full().h(px(1.0)).my(px(3.0)).bg(border_subtle)
 }

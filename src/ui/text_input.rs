@@ -2,9 +2,9 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
-    SharedString, Styled, Task, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    canvas, div, fill, point, px, size,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    Styled, Task, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, canvas, div, fill,
+    point, px, size,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -1185,7 +1185,7 @@ impl TextInput {
             .id(self.id.clone())
             .key_context(self.key_context)
             .track_focus(&self.focus_handle)
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 let (max_scroll, actual) = {
                     let input = this.text_input();
                     (input.max_scroll.get(), input.scroll_offset.get())
@@ -1331,7 +1331,7 @@ impl TextInput {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    window.focus(&this.text_input().focus_handle);
+                    window.focus(&this.text_input().focus_handle, cx);
                     let col = this
                         .text_input()
                         .col_for_point(this.text_input().rel_x_for_point(event.position), window);
@@ -1357,7 +1357,7 @@ impl TextInput {
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    window.focus(&this.text_input().focus_handle);
+                    window.focus(&this.text_input().focus_handle, cx);
                     this.text_input_mut().context_menu = Some(crate::ui::TextContextMenuState {
                         position: event.position,
                     });
@@ -1410,7 +1410,7 @@ impl TextInput {
                     move |action, window, cx| {
                         action_entity.update(cx, |host, cx| {
                             host.text_input_mut().context_menu = None;
-                            window.focus(&host.text_input().focus_handle);
+                            window.focus(&host.text_input().focus_handle, cx);
                             match action {
                                 crate::ui::TextContextMenuAction::Cut => {
                                     if host.text_input_mut().cut_selection(cx) {
@@ -1499,18 +1499,21 @@ mod tests {
                 let enter_event = KeyDownEvent {
                     keystroke: gpui::Keystroke::parse("enter").unwrap(),
                     is_held: false,
+                    prefer_character_input: false,
                 };
                 assert_eq!(inp.handle_key(&enter_event), KeyAction::Commit);
 
                 let esc_event = KeyDownEvent {
                     keystroke: gpui::Keystroke::parse("escape").unwrap(),
                     is_held: false,
+                    prefer_character_input: false,
                 };
                 assert_eq!(inp.handle_key(&esc_event), KeyAction::Cancel);
 
                 let other_event = KeyDownEvent {
                     keystroke: gpui::Keystroke::parse("left").unwrap(),
                     is_held: false,
+                    prefer_character_input: false,
                 };
                 assert_eq!(inp.handle_key(&other_event), KeyAction::Ignored);
             });
@@ -1723,7 +1726,8 @@ mod tests {
         let (input, cx) = cx.add_window_view(|_window, cx| TextInput::new("hello world", cx));
 
         cx.update(|window, cx| {
-            window.focus(&input.read(cx).focus_handle);
+            let handle = input.read(cx).focus_handle.clone();
+            window.focus(&handle, cx);
             assert!(input.read(cx).focus_handle(cx).is_focused(window));
         });
 

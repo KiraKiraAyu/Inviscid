@@ -10,13 +10,40 @@ use std::task::{Context, Poll, Waker};
 pub use parking_lot::{Condvar, Mutex, RwLock};
 
 /// Shared internal state for a [`VersionedNotifier`] and its subscribers.
+struct RegisteredWaker {
+    waker: Waker,
+    affinity: Option<std::thread::ThreadId>,
+}
+
 struct NotifierState {
     version: AtomicUsize,
     closed: AtomicBool,
     sender_count: AtomicUsize,
     subscriber_count: AtomicUsize,
     next_sub_id: AtomicU64,
-    wakers: Mutex<HashMap<u64, Waker>>,
+    wakers: Mutex<HashMap<u64, RegisteredWaker>>,
+}
+
+fn take_wakeable_wakers(state: &NotifierState) -> Vec<Waker> {
+    let current_thread = std::thread::current().id();
+    let mut lock = state.wakers.lock();
+    let keys_to_wake: Vec<u64> = lock
+        .iter()
+        .filter_map(|(&id, entry)| {
+            if entry.affinity.is_none() || entry.affinity == Some(current_thread) {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut wakers = Vec::with_capacity(keys_to_wake.len());
+    for id in keys_to_wake {
+        if let Some(entry) = lock.remove(&id) {
+            wakers.push(entry.waker);
+        }
+    }
+    wakers
 }
 
 /// Monotonic version counter with single-slot coalescing change notifications.
@@ -61,11 +88,7 @@ impl Drop for VersionedNotifier {
         if let Some(state) = self.state.get() {
             if state.sender_count.fetch_sub(1, Ordering::AcqRel) == 1 {
                 state.closed.store(true, Ordering::Release);
-                let wakers: Vec<Waker> = {
-                    let mut lock = state.wakers.lock();
-                    lock.drain().map(|(_, w)| w).collect()
-                };
-                for waker in wakers {
+                for waker in take_wakeable_wakers(state) {
                     waker.wake();
                 }
             }
@@ -120,11 +143,7 @@ impl VersionedNotifier {
     pub fn close(&self) {
         let state = self.state();
         state.closed.store(true, Ordering::Release);
-        let wakers: Vec<Waker> = {
-            let mut lock = state.wakers.lock();
-            lock.drain().map(|(_, w)| w).collect()
-        };
-        for waker in wakers {
+        for waker in take_wakeable_wakers(state) {
             waker.wake();
         }
     }
@@ -136,14 +155,9 @@ impl VersionedNotifier {
         let state = self.state();
         let new_version = state.version.fetch_add(1, Ordering::Release) + 1;
 
-        // Drain wakers while holding the lock, but invoke wake() OUTSIDE the lock
+        // Drain wakeable wakers while holding the lock, then invoke wake() OUTSIDE the lock
         // to prevent lock contention and avoid deadlocks on re-entrant callbacks.
-        let wakers: Vec<Waker> = {
-            let mut lock = state.wakers.lock();
-            lock.drain().map(|(_, w)| w).collect()
-        };
-
-        for waker in wakers {
+        for waker in take_wakeable_wakers(state) {
             waker.wake();
         }
 
@@ -161,6 +175,7 @@ impl VersionedNotifier {
             state: state.clone(),
             id,
             last_seen_version: current_version,
+            thread_affinity: None,
         }
     }
 
@@ -179,6 +194,7 @@ pub struct VersionReceiver {
     state: Arc<NotifierState>,
     id: u64,
     last_seen_version: usize,
+    thread_affinity: Option<std::thread::ThreadId>,
 }
 
 impl fmt::Debug for VersionReceiver {
@@ -203,6 +219,7 @@ impl Clone for VersionReceiver {
             state: self.state.clone(),
             id,
             last_seen_version: self.last_seen_version,
+            thread_affinity: self.thread_affinity,
         }
     }
 }
@@ -215,6 +232,17 @@ impl Drop for VersionReceiver {
 }
 
 impl VersionReceiver {
+    /// Restricts wakeups for this receiver to the thread that called this method.
+    ///
+    /// Under GPUI `cx.is_test()` suites, window/entity subscriber tasks live in `TestAppContext`
+    /// windows that remain alive after a test thread ends. Binding subscribers of process-global
+    /// notifiers to their test thread prevents notifications from another test's thread from
+    /// waking or dropping foreign `TestScheduler` wakers.
+    pub fn bind_to_current_thread(mut self) -> Self {
+        self.thread_affinity = Some(std::thread::current().id());
+        self
+    }
+
     /// Checks whether the notifier has closed.
     #[inline]
     pub fn is_closed(&self) -> bool {
@@ -240,11 +268,19 @@ impl futures::Stream for VersionReceiver {
         {
             let mut wakers = self.state.wakers.lock();
             let should_insert = match wakers.get(&self.id) {
-                Some(existing) => !existing.will_wake(cx.waker()),
+                Some(existing) => {
+                    !existing.waker.will_wake(cx.waker()) || existing.affinity != self.thread_affinity
+                }
                 None => true,
             };
             if should_insert {
-                wakers.insert(self.id, cx.waker().clone());
+                wakers.insert(
+                    self.id,
+                    RegisteredWaker {
+                        waker: cx.waker().clone(),
+                        affinity: self.thread_affinity,
+                    },
+                );
             }
         }
 
@@ -401,5 +437,40 @@ mod tests {
         assert_eq!(*rwlock.read(), 456);
         *rwlock.write() = 789;
         assert_eq!(*rwlock.read(), 789);
+    }
+
+    #[test]
+    fn test_bind_to_current_thread_skips_foreign_thread_wakes() {
+        use futures::{FutureExt, Stream, StreamExt};
+        use std::task::Wake;
+
+        struct CountingWaker(AtomicUsize);
+        impl Wake for CountingWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let notifier = VersionedNotifier::new();
+        let mut sub = notifier.subscribe().bind_to_current_thread();
+
+        let counter = Arc::new(CountingWaker(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        let mut task_cx = Context::from_waker(&waker);
+        assert_eq!(Pin::new(&mut sub).poll_next(&mut task_cx), Poll::Pending);
+
+        let foreign = notifier.clone();
+        std::thread::spawn(move || {
+            foreign.notify();
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+        assert_eq!(notifier.version(), 1);
+
+        notifier.notify();
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(sub.next().now_or_never(), Some(Some(2)));
     }
 }

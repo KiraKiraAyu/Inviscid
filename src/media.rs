@@ -395,11 +395,25 @@ pub fn extract_clipboard_images(item: &ClipboardItem) -> Option<ClipboardImagePa
     }
 
     for entry in item.entries() {
-        if let ClipboardEntry::Image(image) = entry {
-            return Some(ClipboardImagePayload::Bytes {
-                bytes: image.bytes().to_vec(),
-                format: image.format,
-            });
+        match entry {
+            ClipboardEntry::ExternalPaths(paths) => {
+                let image_paths: Vec<PathBuf> = paths
+                    .paths()
+                    .iter()
+                    .filter(|path| path.is_file() && is_supported_image_path(path))
+                    .cloned()
+                    .collect();
+                if !image_paths.is_empty() {
+                    return Some(ClipboardImagePayload::Files(image_paths));
+                }
+            }
+            ClipboardEntry::Image(image) => {
+                return Some(ClipboardImagePayload::Bytes {
+                    bytes: image.bytes().to_vec(),
+                    format: image.format,
+                });
+            }
+            _ => {}
         }
     }
     None

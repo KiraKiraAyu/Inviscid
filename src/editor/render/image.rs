@@ -47,7 +47,8 @@ pub(crate) fn image_card_display_size(
     base_font_size: f32,
 ) -> (Pixels, Pixels, bool) {
     let max_w = max_width.max(px(1.0));
-    let scale = (base_font_size / crate::config::UserPreferences::DEFAULT_EDITOR_FONT_SIZE).max(0.1);
+    let scale =
+        (base_font_size / crate::config::UserPreferences::DEFAULT_EDITOR_FONT_SIZE).max(0.1);
     if crate::http::is_url_loaded(url) {
         if let Some((w, h)) = crate::http::read_cache(|cache| {
             cache.get_size(&crate::http::image_size_key(url, doc_path))
@@ -406,14 +407,6 @@ struct FlowBoundsElement {
     disclosure_col: usize,
     is_selection_disclosure: bool,
     group_range: (usize, usize),
-}
-
-impl IntoElement for FlowBoundsElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for FlowBoundsElement {

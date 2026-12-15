@@ -487,17 +487,30 @@ impl DocumentSession {
         }
     }
 
-    fn wakeup_stream(&self) -> impl futures::Stream<Item = (bool, bool)> + Unpin {
+    fn wakeup_stream(
+        &self,
+        bind_global_notifiers_to_thread: bool,
+    ) -> impl futures::Stream<Item = (bool, bool)> + Unpin {
         let work_events = self.work.subscribe();
+        let mut image_rx = crate::http::subscribe_image_updates();
+        let mut syntax_rx = crate::syntax::subscribe_syntax_updates();
+        if bind_global_notifiers_to_thread {
+            image_rx = image_rx.bind_to_current_thread();
+            syntax_rx = syntax_rx.bind_to_current_thread();
+        }
         let resources = futures::stream::select(
-            crate::http::subscribe_image_updates().map(|_| (true, false)),
-            crate::syntax::subscribe_syntax_updates().map(|_| (false, true)),
+            image_rx.map(|_| (true, false)),
+            syntax_rx.map(|_| (false, true)),
         );
         futures::stream::select(work_events.map(|_| (false, false)), resources)
     }
 
-    pub async fn run_worker(self: Arc<Self>, path: Option<PathBuf>) {
-        let mut wakeups = self.wakeup_stream();
+    pub async fn run_worker(
+        self: Arc<Self>,
+        path: Option<PathBuf>,
+        bind_global_notifiers_to_thread: bool,
+    ) {
+        let mut wakeups = self.wakeup_stream(bind_global_notifiers_to_thread);
         let mut refresh = (false, false);
         loop {
             if self.cancelled.load(Ordering::Acquire) {
@@ -522,7 +535,7 @@ impl DocumentSession {
         path: PathBuf,
     ) -> io::Result<()> {
         use futures::{FutureExt, channel::oneshot, select_biased};
-        let mut wakeups = self.wakeup_stream();
+        let mut wakeups = self.wakeup_stream(false);
 
         let (reader_tx, reader_rx) = oneshot::channel::<io::Result<()>>();
         let reader_session = self.clone();

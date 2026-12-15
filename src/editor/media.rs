@@ -270,7 +270,7 @@ impl super::Editor {
             return;
         }
 
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.insert_external_image_files(
             image_paths,
             ImageInsertionTarget::AtBoundary(target_line),

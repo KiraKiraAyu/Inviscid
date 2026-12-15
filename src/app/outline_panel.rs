@@ -299,7 +299,7 @@ impl OutlinePanel {
                                 .id(("outline_entry", index))
                                 .on_click(move |_, window, cx| {
                                     if let Some(focus_handle) = &editor_focus_handle {
-                                        window.focus(focus_handle);
+                                        window.focus(focus_handle, cx);
                                     }
                                     if let Some(panel) = panel_click.upgrade() {
                                         panel.update(cx, |this, cx| {
@@ -326,7 +326,7 @@ impl OutlinePanel {
                         .collect()
                 },
             )
-            .track_scroll(self.scroll_handle.clone())
+            .track_scroll(&self.scroll_handle)
             .flex_1()
             .w_full(),
             cx,

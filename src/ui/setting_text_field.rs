@@ -116,7 +116,7 @@ impl SettingTextField {
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.input.read(cx).focus_handle(cx);
-        window.focus(&handle);
+        window.focus(&handle, cx);
     }
 
     pub fn focus_and_select_all(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -186,14 +186,14 @@ impl SettingTextField {
                 TextInputEvent::Commit(_) => {
                     this.commit_if_changed(cx);
                     if let Some(return_focus) = &this.return_focus {
-                        window.focus(return_focus);
+                        window.focus(return_focus, cx);
                     }
                 }
                 TextInputEvent::Cancel => {
                     this.revert(cx);
                     cx.emit(SettingTextFieldEvent::Cancel);
                     if let Some(return_focus) = &this.return_focus {
-                        window.focus(return_focus);
+                        window.focus(return_focus, cx);
                     }
                 }
                 TextInputEvent::Changed(_) => {}
@@ -206,7 +206,7 @@ impl SettingTextField {
 
         let window_handle = window.window_handle();
         let weak = cx.entity().downgrade();
-        let close_sub = cx.on_window_closed(move |cx| {
+        let close_sub = cx.on_window_closed(move |cx, _window_id| {
             if !cx.windows().contains(&window_handle) {
                 let _ = weak.update(cx, |this, cx| {
                     this.commit_if_changed(cx);
@@ -274,8 +274,8 @@ mod tests {
         });
         cx.run_until_parked();
 
-        cx.update(|window, _cx| {
-            window.blur();
+        cx.update(|window, cx| {
+            window.blur(cx);
         });
         cx.run_until_parked();
 
