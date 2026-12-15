@@ -1,9 +1,13 @@
 use gpui::{
-    Context, IntoElement, Modifiers, ParentElement, Point, Render, TestAppContext, div, px,
+    Context, IntoElement, Modifiers, ParentElement, Point, Render, Styled, TestAppContext, div,
+    px,
 };
 use inviscid::config::AppConfig;
 use inviscid::theme::ThemeManager;
-use inviscid::ui::{Icon, IconName, IconSize, MenuItem, OptionPill, SettingRow, Stepper, Switch};
+use inviscid::ui::{
+    ControlHeight, Icon, IconName, IconSize, MenuItem, OptionPill, SettingRow, Stepper, Switch,
+    WindowTitleBar,
+};
 
 fn init_test_globals(cx: &mut TestAppContext) {
     let config = AppConfig::default();
@@ -136,4 +140,63 @@ fn test_ui_components_render_and_state_lifecycle() {
         assert!(!v.pill_selected);
         assert!(v.menu_clicked);
     });
+}
+
+struct TitleBarControlsTestView;
+
+impl Render for TitleBarControlsTestView {
+    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(WindowTitleBar::new())
+    }
+}
+
+#[test]
+fn test_window_titlebar_caption_buttons_fill_height_and_center_icons() {
+    let mut cx = TestAppContext::single();
+    init_test_globals(&mut cx);
+
+    let (_view, cx) = cx.add_window_view(|_window, _cx| TitleBarControlsTestView);
+    cx.run_until_parked();
+
+    #[cfg(not(target_os = "macos"))]
+    for (btn_selector, icon_selector) in [
+        ("window_control_minimize", "window_control_minimize_icon"),
+        ("window_control_maximize", "window_control_maximize_icon"),
+        ("window_control_close", "window_control_close_icon"),
+    ] {
+        let btn = cx
+            .debug_bounds(btn_selector)
+            .unwrap_or_else(|| panic!("missing debug_bounds for {btn_selector}"));
+        let icon = cx
+            .debug_bounds(icon_selector)
+            .unwrap_or_else(|| panic!("missing debug_bounds for {icon_selector}"));
+
+        assert_eq!(
+            btn.size.height,
+            WindowTitleBar::HEIGHT,
+            "{btn_selector} height mismatch: {btn:?}"
+        );
+        assert_eq!(
+            btn.size.width,
+            ControlHeight::XL,
+            "{btn_selector} width mismatch: {btn:?}"
+        );
+        assert_eq!(
+            btn.top(),
+            px(0.0),
+            "{btn_selector} should start at top of titlebar: {btn:?}"
+        );
+        assert!(
+            (icon.center().y - btn.center().y).abs() <= px(1.0),
+            "{icon_selector} not vertically centered in {btn_selector}: icon={icon:?}, btn={btn:?}"
+        );
+        assert!(
+            icon.top() > px(10.0),
+            "{icon_selector} collapsed near top edge: {icon:?}"
+        );
+    }
 }

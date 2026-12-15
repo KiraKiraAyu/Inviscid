@@ -36,9 +36,8 @@ impl RenderOnce for WindowControls {
             .font_family(window_controls_font())
             .flex()
             .flex_row()
-            .content_stretch()
-            .max_h(self.button_height)
-            .min_h(self.button_height)
+            .flex_none()
+            .h(self.button_height)
             .child(CaptionButton::new(CaptionButtonKind::Minimize))
             .child(if window.is_maximized() {
                 CaptionButton::new(CaptionButtonKind::Restore)
@@ -94,11 +93,14 @@ impl RenderOnce for CaptionButton {
             ),
         };
 
+        let id = self.id();
+
         div()
             .flex()
             .flex_row()
             .items_center()
-            .id(self.id())
+            .id(id)
+            .debug_selector(move || format!("window_control_{id}"))
             .justify_center()
             .occlude()
             .w(ControlHeight::XL)
@@ -124,6 +126,7 @@ impl RenderOnce for CaptionButton {
             })
             .child(
                 div()
+                    .debug_selector(move || format!("window_control_{id}_icon"))
                     .text_size(Self::ICON_SIZE)
                     .line_height(Self::ICON_SIZE)
                     .child(self.icon()),

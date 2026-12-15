@@ -25,8 +25,8 @@ impl AboutWindow {
         }
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus_handle);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
     }
 }
 
@@ -222,6 +222,8 @@ impl Render for AboutWindow {
                     .child(
                         div()
                             .id("about_update_btn")
+                            .debug_selector(|| "about_update_btn".to_string())
+                            .occlude()
                             .flex_1()
                             .h(ControlHeight::LG)
                             .bg(theme.btn_bg)
@@ -262,6 +264,8 @@ impl Render for AboutWindow {
                     .child(
                         div()
                             .id("about_ok_btn")
+                            .debug_selector(|| "about_ok_btn".to_string())
+                            .occlude()
                             .flex_1()
                             .h(ControlHeight::LG)
                             .bg(theme.btn_primary_bg)
