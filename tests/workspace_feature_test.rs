@@ -257,7 +257,7 @@ fn test_sidebar_toggle_action_and_visibility() {
             .read(cx)
             .focus_handle(cx)
     });
-    cx.update(|window, _| window.focus(&editor_focus));
+    cx.update(|window, cx| window.focus(&editor_focus, cx));
     cx.run_until_parked();
 
     // Dispatch ToggleSidebar action
@@ -445,7 +445,8 @@ fn test_empty_workspace_zero_tabs_lifecycle() {
 
     let (app, cx) = cx.add_window_view(|window, cx| {
         let app = InviscidWindow::new(cx);
-        app.workspace().read(cx).focus_active_editor(window, cx);
+        let focus_handle = app.workspace().read(cx).active_focus_handle(cx);
+        window.focus(&focus_handle, cx);
         app
     });
     cx.run_until_parked();
@@ -609,16 +610,18 @@ fn test_close_workspace_action_and_lifecycle() {
 
     // Verify workspace is opened with README.md in tab
     cx.update(|window, cx| {
-        let ws = app.read(cx).workspace().read(cx);
-        assert_eq!(ws.root_dir(), Some(temp_dir.as_path()));
-        assert_eq!(ws.tab_count(), 1);
-        assert_eq!(ws.active_file_path(cx), Some(doc_path.as_path()));
-        assert_eq!(
-            ws.project_panel().read(cx).root_dir(),
-            Some(temp_dir.as_path())
-        );
-
-        ws.focus_active_editor(window, cx);
+        let focus_handle = {
+            let ws = app.read(cx).workspace().read(cx);
+            assert_eq!(ws.root_dir(), Some(temp_dir.as_path()));
+            assert_eq!(ws.tab_count(), 1);
+            assert_eq!(ws.active_file_path(cx), Some(doc_path.as_path()));
+            assert_eq!(
+                ws.project_panel().read(cx).root_dir(),
+                Some(temp_dir.as_path())
+            );
+            ws.active_focus_handle(cx)
+        };
+        window.focus(&focus_handle, cx);
     });
     cx.run_until_parked();
 
@@ -754,10 +757,12 @@ fn test_clear_recent_workspaces_action() {
 
     // Focus workspace and dispatch ClearRecentWorkspaces action
     cx.update(|window, cx| {
-        app.read(cx)
+        let focus_handle = app
+            .read(cx)
             .workspace()
             .read(cx)
-            .focus_active_editor(window, cx);
+            .active_focus_handle(cx);
+        window.focus(&focus_handle, cx);
         window.dispatch_action(ClearRecentWorkspaces.boxed_clone(), cx);
     });
     cx.run_until_parked();
@@ -1803,6 +1808,7 @@ fn test_project_panel_trash_and_delete_confirm_modal() {
                     key_char: None,
                 },
                 is_held: false,
+                prefer_character_input: false,
             };
             panel.handle_key_down(&event, window, cx);
         });
@@ -1851,6 +1857,7 @@ fn test_project_panel_trash_and_delete_confirm_modal() {
                     key_char: None,
                 },
                 is_held: false,
+                prefer_character_input: false,
             };
             panel.handle_key_down(&event, window, cx);
         });
@@ -1945,6 +1952,7 @@ fn test_project_panel_file_item_blur_and_deselection() {
                     key_char: None,
                 },
                 is_held: false,
+                prefer_character_input: false,
             };
             panel.handle_key_down(&event, window, cx);
         });
@@ -1973,6 +1981,7 @@ fn test_project_panel_file_item_blur_and_deselection() {
                     key_char: None,
                 },
                 is_held: false,
+                prefer_character_input: false,
             };
             // First Escape closes menu, preserves selection
             panel.handle_key_down(&event, window, cx);
@@ -3405,7 +3414,7 @@ fn test_set_render_mode_action_targets_active_editor() {
     });
     cx.update(|window, cx| {
         let handle = editor_entity.read(cx).focus_handle(cx);
-        window.focus(&handle);
+        window.focus(&handle, cx);
     });
 
     // The mode travels in the action parameter; the handler must forward it to the active editor.
@@ -3759,7 +3768,7 @@ fn mount_focused_panel<'a>(
 /// `open_folder` hands focus to the editor of the file it opens; take it back for the panel.
 fn refocus_panel(cx: &mut gpui::VisualTestContext, panel: &gpui::Entity<ProjectPanel>) {
     let focus_handle = cx.update(|_window, cx| panel.read(cx).focus_handle(cx));
-    cx.update(|window, _cx| window.focus(&focus_handle));
+    cx.update(|window, cx| window.focus(&focus_handle, cx));
     cx.run_until_parked();
 }
 
@@ -5311,7 +5320,7 @@ fn test_collocated_mode_keyboard_shortcuts_and_external_index_prunes_expansion()
             panel.set_selected_path(Some(bundle.clone()), cx);
         });
         let fh = panel.read(cx).focus_handle(cx);
-        window.focus(&fh);
+        window.focus(&fh, cx);
         panel
     });
     cx.run_until_parked();
@@ -5334,7 +5343,7 @@ fn test_collocated_mode_keyboard_shortcuts_and_external_index_prunes_expansion()
     // Refocus panel then Ctrl+X fills Cut clipboard, Ctrl+Delete opens collocated delete modal
     cx.update(|window, cx| {
         let fh = panel_entity.read(cx).focus_handle(cx);
-        window.focus(&fh);
+        window.focus(&fh, cx);
     });
     cx.simulate_keystrokes("secondary-x");
     cx.run_until_parked();

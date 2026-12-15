@@ -1,6 +1,6 @@
 use std::fs;
 
-use gpui::{ScrollDelta, ScrollWheelEvent, TestAppContext, px};
+use gpui::{ScrollDelta, ScrollEvent, TestAppContext, px};
 use inviscid::app::Workspace;
 use inviscid::app::workspace::{DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
 use inviscid::buffer::{Position, SourceLine};
@@ -70,7 +70,7 @@ fn outline_tracks_active_document_and_jumps_to_heading() {
     let second_heading_y = editor.read_with(cx, |editor, _| {
         editor.layout_snapshot().metrics.top(2).unwrap()
     });
-    let wheel_event = ScrollWheelEvent {
+    let wheel_event = ScrollEvent {
         delta: ScrollDelta::Pixels(gpui::Point::new(px(0.0), -second_heading_y)),
         ..Default::default()
     };

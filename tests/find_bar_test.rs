@@ -31,7 +31,7 @@ fn mount_editor<'a>(
     let buffer = TextBuffer::from_str(text, None);
     let (editor, cx) = tcx.add_window_view(|_window, cx| Editor::new_with_buffer(buffer, cx));
     let focus = cx.update(|_window, cx| editor.read(cx).focus_handle(cx));
-    cx.update(|window, _| window.focus(&focus));
+    cx.update(|window, cx| window.focus(&focus, cx));
     cx.run_until_parked();
     (editor, cx)
 }

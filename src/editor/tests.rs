@@ -34,7 +34,7 @@ fn idle_frames_do_not_scan_offscreen_rows(cx: &mut gpui::TestAppContext) {
         super::Editor::new_with_buffer(crate::buffer::TextBuffer::from_str(&text, None), cx)
     });
     cx.update(|window, cx| {
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     let before = editor.read_with(cx, |ed, _| ed.layout_stats.get());
     for _ in 0..20 {
@@ -3196,7 +3196,7 @@ fn assert_rope_scroll_frames_do_not_copy_document(
     // Settle the viewport and window text system before checking cache reuse.
     cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
 
     for fraction in [0.0, 0.5, 1.0, 0.5, 0.0] {
@@ -3209,7 +3209,7 @@ fn assert_rope_scroll_frames_do_not_copy_document(
                 (editor.buffer.full_line_materializations(), layout)
             });
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             let editor = editor.read(cx);
             assert!(editor.viewport_bounds.size.height > px(0.0));
             assert!(!editor.layout_snapshot().parsed_lines.is_empty());
@@ -3260,7 +3260,7 @@ fn scroll_frames_prepare_only_viewport_text(cx: &mut gpui::TestAppContext) {
                 editor.invalidate_layout_cache();
             });
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
         });
         cx.update(|window, cx| {
             let visible_lines = editor.update(cx, |editor, _| {
@@ -3275,7 +3275,7 @@ fn scroll_frames_prepare_only_viewport_text(cx: &mut gpui::TestAppContext) {
             let measured_before = editor.read(cx).layout_stats.get().lines_measured;
             preparation_metrics::reset();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             let calls = preparation_metrics::calls();
             let newly_measured = editor.read(cx).layout_stats.get().lines_measured - measured_before;
             assert!(calls > 0);
@@ -4130,7 +4130,11 @@ fn test_line_wrapper_matches_shape_text_across_widths(cx: &mut gpui::TestAppCont
                 let test_w = px(w_val as f32);
                 let mut w_seg = ts.line_wrapper(font.clone(), typo.font_size);
                 let wrapper_count = w_seg
-                    .wrap_line(&[gpui::LineFragment::text(&vis_text)], test_w)
+                    .wrap_line(
+                        &[gpui::LineFragment::text(&vis_text)],
+                        test_w,
+                        gpui::IndentAdjustment::default(),
+                    )
                     .count()
                     + 1;
                 let shaped = window
@@ -4441,7 +4445,7 @@ fn heading_enter_keeps_source_block_separators_across_modes(cx: &mut gpui::TestA
         editor.update(cx, |ed, cx| {
             ed.set_render_mode(RenderMode::LivePreview, cx);
             ed.buffer.set_cursor(Position::new(SourceLine::new(0), 2));
-            window.focus(&ed.focus_handle);
+            window.focus(&ed.focus_handle, cx);
         });
     });
     cx.run_until_parked();
@@ -4510,9 +4514,9 @@ fn ime_cancel_does_not_swallow_next_independent_backspace(cx: &mut gpui::TestApp
         super::Editor::new_with_buffer(TextBuffer::from_str("# 参考", None), cx)
     });
     cx.update(|window, cx| {
-        editor.update(cx, |ed, _cx| {
+        editor.update(cx, |ed, cx| {
             ed.buffer.set_cursor(Position::new(SourceLine::new(0), 4));
-            window.focus(&ed.focus_handle);
+            window.focus(&ed.focus_handle, cx);
         });
     });
     cx.run_until_parked();
@@ -4633,7 +4637,7 @@ fn test_code_block_incremental_edit_and_syntax_cache_invalidation(cx: &mut gpui:
     use crate::syntax::registry::register_global_wasm_grammar;
     use crate::syntax::token::SyntaxToken;
 
-    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.read();
+    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.write();
     let wasm_bytes = include_bytes!("../../tests/fixtures/tree-sitter-json.wasm");
     register_global_wasm_grammar("json", wasm_bytes, None)
         .expect("Failed to register JSON WASM grammar");
@@ -4687,7 +4691,7 @@ fn test_quoted_code_block_incremental_edit_matches_full_rebuild(cx: &mut gpui::T
     use crate::syntax::registry::register_global_wasm_grammar;
     use gpui::{AppContext, Bounds, point, px, size};
 
-    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.read();
+    let _syntax_lock = crate::syntax::registry::TEST_GLOBAL_SYNTAX_LOCK.write();
     let wasm_bytes = include_bytes!("../../tests/fixtures/tree-sitter-json.wasm");
     register_global_wasm_grammar("json", wasm_bytes, None)
         .expect("Failed to register JSON WASM grammar");
@@ -5029,12 +5033,17 @@ fn async_save_preserves_mid_save_edits_and_rejects_unnotified_disk_conflicts(
 
 #[gpui::test]
 fn test_file_watcher_detects_atomic_external_replacement(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let test_file = temp_dir.path().join("watched.md");
     std::fs::write(&test_file, "before").unwrap();
 
     let (editor, cx) =
         cx.add_window_view(|_window, cx| super::Editor::new_with_path(test_file.clone(), cx));
+    cx.run_until_parked();
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, cx| ed.start_file_watcher_for_test(cx));
+    });
     cx.run_until_parked();
 
     crate::fs::atomic_write(&test_file, "after").unwrap();
@@ -5053,11 +5062,15 @@ fn test_file_watcher_detects_atomic_external_replacement(cx: &mut gpui::TestAppC
         updated,
         "the watcher should reload a clean editor after replacement"
     );
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, _| ed.file_watch_task = None);
+    });
+    cx.run_until_parked();
 }
 
 #[gpui::test]
 fn test_scrollbar_bottom_matches_wheel_max_scroll(cx: &mut gpui::TestAppContext) {
-    use gpui::{Bounds, Point, ScrollDelta, ScrollWheelEvent, point, px, size};
+    use gpui::{Bounds, Point, ScrollDelta, ScrollEvent, point, px, size};
 
     let content = (0..100)
         .map(|i| format!("Line content number {}", i))
@@ -5089,7 +5102,7 @@ fn test_scrollbar_bottom_matches_wheel_max_scroll(cx: &mut gpui::TestAppContext)
             ed.scroll.set_direct(metrics.max_scroll, metrics.max_scroll);
             assert_eq!(ed.scroll.current_scroll_top, metrics.max_scroll);
 
-            let wheel_event = ScrollWheelEvent {
+            let wheel_event = ScrollEvent {
                 delta: ScrollDelta::Lines(Point::new(0.0, -3.0)),
                 ..Default::default()
             };
@@ -5114,7 +5127,7 @@ fn test_scrollbar_bottom_matches_wheel_max_scroll(cx: &mut gpui::TestAppContext)
             assert!(total_h < track_h);
             assert_eq!(ed.get_max_scroll_top(), px(0.0));
 
-            let wheel_event = ScrollWheelEvent {
+            let wheel_event = ScrollEvent {
                 delta: ScrollDelta::Lines(Point::new(0.0, -3.0)),
                 ..Default::default()
             };
@@ -5894,7 +5907,7 @@ fn switching_theme_polarity_rerenders_mermaid_for_new_theme(cx: &mut gpui::TestA
         cx.set_global(crate::theme::ThemeManager::from_config(&light_config));
         cx.set_global(light_config);
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
 
@@ -6441,7 +6454,7 @@ fn test_painted_line_geometry_cache_math_hits_and_invalidation(cx: &mut gpui::Te
         let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
         ed.buffer_mut()
             .set_cursor(Position::new(SourceLine::new(2), 0));
-        window.focus(&ed.focus_handle);
+        window.focus(&ed.focus_handle, cx);
         ed
     });
     cx.run_until_parked();
@@ -6580,7 +6593,7 @@ fn test_multiline_math_block_split_pane_layout_and_hit_testing(cx: &mut gpui::Te
         let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
         ed.buffer_mut()
             .set_cursor(Position::new(SourceLine::new(2), 0));
-        window.focus(&ed.focus_handle);
+        window.focus(&ed.focus_handle, cx);
         ed
     });
     cx.run_until_parked();
@@ -6705,7 +6718,7 @@ fn test_single_click_in_expanded_math_block_preserves_column_via_mouse_down(
         let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
         ed.buffer_mut()
             .set_cursor(Position::new(SourceLine::new(2), 0));
-        window.focus(&ed.focus_handle);
+        window.focus(&ed.focus_handle, cx);
         ed
     });
     cx.run_until_parked();
@@ -6798,7 +6811,7 @@ fn steady_and_blink_redraws_perform_zero_reshapes(cx: &mut gpui::TestAppContext)
     cx.simulate_resize(size(px(800.0), px(500.0)));
 
     cx.update(|window, cx| {
-        editor.update(cx, |ed, _| {
+        let focus_handle = editor.update(cx, |ed, _| {
             ed.render_mode = super::RenderMode::LivePreview;
             ed.has_explicit_render_mode = true;
             ed.buffer_mut().set_selection(Selection {
@@ -6806,10 +6819,11 @@ fn steady_and_blink_redraws_perform_zero_reshapes(cx: &mut gpui::TestAppContext)
                 head: Position::new(SourceLine::new(2), 6),
             });
             ed.cursor_opacity = 1.0;
-            window.focus(&ed.focus_handle);
+            ed.focus_handle.clone()
         });
+        window.focus(&focus_handle, cx);
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
 
     cx.read(|cx| {
@@ -6820,7 +6834,7 @@ fn steady_and_blink_redraws_perform_zero_reshapes(cx: &mut gpui::TestAppContext)
     cx.update(|window, cx| {
         preparation_metrics::reset();
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         assert_eq!(
             preparation_metrics::calls(),
             0,
@@ -6836,7 +6850,7 @@ fn steady_and_blink_redraws_perform_zero_reshapes(cx: &mut gpui::TestAppContext)
             });
             preparation_metrics::reset();
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             assert_eq!(
                 preparation_metrics::calls(),
                 0,
@@ -6855,7 +6869,7 @@ fn steady_and_blink_redraws_perform_zero_reshapes(cx: &mut gpui::TestAppContext)
         });
         preparation_metrics::reset();
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         assert_eq!(
             preparation_metrics::calls(),
             0,
@@ -6873,7 +6887,7 @@ fn steady_and_blink_redraws_perform_zero_reshapes(cx: &mut gpui::TestAppContext)
         });
         preparation_metrics::reset();
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         let calls = preparation_metrics::calls();
         assert!(
             calls <= 2,
@@ -6894,15 +6908,16 @@ fn single_line_edit_evicts_only_edited_line_from_shaped_row_cache(cx: &mut gpui:
     cx.simulate_resize(size(px(800.0), px(400.0)));
 
     let rev0 = cx.update(|window, cx| {
-        editor.update(cx, |ed, _| {
+        let focus_handle = editor.update(cx, |ed, _| {
             ed.render_mode = super::RenderMode::LivePreview;
             ed.has_explicit_render_mode = true;
             ed.buffer_mut()
                 .set_cursor(Position::new(SourceLine::new(2), 4));
-            window.focus(&ed.focus_handle);
+            ed.focus_handle.clone()
         });
+        window.focus(&focus_handle, cx);
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         let ed = editor.read(cx);
         let rev0 = ed.buffer().revision();
         for line in 0..6 {
@@ -7166,7 +7181,7 @@ fn test_external_image_drag_drop_indicator_and_insertion(cx: &mut gpui::TestAppC
         let content = "Paragraph one\n\n```rust\nlet a = 1;\nlet b = 2;\n```\n\nParagraph two";
         let buf = TextBuffer::from_str(content, Some(doc_path.clone()));
         let ed = Editor::new_with_buffer(buf, cx);
-        window.focus(&ed.focus_handle);
+        window.focus(&ed.focus_handle, cx);
         ed
     });
     cx.run_until_parked();
@@ -7328,7 +7343,7 @@ fn test_unsaved_doc_blocks_relative_asset_dir_and_allows_absolute(cx: &mut gpui:
     let (editor, cx) = cx.add_window_view(|window, cx| {
         let buf = TextBuffer::from_str("Draft text", None);
         let ed = Editor::new_with_buffer(buf, cx);
-        window.focus(&ed.focus_handle);
+        window.focus(&ed.focus_handle, cx);
         ed
     });
     cx.run_until_parked();
@@ -7521,7 +7536,8 @@ fn test_read_only_editor_allows_cursor_navigation_and_selection_without_mutating
     cx.run_until_parked();
 
     cx.update(|window, cx| {
-        window.focus(&editor.focus_handle(cx));
+        let handle = editor.focus_handle(cx);
+        window.focus(&handle, cx);
     });
     cx.run_until_parked();
 
@@ -7732,7 +7748,7 @@ fn editor_restarts_cursor_blink_when_regaining_focus(cx: &mut gpui::TestAppConte
     // Regaining focus without clicking or typing restarts cursor visibility and blink.
     cx.update(|window, cx| {
         let handle = editor.read(cx).focus_handle.clone();
-        window.focus(&handle);
+        window.focus(&handle, cx);
     });
     cx.run_until_parked();
 
@@ -7742,8 +7758,8 @@ fn editor_restarts_cursor_blink_when_regaining_focus(cx: &mut gpui::TestAppConte
     });
 
     // Losing focus stops blink again.
-    cx.update(|window, _| {
-        window.blur();
+    cx.update(|window, cx| {
+        window.blur(cx);
     });
     cx.run_until_parked();
 
@@ -7758,7 +7774,7 @@ fn editor_restarts_cursor_blink_when_regaining_focus(cx: &mut gpui::TestAppConte
         config.cursor_blink = false;
         cx.set_global(config);
         let handle = editor.read(cx).focus_handle.clone();
-        window.focus(&handle);
+        window.focus(&handle, cx);
     });
     cx.run_until_parked();
 
@@ -7811,15 +7827,16 @@ fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::
     });
 
     cx.update(|window, cx| {
-        editor.update(cx, |ed, _| {
+        let focus_handle = editor.update(cx, |ed, _| {
             ed.render_mode = super::RenderMode::LivePreview;
             ed.has_explicit_render_mode = true;
             ed.buffer_mut()
                 .set_cursor(Position::new(row2, cell1_end_col));
-            window.focus(&ed.focus_handle);
+            ed.focus_handle.clone()
         });
+        window.focus(&focus_handle, cx);
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
     });
 
     // Verify painted cell geometry is recorded for every cell (including wrapped & empty cells)
@@ -7900,7 +7917,7 @@ fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::
                 .set_cursor(Position::new(row2, cell2_end_col));
         });
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         editor.update(cx, |ed, cx| {
             let vp = ed.viewport_bounds_val();
             let c2 = ed
@@ -7928,7 +7945,7 @@ fn table_cell_ime_bounds_match_painted_cell_geometry_and_preedit(cx: &mut gpui::
                 .set_cursor(Position::new(row3, empty_cell0_col));
         });
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         editor.update(cx, |ed, cx| {
             let vp = ed.viewport_bounds_val();
             let c0 = ed
@@ -8097,12 +8114,12 @@ fn clicking_tall_table_and_wrapped_paragraph_keeps_scroll_stable_without_flash_o
 
     // 1. Place cursor outside the tall table and scroll all the way to the bottom.
     let (scroll_before, max_scroll_before, click_point) = cx.update(|window, cx| {
-        editor.update(cx, |ed, _| {
+        editor.update(cx, |ed, cx| {
             ed.buffer_mut().set_cursor(Position::new(outside_line, 0));
-            window.focus(&ed.focus_handle);
+            window.focus(&ed.focus_handle, cx);
         });
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
 
         let (scroll_before, max_scroll_before, click_point) = editor.update(cx, |ed, _| {
             ed.prepare_viewport_layout();
@@ -8124,7 +8141,7 @@ fn clicking_tall_table_and_wrapped_paragraph_keeps_scroll_stable_without_flash_o
             (ed.scroll.current_scroll_top, max_scroll, click_pt)
         });
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         (scroll_before, max_scroll_before, click_point)
     });
 
@@ -8196,7 +8213,7 @@ fn clicking_tall_table_and_wrapped_paragraph_keeps_scroll_stable_without_flash_o
     para_cx.simulate_resize(size(px(600.0), px(400.0)));
     para_cx.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         para_ed.update(cx, |ed, _| {
             let end_col = ed.buffer().line_len(SourceLine::new(0));
             ed.buffer_mut()
@@ -8246,7 +8263,7 @@ fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(cx: &mut gpu
     // the top of the viewport (comfortably visible, > 60px below top edge, with plenty
     // of tall table row below and before max_scroll).
     let scroll_before = cx.update(|window, cx| {
-        let col1_end = editor.update(cx, |ed, _| {
+        let col1_end = editor.update(cx, |ed, cx| {
             let layout = ed.layout_snapshot();
             let row = layout.parsed_lines.row(table_row.index()).unwrap();
             let crate::markdown::BlockKind::Table { cells, .. } = &row.kind else {
@@ -8254,12 +8271,12 @@ fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(cx: &mut gpu
             };
             let end_col = cells[0].col_range.1;
             ed.buffer_mut().set_cursor(Position::new(table_row, end_col));
-            window.focus(&ed.focus_handle);
+            window.focus(&ed.focus_handle, cx);
             end_col
         });
         assert!(col1_end > 0);
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
 
         let scroll_before = editor.update(cx, |ed, _| {
             ed.prepare_viewport_layout();
@@ -8275,7 +8292,7 @@ fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(cx: &mut gpu
             ed.scroll.current_scroll_top
         });
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         scroll_before
     });
 
@@ -8285,7 +8302,7 @@ fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(cx: &mut gpu
             ed.replace_and_mark_text_in_range(None, "ba", Some(2..2), window, cx);
         });
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         editor.update(cx, |ed, _| {
             assert!(
                 (ed.scroll.current_scroll_top - scroll_before).abs() <= px(1.0),
@@ -8308,7 +8325,7 @@ fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(cx: &mut gpu
             ed.replace_text_in_range(None, "哈哈", window, cx);
         });
         window.refresh();
-        window.draw(cx).clear();
+        window.draw(cx).clear(cx);
         editor.update(cx, |ed, _| {
             assert!(
                 (ed.scroll.current_scroll_top - scroll_before).abs() <= px(1.0),
@@ -8331,7 +8348,7 @@ fn ime_typing_and_backspace_in_tall_table_cell_do_not_jump_viewport(cx: &mut gpu
                 });
             });
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             editor.update(cx, |ed, _| {
                 assert!(
                     (ed.scroll.current_scroll_top - scroll_before).abs() <= px(1.0),
@@ -8369,7 +8386,7 @@ fn test_blockquote_up_arrow_skips_collapsed_separator_without_phantom_line(
                     origin: point(px(0.0), px(0.0)),
                     size: size(px(800.0), px(600.0)),
                 };
-                window.focus(&ed.focus_handle);
+                window.focus(&ed.focus_handle, cx);
                 ed.buffer_mut()
                     .set_cursor(Position::new(SourceLine::new(2), 4));
                 ed.invalidate_layout_cache();
@@ -8440,7 +8457,7 @@ fn inline_math_atoms_wrap_atomically_and_render_at_consistent_scale(cx: &mut gpu
         let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
         ed.buffer_mut()
             .set_cursor(Position::new(SourceLine::new(2), 0));
-        window.focus(&ed.focus_handle);
+        window.focus(&ed.focus_handle, cx);
         ed
     });
     cx.run_until_parked();
@@ -8829,7 +8846,7 @@ fn test_mixed_flow_render_live_and_click_to_edit_gpui(cx: &mut gpui::TestAppCont
         let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
         ed.buffer_mut()
             .set_cursor(Position::new(SourceLine::new(0), 0));
-        window.focus(&ed.focus_handle);
+        window.focus(&ed.focus_handle, cx);
         ed
     });
     cx.run_until_parked();
@@ -8982,14 +8999,19 @@ fn test_compute_content_width_for_presets() {
         px((f32::from(px(860.0) - pad) * (24.0 / 15.0)).round())
     );
     assert_eq!(
-        compute_content_width_for(px(1000.0), RenderMode::LivePreview, EditorWidth::Standard, 24.0),
+        compute_content_width_for(
+            px(1000.0),
+            RenderMode::LivePreview,
+            EditorWidth::Standard,
+            24.0
+        ),
         px(1000.0) - pad
     );
 }
 
 #[gpui::test]
 fn test_ctrl_wheel_zooms_editor_font_size_without_scrolling(cx: &mut gpui::TestAppContext) {
-    use gpui::{Bounds, Modifiers, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px, size};
+    use gpui::{Bounds, Modifiers, Point, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
 
     cx.update(|cx| {
         cx.set_global(crate::config::AppConfig::default());
@@ -9016,7 +9038,7 @@ fn test_ctrl_wheel_zooms_editor_font_size_without_scrolling(cx: &mut gpui::TestA
 
             // Ctrl + wheel up (Lines > 0) zooms in once without scrolling.
             let handled = ed.handle_scroll_wheel(
-                &ScrollWheelEvent {
+                &ScrollEvent {
                     delta: ScrollDelta::Lines(Point::new(0.0, 3.0)),
                     modifiers: Modifiers {
                         control: true,
@@ -9037,7 +9059,7 @@ fn test_ctrl_wheel_zooms_editor_font_size_without_scrolling(cx: &mut gpui::TestA
 
             // Ctrl + wheel down (Lines < 0) zooms out once.
             let handled_down = ed.handle_scroll_wheel(
-                &ScrollWheelEvent {
+                &ScrollEvent {
                     delta: ScrollDelta::Lines(Point::new(0.0, -3.0)),
                     modifiers: Modifiers {
                         control: true,
@@ -9053,7 +9075,7 @@ fn test_ctrl_wheel_zooms_editor_font_size_without_scrolling(cx: &mut gpui::TestA
 
             // Sub-threshold pixel wheel deltas accumulate until crossing 24px.
             ed.handle_scroll_wheel(
-                &ScrollWheelEvent {
+                &ScrollEvent {
                     delta: ScrollDelta::Pixels(Point::new(px(0.0), px(12.0))),
                     modifiers: Modifiers {
                         control: true,
@@ -9066,7 +9088,7 @@ fn test_ctrl_wheel_zooms_editor_font_size_without_scrolling(cx: &mut gpui::TestA
             );
             assert_eq!(ed.font_size, 15.0);
             ed.handle_scroll_wheel(
-                &ScrollWheelEvent {
+                &ScrollEvent {
                     delta: ScrollDelta::Pixels(Point::new(px(0.0), px(14.0))),
                     modifiers: Modifiers {
                         control: true,
@@ -9081,7 +9103,7 @@ fn test_ctrl_wheel_zooms_editor_font_size_without_scrolling(cx: &mut gpui::TestA
 
             // Regular wheel without Ctrl scrolls normally and does not zoom.
             let handled_plain = ed.handle_scroll_wheel(
-                &ScrollWheelEvent {
+                &ScrollEvent {
                     delta: ScrollDelta::Lines(Point::new(0.0, -3.0)),
                     modifiers: Modifiers::default(),
                     touch_phase: TouchPhase::Moved,

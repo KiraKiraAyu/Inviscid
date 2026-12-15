@@ -128,7 +128,7 @@ fn test_settings_window_focus_and_activation() {
     cx.run_until_parked();
 
     cx.update(|window, cx| {
-        settings.read(cx).focus(window);
+        settings.update(cx, |s, cx| s.focus(window, cx));
         window.activate_window();
         let handle = settings.read(cx).focus_handle(cx);
         assert!(handle.is_focused(window));
@@ -228,7 +228,7 @@ fn test_settings_window_titlebar_window_controls_and_close() {
 
     // Verify settings window focus and rendering with native window controls
     cx.update(|window, cx| {
-        settings.read(cx).focus(window);
+        settings.update(cx, |s, cx| s.focus(window, cx));
         let handle = settings.read(cx).focus_handle(cx);
         assert!(handle.is_focused(window));
     });
@@ -250,7 +250,7 @@ fn test_settings_window_titlebar_drag_and_focus_isolation() {
 
     // Focus the settings window
     cx.update(|window, cx| {
-        settings.read(cx).focus(window);
+        settings.update(cx, |s, cx| s.focus(window, cx));
         let handle = settings.read(cx).focus_handle(cx);
         assert!(handle.is_focused(window));
     });

@@ -32,7 +32,8 @@ fn titlebar_clicks_allow_native_drag_without_changing_focus() {
                 let workspace = app.read(cx).workspace().clone();
                 workspace.update(cx, |workspace, cx| workspace.new_tab(cx));
                 let editor = workspace.read(cx).active_editor().unwrap().clone();
-                window.focus(&editor.focus_handle(cx));
+                let focus_handle = editor.focus_handle(cx);
+                window.focus(&focus_handle, cx);
             });
             cx.run_until_parked();
         }
@@ -73,7 +74,7 @@ fn menus_switch_on_hover_without_editor_focus() {
         app.update(cx, |app, cx| {
             app.set_active_menu(Some(ActiveMenu::Inviscid), cx)
         });
-        window.blur();
+        window.blur(cx);
     });
     cx.run_until_parked();
 
@@ -112,7 +113,7 @@ fn menu_commands_execute_without_editor_focus() {
         app.update(cx, |app, cx| {
             app.set_active_menu(Some(ActiveMenu::File), cx)
         });
-        window.blur();
+        window.blur(cx);
     });
     cx.run_until_parked();
     let position = cx.debug_bounds("menu_item_New Tab").unwrap().center();
@@ -167,7 +168,8 @@ fn menu_redraws_preserve_editor_focus_and_edit_commands() {
         let workspace = app.read(cx).workspace().clone();
         workspace.update(cx, |workspace, cx| workspace.new_tab(cx));
         let editor = workspace.read(cx).active_editor().unwrap().clone();
-        window.focus(&editor.focus_handle(cx));
+        let focus_handle = editor.focus_handle(cx);
+        window.focus(&focus_handle, cx);
         editor.update(cx, |editor, cx| {
             editor.replace_text_in_range(None, "sample", window, cx);
         });
@@ -249,7 +251,7 @@ fn test_gpui_window_action_dispatch_and_buffer_mutation() {
     cx.run_until_parked();
 
     let focus_handle = cx.update(|_window, cx| editor.read(cx).focus_handle(cx));
-    cx.update(|window, _| window.focus(&focus_handle));
+    cx.update(|window, cx| window.focus(&focus_handle, cx));
     cx.run_until_parked();
 
     let (chars, cursor) = cx.update(|_window, cx| {
@@ -339,7 +341,7 @@ fn test_gpui_focus_management_and_window_lifecycle() {
             .focus_handle(cx)
     });
 
-    cx.update(|window, _| window.focus(&editor_focus));
+    cx.update(|window, cx| window.focus(&editor_focus, cx));
     cx.run_until_parked();
     cx.update(|window, _| assert!(editor_focus.is_focused(window)));
 
@@ -397,7 +399,8 @@ fn test_gpui_focus_management_and_window_lifecycle() {
 
     cx.update(|window, cx| {
         let ws = app.read(cx).workspace().clone();
-        ws.read(cx).focus_active_editor(window, cx);
+        let focus_handle = ws.read(cx).active_focus_handle(cx);
+        window.focus(&focus_handle, cx);
     });
     cx.run_until_parked();
     cx.update(|window, _| assert!(tab1_focus.is_focused(window)));
@@ -408,7 +411,8 @@ fn test_gpui_focus_management_and_window_lifecycle() {
     });
     cx.update(|window, cx| {
         let ws = app.read(cx).workspace().clone();
-        ws.read(cx).focus_active_editor(window, cx);
+        let focus_handle = ws.read(cx).active_focus_handle(cx);
+        window.focus(&focus_handle, cx);
     });
     cx.run_until_parked();
 
@@ -564,7 +568,8 @@ fn test_window_action_dispatch_and_menu_bypass() {
     cx.run_until_parked();
     cx.update(|window, cx| {
         let ws = app.read(cx).workspace().clone();
-        ws.read(cx).focus_active_editor(window, cx);
+        let focus_handle = ws.read(cx).active_focus_handle(cx);
+        window.focus(&focus_handle, cx);
     });
     cx.run_until_parked();
 
@@ -603,7 +608,7 @@ fn test_editor_cursor_blink_lifecycle_on_focus_and_blur() {
     // 2. When focused: starts blink task and sets opacity to 1.0
     let focus_handle = cx.update(|_window, cx| editor.read(cx).focus_handle(cx));
     cx.update(|window, cx| {
-        window.focus(&focus_handle);
+        window.focus(&focus_handle, cx);
         editor.update(cx, |ed, cx| ed.on_focus(cx));
     });
     cx.run_until_parked();
