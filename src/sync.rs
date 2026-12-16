@@ -269,7 +269,8 @@ impl futures::Stream for VersionReceiver {
             let mut wakers = self.state.wakers.lock();
             let should_insert = match wakers.get(&self.id) {
                 Some(existing) => {
-                    !existing.waker.will_wake(cx.waker()) || existing.affinity != self.thread_affinity
+                    !existing.waker.will_wake(cx.waker())
+                        || existing.affinity != self.thread_affinity
                 }
                 None => true,
             };

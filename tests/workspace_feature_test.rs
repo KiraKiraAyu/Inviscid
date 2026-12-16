@@ -757,11 +757,7 @@ fn test_clear_recent_workspaces_action() {
 
     // Focus workspace and dispatch ClearRecentWorkspaces action
     cx.update(|window, cx| {
-        let focus_handle = app
-            .read(cx)
-            .workspace()
-            .read(cx)
-            .active_focus_handle(cx);
+        let focus_handle = app.read(cx).workspace().read(cx).active_focus_handle(cx);
         window.focus(&focus_handle, cx);
         window.dispatch_action(ClearRecentWorkspaces.boxed_clone(), cx);
     });

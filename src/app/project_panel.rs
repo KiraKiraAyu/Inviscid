@@ -2033,14 +2033,8 @@ mod tests {
         // Probe: the host caps the panel at 120px, so 40 entries must overflow the scroll area.
         // Without a real non-zero max_offset `handle_scroll_wheel` would bail out early and
         // this test would be vacuous.
-        let max_scroll = cx.update(|_window, cx| {
-            host.read(cx)
-                .panel
-                .read(cx)
-                .scroll_handle()
-                .max_offset()
-                .y
-        });
+        let max_scroll =
+            cx.update(|_window, cx| host.read(cx).panel.read(cx).scroll_handle().max_offset().y);
         assert!(
             max_scroll > px(0.0),
             "file tree must overflow the 120px host viewport, got max_offset = {max_scroll:?}"

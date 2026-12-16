@@ -1,6 +1,5 @@
 use gpui::{
-    Context, IntoElement, Modifiers, ParentElement, Point, Render, Styled, TestAppContext, div,
-    px,
+    Context, IntoElement, Modifiers, ParentElement, Point, Render, Styled, TestAppContext, div, px,
 };
 use inviscid::config::AppConfig;
 use inviscid::theme::ThemeManager;

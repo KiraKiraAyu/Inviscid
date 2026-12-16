@@ -584,7 +584,10 @@ mod tests {
             })
         });
         cx.cx.run_until_parked();
-        assert_eq!(cx.foreground_executor().block_test(cancel_task), QuitOutcome::Cancelled);
+        assert_eq!(
+            cx.foreground_executor().block_test(cancel_task),
+            QuitOutcome::Cancelled
+        );
         assert!(cx.cx.read(|cx| win1_handle.read(cx).is_ok()));
         assert_eq!(std::fs::read_to_string(&file_path1).unwrap(), "initial");
 
@@ -596,7 +599,10 @@ mod tests {
             })
         });
         cx.cx.run_until_parked();
-        assert_eq!(cx.foreground_executor().block_test(save_task), QuitOutcome::Proceeded);
+        assert_eq!(
+            cx.foreground_executor().block_test(save_task),
+            QuitOutcome::Proceeded
+        );
         assert!(cx.cx.read(|cx| win1_handle.read(cx).is_err()));
         assert!(cx.cx.read(|cx| win2_handle.read(cx).is_ok()));
         assert!(
