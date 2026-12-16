@@ -142,6 +142,8 @@ struct StructureSummary {
     quote_flow: QuoteFlow,
     last_non_blank: [[usize; 2]; BlockState::COUNT],
     outline_markers: usize,
+    long_fences: usize,
+    fence_closes: usize,
 }
 
 impl Item for StructureLine {
@@ -169,12 +171,18 @@ impl Item for StructureLine {
                 *slot = usize::from(!is_blank) * self.count;
             }
         }
+        let long_fences =
+            usize::from(self.raw.fence_ticks > 3 || self.projected.fence_ticks > 3) * self.count;
+        let fence_closes =
+            usize::from(self.raw.is_fence_close || self.projected.is_fence_close) * self.count;
         StructureSummary {
             lines: self.count,
             parser,
             quote_flow,
             last_non_blank,
             outline_markers: usize::from(is_outline_marker),
+            long_fences,
+            fence_closes,
         }
     }
 }
@@ -199,6 +207,8 @@ impl ContextLessSummary for StructureSummary {
         self.lines += other.lines;
         self.parser.append(&other.parser);
         self.outline_markers += other.outline_markers;
+        self.long_fences += other.long_fences;
+        self.fence_closes += other.fence_closes;
     }
 }
 
@@ -246,6 +256,22 @@ impl<'a> SeekTarget<'a, StructureSummary, StructureSummary> for PrefixSeek {
     }
 }
 
+struct LongFenceSeek(usize);
+
+impl<'a> SeekTarget<'a, StructureSummary, StructureSummary> for LongFenceSeek {
+    fn cmp(&self, location: &StructureSummary, (): ()) -> Ordering {
+        Ord::cmp(&self.0, &location.long_fences)
+    }
+}
+
+struct FenceCloseSeek(usize);
+
+impl<'a> SeekTarget<'a, StructureSummary, StructureSummary> for FenceCloseSeek {
+    fn cmp(&self, location: &StructureSummary, (): ()) -> Ordering {
+        Ord::cmp(&self.0, &location.fence_closes)
+    }
+}
+
 /// Paired O(log N) index of fenced code blocks, math blocks, quote prefixes,
 /// and blank separator runs. Unclosed opening delimiters are neutralized so
 /// only closed blocks take effect.
@@ -253,6 +279,7 @@ impl<'a> SeekTarget<'a, StructureSummary, StructureSummary> for PrefixSeek {
 pub(crate) struct StructureIndex {
     tree: SumTree<StructureLine>,
     effective_tree: Option<SumTree<StructureLine>>,
+    suppressed_line: Option<usize>,
     #[cfg(test)]
     pub(super) classified_lines: usize,
 }
@@ -292,11 +319,15 @@ fn neutralize_line(tree: &SumTree<StructureLine>, line_idx: usize) -> SumTree<St
                 count: 1,
                 raw: LineStructure {
                     is_fence: false,
+                    is_fence_close: false,
+                    fence_ticks: 0,
                     is_math_delim: false,
                     ..item.raw
                 },
                 projected: LineStructure {
                     is_fence: false,
+                    is_fence_close: false,
+                    fence_ticks: 0,
                     is_math_delim: false,
                     ..item.projected
                 },
@@ -321,12 +352,102 @@ fn neutralize_line(tree: &SumTree<StructureLine>, line_idx: usize) -> SumTree<St
     next
 }
 
-fn resolve_paired_tree(tree: &SumTree<StructureLine>) -> Option<SumTree<StructureLine>> {
-    if tree.summary().parser.0[BlockState::Outside as usize].exit == BlockState::Outside {
+fn resolve_tree(
+    tree: &SumTree<StructureLine>,
+    suppressed_line: Option<usize>,
+    allow_unclosed: bool,
+) -> Option<SumTree<StructureLine>> {
+    let suppressed = suppressed_line.filter(|&idx| idx < tree.summary().lines);
+    if suppressed.is_none()
+        && tree.summary().long_fences == 0
+        && (allow_unclosed
+            || tree.summary().parser.0[BlockState::Outside as usize].exit == BlockState::Outside)
+    {
         return None;
     }
-    let mut current = tree.clone();
+    let mut current = match suppressed {
+        Some(idx) => neutralize_line(tree, idx),
+        None => tree.clone(),
+    };
+
     loop {
+        let mut scan_from = 0usize;
+        while current.summary().long_fences > 0 {
+            let mut lf_cursor = current.cursor::<StructureSummary>(());
+            lf_cursor.seek(&Lines(scan_from), Bias::Right);
+            let base_long = lf_cursor.start().long_fences;
+            if base_long >= current.summary().long_fences {
+                break;
+            }
+            lf_cursor.seek_forward(&LongFenceSeek(base_long), Bias::Right);
+            let Some(item) = lf_cursor.item() else {
+                break;
+            };
+            let open_idx = lf_cursor.start().lines;
+            let entering_state = lf_cursor.start().parser.0[BlockState::Outside as usize].exit;
+            drop(lf_cursor);
+
+            let open_spec = if entering_state == BlockState::Outside {
+                if item.raw.fence_ticks > 3 {
+                    Some((true, item.raw.fence_ticks))
+                } else if !item.raw.is_fence && item.projected.fence_ticks > 3 {
+                    Some((false, item.projected.fence_ticks))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let Some((is_raw, open_ticks)) = open_spec else {
+                scan_from = open_idx + 1;
+                continue;
+            };
+
+            let mut close_cursor = current.cursor::<StructureSummary>(());
+            close_cursor.seek(&Lines(open_idx + 1), Bias::Right);
+            let mut target_close = close_cursor.start().fence_closes;
+            let total_closes = current.summary().fence_closes;
+            let mut matched_close = None;
+            let mut shorter_closes = Vec::new();
+            while target_close < total_closes {
+                close_cursor.seek_forward(&FenceCloseSeek(target_close), Bias::Right);
+                let Some(c_item) = close_cursor.item() else {
+                    break;
+                };
+                let c_idx = close_cursor.start().lines;
+                let close_struct = if is_raw { c_item.raw } else { c_item.projected };
+                if close_struct.is_fence_close {
+                    if close_struct.fence_ticks >= open_ticks {
+                        matched_close = Some(c_idx);
+                        break;
+                    }
+                    shorter_closes.push(c_idx);
+                }
+                target_close += 1;
+            }
+            drop(close_cursor);
+
+            if let Some(close_idx) = matched_close {
+                for bad_idx in shorter_closes {
+                    current = neutralize_line(&current, bad_idx);
+                }
+                scan_from = close_idx + 1;
+            } else if allow_unclosed {
+                for bad_idx in shorter_closes {
+                    current = neutralize_line(&current, bad_idx);
+                }
+                break;
+            } else {
+                current = neutralize_line(&current, open_idx);
+                scan_from = open_idx + 1;
+            }
+        }
+
+        if allow_unclosed {
+            break;
+        }
+
         let total = current.summary().parser.0[BlockState::Outside as usize];
         let (kind, ordinal) = match total.exit {
             BlockState::Outside => break,
@@ -343,17 +464,36 @@ fn resolve_paired_tree(tree: &SumTree<StructureLine>) -> Option<SumTree<Structur
 
 impl StructureIndex {
     pub(crate) fn new(source: &(impl LineSource + ?Sized)) -> Self {
+        Self::new_with_suppressed(source, None)
+    }
+
+    pub(crate) fn new_with_suppressed(
+        source: &(impl LineSource + ?Sized),
+        suppressed_line: Option<usize>,
+    ) -> Self {
         let tree = SumTree::from_iter(
             StructureLine::runs(source.source_lines().map(|line| StructureLine::new(&line))),
             (),
         );
-        let effective_tree = resolve_paired_tree(&tree);
+        let suppressed_line = suppressed_line.filter(|&idx| idx < tree.summary().lines);
+        let effective_tree = resolve_tree(&tree, suppressed_line, false);
         Self {
             tree,
             effective_tree,
+            suppressed_line,
             #[cfg(test)]
             classified_lines: source.line_count(),
         }
+    }
+
+    pub(crate) fn set_suppressed_line(&mut self, suppressed_line: Option<usize>) -> bool {
+        let clamped = suppressed_line.filter(|&idx| idx < self.len());
+        if self.suppressed_line == clamped {
+            return false;
+        }
+        self.suppressed_line = clamped;
+        self.effective_tree = resolve_tree(&self.tree, self.suppressed_line, false);
+        true
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -361,16 +501,24 @@ impl StructureIndex {
     }
 
     pub(crate) fn optimistic(&self) -> Self {
+        let effective_tree = resolve_tree(&self.tree, None, true);
         Self {
             tree: self.tree.clone(),
-            effective_tree: None,
+            effective_tree,
+            suppressed_line: None,
             #[cfg(test)]
             classified_lines: self.classified_lines,
         }
     }
 
     pub(crate) fn has_unclosed_blocks(&self) -> bool {
-        self.effective_tree.is_some()
+        if self.tree.summary().long_fences == 0 {
+            return self.tree.summary().parser.0[BlockState::Outside as usize].exit
+                != BlockState::Outside;
+        }
+        resolve_tree(&self.tree, None, true).is_some_and(|resolved| {
+            resolved.summary().parser.0[BlockState::Outside as usize].exit != BlockState::Outside
+        })
     }
 
     fn active_tree(&self) -> &SumTree<StructureLine> {
@@ -459,7 +607,15 @@ impl StructureIndex {
         tree.append(cursor.suffix(), ());
         drop(cursor);
         self.tree = tree;
-        self.effective_tree = resolve_paired_tree(&self.tree);
+        if let Some(s) = self.suppressed_line {
+            if s >= old.end {
+                self.suppressed_line = Some(s - old.len() + new.len());
+            } else if s >= old.start {
+                self.suppressed_line = None;
+            }
+        }
+        self.suppressed_line = self.suppressed_line.filter(|&idx| idx < self.len());
+        self.effective_tree = resolve_tree(&self.tree, self.suppressed_line, false);
         #[cfg(test)]
         {
             self.classified_lines += new.len();
@@ -741,6 +897,7 @@ pub(in crate::buffer) mod tests {
                 headings.clear();
                 let mut state = BlockState::Outside;
                 let mut active_open: Option<usize> = None;
+                let mut active_open_ticks = 0u16;
                 let mut in_quote = false;
 
                 for (i, text) in lines.iter().enumerate() {
@@ -748,8 +905,12 @@ pub(in crate::buffer) mod tests {
                     let mut projected = classify(&text[raw.quote_prefix..]);
                     if suppressed[i] {
                         raw.is_fence = false;
+                        raw.is_fence_close = false;
+                        raw.fence_ticks = 0;
                         raw.is_math_delim = false;
                         projected.is_fence = false;
+                        projected.is_fence_close = false;
+                        projected.fence_ticks = 0;
                         projected.is_math_delim = false;
                     }
                     let qp = if state.is_raw_code() || raw.is_fence {
@@ -767,9 +928,11 @@ pub(in crate::buffer) mod tests {
                             if raw.is_fence {
                                 state = BlockState::RawCode;
                                 active_open = Some(i);
+                                active_open_ticks = raw.fence_ticks;
                             } else if projected.is_fence {
                                 state = BlockState::QuotedCode;
                                 active_open = Some(i);
+                                active_open_ticks = projected.fence_ticks;
                             } else if projected.is_math_delim {
                                 state = BlockState::Math;
                                 active_open = Some(i);
@@ -779,22 +942,26 @@ pub(in crate::buffer) mod tests {
                         }
                         BlockState::RawCode => {
                             let open = active_open.unwrap();
-                            if raw.is_fence {
+                            if raw.is_fence_close && raw.fence_ticks >= active_open_ticks {
                                 for slot in &mut fences[open..=i] {
                                     *slot = Some((SourceLine::new(open), Some(SourceLine::new(i))));
                                 }
                                 state = BlockState::Outside;
                                 active_open = None;
+                                active_open_ticks = 0;
                             }
                         }
                         BlockState::QuotedCode => {
                             let open = active_open.unwrap();
-                            if projected.is_fence {
+                            if projected.is_fence_close
+                                && projected.fence_ticks >= active_open_ticks
+                            {
                                 for slot in &mut fences[open..=i] {
                                     *slot = Some((SourceLine::new(open), Some(SourceLine::new(i))));
                                 }
                                 state = BlockState::Outside;
                                 active_open = None;
+                                active_open_ticks = 0;
                             }
                         }
                         BlockState::Math => {
@@ -1120,5 +1287,73 @@ pub(in crate::buffer) mod tests {
             let row = SourceLine::new(row);
             assert_eq!(buffer.is_in_code_fence(row), oracle.fence_state(row).0);
         }
+    }
+
+    #[test]
+    fn long_fences_require_matching_backtick_counts_in_paired_and_optimistic_modes() {
+        // 1. Raw and quoted 4-tick blocks containing inner 3-tick lines match VecIndex oracle.
+        for doc in [
+            vec![
+                "````markdown",
+                "```rust",
+                "let a = 1;",
+                "```",
+                "````",
+                "after",
+            ],
+            vec![
+                "> ````md", "> ```", "> quoted", "> ```", "> ````", "", "after",
+            ],
+            vec!["`````", "````", "still code", "``````", "# Heading"],
+        ] {
+            let lines: Vec<String> = doc.into_iter().map(str::to_string).collect();
+            let index = StructureIndex::new(&lines);
+            assert_matches(&index, &lines);
+            assert!(!index.has_unclosed_blocks(), "{lines:?}");
+        }
+
+        // 2. Unclosed 4-tick fence above a closed 3-tick block:
+        // paired mode neutralizes the unclosed 4-tick opener and preserves the 3-tick block;
+        // optimistic mode treats the entire tail (including inner ```) as open code;
+        // has_unclosed_blocks() detects the unclosed 4-tick fence.
+        let unclosed_four: Vec<String> = vec![
+            "````rust".into(),
+            "line".into(),
+            "```".into(),
+            "inner".into(),
+            "```".into(),
+        ];
+        let paired = StructureIndex::new(&unclosed_four);
+        assert_matches(&paired, &unclosed_four);
+        assert_eq!(paired.fence_range(SourceLine::new(0)), None);
+        assert_eq!(
+            paired.fence_range(SourceLine::new(3)),
+            Some((SourceLine::new(2), Some(SourceLine::new(4))))
+        );
+        assert!(paired.has_unclosed_blocks());
+
+        let opt = paired.optimistic();
+        for row in 0..5 {
+            assert_eq!(
+                opt.fence_range(SourceLine::new(row)),
+                Some((SourceLine::new(0), None)),
+                "row {row}"
+            );
+        }
+
+        // 3. Unclosed $$ before a closed 4-tick block containing a 3-tick fence converges cleanly.
+        let nested_after_math: Vec<String> = vec![
+            "$$".into(),
+            "not closed".into(),
+            "````".into(),
+            "```".into(),
+            "````".into(),
+        ];
+        let index_math = StructureIndex::new(&nested_after_math);
+        assert_matches(&index_math, &nested_after_math);
+        assert_eq!(
+            index_math.fence_range(SourceLine::new(3)),
+            Some((SourceLine::new(2), Some(SourceLine::new(4))))
+        );
     }
 }

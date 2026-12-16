@@ -17,6 +17,7 @@ impl Editor {
     ) {
         let current = self.layout_cache.borrow().clone();
         let same_buffer = current.buffer_revision == self.buffer.revision()
+            && current.buffer_structure_epoch == self.buffer.structure_epoch()
             && current.lines_len == self.buffer.line_count()
             && current.parsed_lines.is_windowed();
         let theme_changed =
@@ -93,15 +94,17 @@ impl Editor {
                 .min(old_pair.map_or(start, |(start, _)| start.index()))
                 .min(new_pair.map_or(start, |(start, _)| start.index()));
             // Delimiter edits can change pairing through the remaining document.
-            let structural = (start..start + delta.old_line_count).any(|line| {
-                let text = current.quote_projection.normalized_line(line);
-                let kind = crate::markdown::structure::classify(&text);
-                kind.is_fence || kind.is_math_delim
-            }) || (start..start + delta.new_line_count).any(|line| {
-                let text = projection.normalized_line(line);
-                let kind = crate::markdown::structure::classify(&text);
-                kind.is_fence || kind.is_math_delim
-            });
+            let structural = current.buffer_structure_epoch != self.buffer.structure_epoch()
+                || (start..start + delta.old_line_count).any(|line| {
+                    let text = current.quote_projection.normalized_line(line);
+                    let kind = crate::markdown::structure::classify(&text);
+                    kind.is_fence || kind.is_math_delim
+                })
+                || (start..start + delta.new_line_count).any(|line| {
+                    let text = projection.normalized_line(line);
+                    let kind = crate::markdown::structure::classify(&text);
+                    kind.is_fence || kind.is_math_delim
+                });
             let old_context = current.quote_projection.context_range(
                 start.saturating_sub(1)..(start + delta.old_line_count + 1).min(current.lines_len),
             );
@@ -169,6 +172,7 @@ impl Editor {
                     .with_session(self.background_session.clone())
                     .with_prepared(self.prepared_document.clone().filter(|snapshot| {
                         snapshot.revision == self.buffer.revision()
+                            && snapshot.structure_epoch == self.buffer.structure_epoch()
                             && (self.is_loading || snapshot.is_dark_theme == self.is_dark_theme)
                     }))
             }
@@ -219,10 +223,10 @@ impl Editor {
             && let Some(session) = &self.background_session
             && (reset_metrics
                 || theme_changed
-                || self
-                    .prepared_document
-                    .as_ref()
-                    .is_none_or(|snapshot| snapshot.revision != self.buffer.revision()))
+                || self.prepared_document.as_ref().is_none_or(|snapshot| {
+                    snapshot.revision != self.buffer.revision()
+                        || snapshot.structure_epoch != self.buffer.structure_epoch()
+                }))
         {
             if let Some(patch) = &edit_patch
                 && !theme_changed
@@ -356,6 +360,7 @@ impl Editor {
             cache.metrics.invalidate_measured(range);
         }
         cache.buffer_revision = self.buffer.revision();
+        cache.buffer_structure_epoch = self.buffer.structure_epoch();
         cache.buffer_version = self.buffer.version();
         cache.lines_len = self.buffer.line_count();
         cache.render_mode = self.render_mode;

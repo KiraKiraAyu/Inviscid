@@ -80,6 +80,7 @@ struct CompositionCheckpoint {
     version: usize,
     empty_doc: bool,
     line_count: usize,
+    pending_trigger_before: Option<SourceLine>,
     /// Non-coalesced history steps pushed since the checkpoint.
     steps: usize,
     /// Lines before this index were untouched by every composition step.
@@ -113,6 +114,8 @@ pub struct TextBuffer {
 
     pub(in crate::buffer) line_index_cache: RefCell<Option<movement::LineIndex>>,
     pub(in crate::buffer) last_edit_delta: Option<EditDelta>,
+    pub(in crate::buffer) pending_block_trigger: Option<SourceLine>,
+    pub(in crate::buffer) structure_epoch: u64,
     total_word_count: usize,
     #[cfg(test)]
     full_line_materializations: Cell<usize>,
@@ -226,6 +229,8 @@ impl TextBuffer {
             composition: None,
             line_index_cache: RefCell::new(None),
             last_edit_delta: None,
+            pending_block_trigger: None,
+            structure_epoch: 0,
             total_word_count,
             #[cfg(test)]
             full_line_materializations: Cell::new(0),
@@ -286,6 +291,7 @@ impl TextBuffer {
         }
         let cursor_before = self.selection;
         let version_before = self.version;
+        let pending_trigger_before = self.pending_block_trigger;
         let old_empty = self.is_empty_doc;
         let old_document_line_count = self.line_count();
         let old_count = if old_empty {
@@ -340,6 +346,8 @@ impl TextBuffer {
             cursor_after: Selection::cursor(new_cursor),
             version_before,
             version_after: self.version,
+            pending_trigger_before,
+            pending_trigger_after: self.pending_block_trigger,
         };
         self.selection = Selection::cursor(new_cursor);
         self.push_undo_step(step, false);
@@ -457,6 +465,30 @@ impl TextBuffer {
     #[inline]
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    #[inline]
+    pub fn structure_epoch(&self) -> u64 {
+        self.structure_epoch
+    }
+
+    #[inline]
+    pub fn pending_block_trigger(&self) -> Option<SourceLine> {
+        self.pending_block_trigger
+    }
+
+    pub fn set_pending_block_trigger(&mut self, line: Option<SourceLine>) {
+        let clamped = line.filter(|l| l.index() < self.line_count());
+        if let Some(top) = self.undo_stack.back_mut()
+            && top.version_after == self.version
+        {
+            top.pending_trigger_after = clamped;
+        }
+        if self.pending_block_trigger == clamped {
+            return;
+        }
+        self.pending_block_trigger = clamped;
+        self.structure_epoch = self.structure_epoch.wrapping_add(1);
     }
 
     #[inline]
@@ -752,6 +784,7 @@ impl TextBuffer {
         self.column_goal = None;
         let cursor_before = self.selection;
         let version_before = self.version;
+        let pending_trigger_before = self.pending_block_trigger;
         let selection_after = Selection::cursor(Position::default());
         let content_changed =
             prepared.old_lines != prepared.new_lines || prepared.new_empty_doc != self.is_empty_doc;
@@ -811,6 +844,8 @@ impl TextBuffer {
             cursor_after: self.selection,
             version_before,
             version_after: self.version,
+            pending_trigger_before,
+            pending_trigger_after: self.pending_block_trigger,
         };
         self.push_undo_step(step, false);
         prepared.count
@@ -872,9 +907,46 @@ impl TextBuffer {
         inserted_lines: Vec<String>,
         selection_after: Selection,
     ) {
+        self.replace_line_range_inner(
+            start_line,
+            old_line_count,
+            inserted_lines,
+            selection_after,
+            None,
+        );
+    }
+
+    /// Replaces a contiguous range of logical lines and explicitly sets `pending_block_trigger`
+    /// as part of the same atomic undo step.
+    pub(crate) fn replace_line_range_with_trigger(
+        &mut self,
+        start_line: SourceLine,
+        old_line_count: usize,
+        inserted_lines: Vec<String>,
+        selection_after: Selection,
+        next_trigger: Option<SourceLine>,
+    ) {
+        self.replace_line_range_inner(
+            start_line,
+            old_line_count,
+            inserted_lines,
+            selection_after,
+            Some(next_trigger),
+        );
+    }
+
+    fn replace_line_range_inner(
+        &mut self,
+        start_line: SourceLine,
+        old_line_count: usize,
+        inserted_lines: Vec<String>,
+        selection_after: Selection,
+        explicit_next_trigger: Option<Option<SourceLine>>,
+    ) {
         self.column_goal = None;
         let cursor_before = self.selection;
         let version_before = self.version;
+        let pending_trigger_before = self.pending_block_trigger;
         let old_empty_doc = self.is_empty_doc;
         let old_rope = self.rope.clone();
         let line_count_before = self.line_count();
@@ -921,7 +993,9 @@ impl TextBuffer {
         }
 
         let content_changed = old_lines != new_lines;
-        if !content_changed && cursor_before == selection_after {
+        let trigger_would_change =
+            explicit_next_trigger.is_some_and(|next| next != pending_trigger_before);
+        if !content_changed && cursor_before == selection_after && !trigger_would_change {
             return;
         }
         if !content_changed {
@@ -941,6 +1015,13 @@ impl TextBuffer {
             self.is_empty_doc = new_empty_doc;
             self.finish_content_metrics(SourceLine::new(start), &old_lines, &new_lines);
         }
+        if let Some(next_trigger) = explicit_next_trigger {
+            let clamped = next_trigger.filter(|l| l.index() < self.line_count());
+            if self.pending_block_trigger != clamped {
+                self.pending_block_trigger = clamped;
+                self.structure_epoch = self.structure_epoch.wrapping_add(1);
+            }
+        }
 
         self.selection = Selection {
             anchor: self.clamp_position(selection_after.anchor),
@@ -954,7 +1035,8 @@ impl TextBuffer {
             && self.selection.head.line == cursor_before.head.line
             && self.selection.head.col == cursor_before.head.col + 1
             && !new_lines[0].ends_with(' ')
-            && !new_lines[0].ends_with('\t');
+            && !new_lines[0].ends_with('\t')
+            && !trigger_would_change;
         let step = UndoStep {
             start_line: SourceLine::new(start),
             old_lines: UndoLines::capture(&old_rope, start, old_lines.len(), old_empty_doc),
@@ -967,6 +1049,8 @@ impl TextBuffer {
             cursor_after: self.selection,
             version_before,
             version_after: self.version,
+            pending_trigger_before,
+            pending_trigger_after: self.pending_block_trigger,
         };
         self.push_undo_step(step, is_single_char_insert);
     }
@@ -1039,6 +1123,19 @@ impl TextBuffer {
             old_line_count,
             new_line_count,
         });
+        if let Some(trigger) = self.pending_block_trigger {
+            let start = start_line.index();
+            let old_end = start + old_line_count;
+            if trigger.index() >= old_end {
+                let delta_lines = new_line_count as isize - old_line_count as isize;
+                let next_idx = (trigger.index() as isize + delta_lines).max(0) as usize;
+                self.pending_block_trigger = Some(SourceLine::new(next_idx));
+                self.structure_epoch = self.structure_epoch.wrapping_add(1);
+            } else if trigger.index() >= start && (old_line_count != 1 || new_line_count != 1) {
+                self.pending_block_trigger = None;
+                self.structure_epoch = self.structure_epoch.wrapping_add(1);
+            }
+        }
         self.update_empty_doc_state();
     }
 
@@ -1060,6 +1157,7 @@ impl TextBuffer {
                         step.new_lines.clone(),
                         step.cursor_after,
                         step.version_after,
+                        step.pending_trigger_after,
                     )
                 } else {
                     false
@@ -1101,6 +1199,7 @@ impl TextBuffer {
         self.column_goal = None;
         let cursor_before = self.selection;
         let version_before = self.version;
+        let pending_trigger_before = self.pending_block_trigger;
         let was_empty_doc = self.is_empty_doc;
         let old_rope = self.rope.clone();
         let old_document_line_count = self.line_count();
@@ -1174,6 +1273,8 @@ impl TextBuffer {
                 cursor_after: self.selection,
                 version_before,
                 version_after,
+                pending_trigger_before,
+                pending_trigger_after: self.pending_block_trigger,
             };
 
             self.push_undo_step(step, is_single_char_insert);
@@ -1251,6 +1352,7 @@ impl TextBuffer {
             version: self.version,
             empty_doc: self.is_empty_doc,
             line_count: self.line_count(),
+            pending_trigger_before: self.pending_block_trigger,
             steps: 0,
             min_start: usize::MAX,
             min_suffix: usize::MAX,
@@ -1303,6 +1405,8 @@ impl TextBuffer {
                 cursor_after: self.selection,
                 version_before: checkpoint.version,
                 version_after: self.version,
+                pending_trigger_before: checkpoint.pending_trigger_before,
+                pending_trigger_after: self.pending_block_trigger,
             });
             while self.undo_stack.len() > MAX_UNDO_STEPS {
                 self.undo_stack.pop_front();
@@ -1328,6 +1432,10 @@ impl TextBuffer {
                     step.old_document_line_count,
                 );
             }
+            if self.pending_block_trigger != step.pending_trigger_before {
+                self.pending_block_trigger = step.pending_trigger_before;
+                self.structure_epoch = self.structure_epoch.wrapping_add(1);
+            }
 
             self.redo_stack.push_back(step);
             self.update_empty_doc_state();
@@ -1350,6 +1458,10 @@ impl TextBuffer {
                     step.new_empty_doc,
                     step.new_document_line_count,
                 );
+            }
+            if self.pending_block_trigger != step.pending_trigger_after {
+                self.pending_block_trigger = step.pending_trigger_after;
+                self.structure_epoch = self.structure_epoch.wrapping_add(1);
             }
 
             self.undo_stack.push_back(step);

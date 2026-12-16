@@ -192,6 +192,7 @@ pub fn get_block_color_override(kind: &BlockKind, theme: &Theme) -> Option<Hsla>
 pub struct DocumentLayoutCache {
     pub buffer_version: usize,
     pub buffer_revision: u64,
+    pub buffer_structure_epoch: u64,
     pub lines_len: usize,
     pub render_mode: RenderMode,
     pub content_width: Pixels,
@@ -225,6 +226,7 @@ impl Default for DocumentLayoutCache {
         Self {
             buffer_version: 0,
             buffer_revision: 0,
+            buffer_structure_epoch: 0,
             lines_len: 0,
             render_mode: RenderMode::LivePreview,
             content_width: px(0.0),

@@ -224,6 +224,8 @@ pub struct UndoStep {
     pub cursor_after: Selection,
     pub version_before: usize,
     pub version_after: usize,
+    pub pending_trigger_before: Option<SourceLine>,
+    pub pending_trigger_after: Option<SourceLine>,
 }
 
 impl UndoStep {
@@ -233,11 +235,13 @@ impl UndoStep {
         new_line_content: UndoLines,
         new_cursor_after: Selection,
         new_version_after: usize,
+        new_pending_trigger_after: Option<SourceLine>,
     ) -> bool {
         if self.start_line == line_idx && self.old_lines.len() == 1 && self.new_lines.len() == 1 {
             self.new_lines = new_line_content;
             self.cursor_after = new_cursor_after;
             self.version_after = new_version_after;
+            self.pending_trigger_after = new_pending_trigger_after;
             true
         } else {
             false

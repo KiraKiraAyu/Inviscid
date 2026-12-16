@@ -19,9 +19,40 @@ fn char_kind(c: char) -> CharKind {
     }
 }
 
+pub(crate) fn prev_word_col(line: &str, col: usize) -> usize {
+    let chars: Vec<char> = line.chars().collect();
+    let mut idx = col.min(chars.len());
+    while idx > 0 && chars[idx - 1].is_whitespace() {
+        idx -= 1;
+    }
+    if idx > 0 {
+        let kind = char_kind(chars[idx - 1]);
+        while idx > 0 && char_kind(chars[idx - 1]) == kind {
+            idx -= 1;
+        }
+    }
+    idx
+}
+
+pub(crate) fn next_word_col(line: &str, col: usize) -> usize {
+    let chars: Vec<char> = line.chars().collect();
+    let mut idx = col.min(chars.len());
+    if idx < chars.len() {
+        let kind = char_kind(chars[idx]);
+        while idx < chars.len() && char_kind(chars[idx]) == kind {
+            idx += 1;
+        }
+        while idx < chars.len() && chars[idx].is_whitespace() {
+            idx += 1;
+        }
+    }
+    idx
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct LineIndex {
     pub(in crate::buffer) revision: u64,
+    pub(in crate::buffer) structure_epoch: u64,
     pub(in crate::buffer) outline_revision: u64,
     structure: super::structure_index::StructureIndex,
 }
@@ -41,6 +72,7 @@ impl LineIndex {
     ) -> Self {
         Self {
             revision,
+            structure_epoch: 0,
             outline_revision: revision,
             structure,
         }
@@ -49,12 +81,25 @@ impl LineIndex {
     fn build(buffer: &TextBuffer) -> Self {
         Self {
             revision: buffer.revision,
-            outline_revision: buffer.revision,
-            structure: super::structure_index::StructureIndex::new(buffer),
+            structure_epoch: buffer.structure_epoch,
+            outline_revision: buffer.revision ^ buffer.structure_epoch,
+            structure: super::structure_index::StructureIndex::new_with_suppressed(
+                buffer,
+                buffer.pending_block_trigger.map(|l| l.index()),
+            ),
         }
     }
 
     fn update(&mut self, buffer: &TextBuffer) {
+        let suppressed = buffer.pending_block_trigger.map(|l| l.index());
+        if self.revision == buffer.revision {
+            let suppressed_changed = self.structure.set_suppressed_line(suppressed);
+            self.structure_epoch = buffer.structure_epoch;
+            if suppressed_changed {
+                self.outline_revision = self.outline_revision.wrapping_add(1);
+            }
+            return;
+        }
         if self.revision.checked_add(1) == Some(buffer.revision)
             && let Some(delta) = buffer.last_edit_delta
             && delta.start_line.index() + delta.old_line_count <= self.structure.len()
@@ -67,9 +112,11 @@ impl LineIndex {
                 buffer,
                 start..start + delta.new_line_count,
             );
+            let suppressed_changed = self.structure.set_suppressed_line(suppressed);
             self.revision = buffer.revision;
-            if outline_affected {
-                self.outline_revision = buffer.revision;
+            self.structure_epoch = buffer.structure_epoch;
+            if outline_affected || suppressed_changed {
+                self.outline_revision = self.outline_revision.wrapping_add(1);
             }
         } else {
             *self = Self::build(buffer);
@@ -221,6 +268,7 @@ impl TextBuffer {
             let cache = self.line_index_cache.borrow();
             if let Some(index) = cache.as_ref()
                 && index.revision == self.revision
+                && index.structure_epoch == self.structure_epoch
             {
                 return Ref::map(cache, |c| c.as_ref().unwrap());
             }
@@ -378,24 +426,8 @@ impl TextBuffer {
             return;
         }
 
-        let chars: Vec<char> = self
-            .line_text(pos.line)
-            .unwrap_or_default()
-            .chars()
-            .collect();
-        let mut idx = pos.col;
-
-        // Skip left whitespace
-        while idx > 0 && chars[idx - 1].is_whitespace() {
-            idx -= 1;
-        }
-
-        if idx > 0 {
-            let kind = char_kind(chars[idx - 1]);
-            while idx > 0 && char_kind(chars[idx - 1]) == kind {
-                idx -= 1;
-            }
-        }
+        let line = self.line_text(pos.line).unwrap_or_default();
+        let idx = prev_word_col(&line, pos.col);
 
         let new_pos = Position::new(pos.line, idx);
         self.update_cursor(select, new_pos);
@@ -414,22 +446,8 @@ impl TextBuffer {
             return;
         }
 
-        let chars: Vec<char> = self
-            .line_text(pos.line)
-            .unwrap_or_default()
-            .chars()
-            .collect();
-        let mut idx = pos.col;
-
-        let kind = char_kind(chars[idx]);
-        while idx < chars.len() && char_kind(chars[idx]) == kind {
-            idx += 1;
-        }
-
-        // Skip following whitespace
-        while idx < chars.len() && chars[idx].is_whitespace() {
-            idx += 1;
-        }
+        let line = self.line_text(pos.line).unwrap_or_default();
+        let idx = next_word_col(&line, pos.col);
 
         let new_pos = Position::new(pos.line, idx);
         self.update_cursor(select, new_pos);

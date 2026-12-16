@@ -72,7 +72,10 @@ impl Editor {
                     }
                     return;
                 }
-                if !self.is_loading && file.revision != self.buffer.revision() {
+                if !self.is_loading
+                    && (file.revision != self.buffer.revision()
+                        || file.structure_epoch != self.buffer.structure_epoch())
+                {
                     return;
                 }
                 let target_line_count = if self.is_loading {
@@ -101,11 +104,16 @@ impl Editor {
                 let previous_windows = self
                     .prepared_document
                     .as_ref()
-                    .filter(|prev| prev.revision == self.buffer.revision())
+                    .filter(|prev| {
+                        prev.revision == self.buffer.revision()
+                            && prev.structure_epoch == self.buffer.structure_epoch()
+                    })
                     .map(|prev| prev.windows.clone())
                     .unwrap_or_else(|| {
                         let cache = self.layout_cache.borrow();
-                        if cache.buffer_revision == self.buffer.revision() {
+                        if cache.buffer_revision == self.buffer.revision()
+                            && cache.buffer_structure_epoch == self.buffer.structure_epoch()
+                        {
                             cache.parsed_lines.snapshot_windows()
                         } else {
                             Default::default()
@@ -125,6 +133,7 @@ impl Editor {
                 self.background_session = Some(session.clone());
                 self.prepared_document = Some(Arc::new(PreparedSnapshot {
                     revision: self.buffer.revision(),
+                    structure_epoch: self.buffer.structure_epoch(),
                     session: session.clone(),
                     windows: file.windows,
                     optimistic: self.is_loading && !file.complete,
@@ -138,6 +147,7 @@ impl Editor {
                     // Multiple publications can arrive before a frame catches layout up.
                     // Only invalidate geometry that belongs to this source snapshot.
                     if cache.buffer_revision == self.buffer.revision()
+                        && cache.buffer_structure_epoch == self.buffer.structure_epoch()
                         && cache.lines_len == self.buffer.line_count()
                         && cache.metrics.len() == self.buffer.line_count()
                         && cache.parsed_lines.is_windowed()

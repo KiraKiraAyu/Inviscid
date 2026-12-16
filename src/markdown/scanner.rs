@@ -1,7 +1,10 @@
 use super::indent::leading_indent_len;
 use super::inline::{InlineSpan, parse_inline_spans_with_render, unescape_ascii_punctuation_chars};
+#[cfg(test)]
+use super::prefix::is_fence_line;
 use super::prefix::{
-    BlockPrefix, fence_info, is_fence_line, is_thematic_break, parse_block_prefix,
+    BlockPrefix, fence_info, is_closing_fence_for, is_thematic_break, parse_block_prefix,
+    parse_fence_line,
 };
 use super::table::{
     is_table_delimiter_row, parse_table_alignments, parse_table_row_cells_with_render,
@@ -50,18 +53,21 @@ impl ScanOptions {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct ScanRangeOptions {
+struct ScanRangeOptions<'a> {
     initial_in_code_fence: bool,
     initial_in_math_block: bool,
     allow_unclosed_blocks: bool,
+    active_delimiters: Option<&'a [(bool, bool)]>,
     options: ScanOptions,
 }
 
 fn find_next_fence_from(
     lines: &[String],
     quote_prefixes: &[Option<usize>],
+    active_delimiters: Option<&[(bool, bool)]>,
     from_idx: usize,
     opener_is_raw: bool,
+    open_ticks: usize,
 ) -> Option<usize> {
     lines
         .get(from_idx..)?
@@ -71,7 +77,8 @@ fn find_next_fence_from(
             let idx = from_idx + offset;
             let matches_quote =
                 !opener_is_raw || quote_prefixes.get(idx).copied().flatten().is_none();
-            (matches_quote && is_fence_line(l)).then_some(idx)
+            let allowed = active_delimiters.is_none_or(|delims| delims[idx].0);
+            (matches_quote && allowed && is_closing_fence_for(l, open_ticks)).then_some(idx)
         })
 }
 
@@ -271,13 +278,21 @@ fn math_block_range_normalized(
     target_line: SourceLine,
 ) -> Option<(SourceLine, SourceLine)> {
     let target_idx = target_line.index();
-    let mut in_code_fence = false;
+    let mut code_open_ticks: Option<usize> = None;
     let mut open_idx = None;
 
     for (idx, line) in lines.iter().enumerate() {
-        if open_idx.is_none() && is_fence_line(line) {
-            in_code_fence = !in_code_fence;
-        } else if !in_code_fence && is_math_delimiter(line) {
+        if open_idx.is_none()
+            && code_open_ticks.is_none()
+            && let Some((ticks, _)) = parse_fence_line(line)
+        {
+            code_open_ticks = Some(ticks);
+        } else if open_idx.is_none()
+            && let Some(open_ticks) = code_open_ticks
+            && is_closing_fence_for(line, open_ticks)
+        {
+            code_open_ticks = None;
+        } else if code_open_ticks.is_none() && is_math_delimiter(line) {
             if let Some(start) = open_idx.take() {
                 if start <= target_idx && target_idx <= idx {
                     return Some((SourceLine::new(start), SourceLine::new(idx)));
@@ -707,6 +722,7 @@ impl MarkdownScanner {
                 initial_in_code_fence,
                 initial_in_math_block,
                 allow_unclosed_blocks: false,
+                active_delimiters: None,
                 options: ScanOptions::default(),
             },
         )
@@ -725,6 +741,7 @@ impl MarkdownScanner {
             initial_in_code_fence,
             initial_in_math_block,
             allow_unclosed_blocks,
+            active_delimiters,
             options,
         } = scan_options;
         let mut has_deferred = false;
@@ -748,13 +765,41 @@ impl MarkdownScanner {
         let mut in_math_block = initial_in_math_block;
         let mut current_table_alignments: Option<Vec<TableAlignment>> = None;
         let mut code_opener_is_raw = false;
+        let mut code_open_ticks: usize = 3;
         let (mut current_code_block_highlights, mut current_mermaid_preview) =
             if initial_in_code_fence && range.start < lines.len() {
-                let open_fence_idx = (0..range.start).rev().find(|&i| is_fence_line(&lines[i]));
-                code_opener_is_raw = open_fence_idx
-                    .is_none_or(|i| quote_prefixes.get(i).copied().flatten().is_none());
-                let close_fence =
-                    find_next_fence_from(lines, quote_prefixes, range.start, code_opener_is_raw);
+                let mut active_open: Option<(usize, bool, usize)> = None;
+                for (i, line) in lines[..range.start].iter().enumerate() {
+                    if active_delimiters.is_some_and(|d| !d[i].0) {
+                        continue;
+                    }
+                    let Some((ticks, info)) = parse_fence_line(line) else {
+                        continue;
+                    };
+                    let line_is_raw = quote_prefixes.get(i).copied().flatten().is_none();
+                    match active_open {
+                        None => {
+                            active_open = Some((i, line_is_raw, ticks));
+                        }
+                        Some((_, open_raw, open_ticks)) => {
+                            if info.is_empty() && ticks >= open_ticks && (!open_raw || line_is_raw)
+                            {
+                                active_open = None;
+                            }
+                        }
+                    }
+                }
+                let open_fence_idx = active_open.map(|(i, _, _)| i);
+                code_opener_is_raw = active_open.is_none_or(|(_, is_raw, _)| is_raw);
+                code_open_ticks = active_open.map_or(3, |(_, _, ticks)| ticks);
+                let close_fence = find_next_fence_from(
+                    lines,
+                    quote_prefixes,
+                    active_delimiters,
+                    range.start,
+                    code_opener_is_raw,
+                    code_open_ticks,
+                );
                 let close_fence_idx = close_fence.unwrap_or(lines.len());
                 let preview = open_fence_idx
                     .filter(|&open_idx| is_mermaid_fence(&lines[open_idx]))
@@ -781,7 +826,8 @@ impl MarkdownScanner {
 
             if in_math_block {
                 current_table_alignments = None;
-                let is_close = is_math_delimiter(raw_line);
+                let allowed_math = active_delimiters.is_none_or(|d| d[idx].1);
+                let is_close = allowed_math && is_math_delimiter(raw_line);
                 let char_count = raw_line.chars().count();
                 let (kind, spans) = if is_close {
                     in_math_block = false;
@@ -809,16 +855,24 @@ impl MarkdownScanner {
             }
 
             // Code fence blocks (```)
-            if let Some(stripped) = trimmed.strip_prefix("```") {
+            let allowed_fence = active_delimiters.is_none_or(|d| d[idx].0);
+            if allowed_fence && let Some((ticks, stripped)) = parse_fence_line(raw_line) {
                 if !in_code_fence {
                     let opener_is_raw = quote_prefixes.get(idx).copied().flatten().is_none();
-                    let close_fence =
-                        find_next_fence_from(lines, quote_prefixes, idx + 1, opener_is_raw);
+                    let close_fence = find_next_fence_from(
+                        lines,
+                        quote_prefixes,
+                        active_delimiters,
+                        idx + 1,
+                        opener_is_raw,
+                        ticks,
+                    );
                     if close_fence.is_some() || allow_unclosed_blocks {
                         let close_idx = close_fence.unwrap_or(lines.len());
                         in_code_fence = true;
                         code_opener_is_raw = opener_is_raw;
-                        let lang_str = stripped.trim().to_string();
+                        code_open_ticks = ticks;
+                        let lang_str = stripped.to_string();
                         let mermaid_preview = (is_mermaid_fence(raw_line) && close_fence.is_some())
                             .then(|| render_mermaid(&lines[idx + 1..close_idx], &mut has_deferred))
                             .flatten();
@@ -830,15 +884,15 @@ impl MarkdownScanner {
                         let mut spans = Vec::new();
                         // Opening backticks (and any leading indentation) are hidden in Live Preview mode
                         let leading_chars = raw_line[..leading_spaces].chars().count();
-                        let fence_end_col = leading_chars + 3;
+                        let fence_end_col = leading_chars + ticks;
                         let raw_chars = raw_line.chars().count();
                         spans.push(InlineSpan::hidden_marker(
-                            raw_line[..leading_spaces + 3].to_string(),
+                            raw_line[..leading_spaces + ticks].to_string(),
                             (0, fence_end_col),
                             (0, fence_end_col),
                         ));
                         if !lang_str.is_empty() {
-                            let actual_lang_byte = leading_spaces + 3;
+                            let actual_lang_byte = leading_spaces + ticks;
                             spans.push(InlineSpan::plain(
                                 raw_line[actual_lang_byte..].to_string(),
                                 (fence_end_col, raw_chars),
@@ -863,10 +917,12 @@ impl MarkdownScanner {
                         });
                         continue;
                     }
-                } else if !code_opener_is_raw
-                    || quote_prefixes.get(idx).copied().flatten().is_none()
+                } else if stripped.is_empty()
+                    && ticks >= code_open_ticks
+                    && (!code_opener_is_raw || quote_prefixes.get(idx).copied().flatten().is_none())
                 {
                     in_code_fence = false;
+                    code_open_ticks = 3;
                     current_code_block_highlights = None;
                     let is_mermaid = current_mermaid_preview.take().is_some();
                     let char_count = raw_line.chars().count();
@@ -916,10 +972,17 @@ impl MarkdownScanner {
                 continue;
             }
 
-            if is_math_delimiter(raw_line) {
+            let allowed_math = active_delimiters.is_none_or(|d| d[idx].1);
+            if allowed_math && is_math_delimiter(raw_line) {
                 let close_idx = lines
                     .get(idx + 1..)
-                    .and_then(|rest| rest.iter().position(|line| is_math_delimiter(line)))
+                    .and_then(|rest| {
+                        rest.iter().enumerate().position(|(off, line)| {
+                            let line_idx = idx + 1 + off;
+                            active_delimiters.is_none_or(|d| d[line_idx].1)
+                                && is_math_delimiter(line)
+                        })
+                    })
                     .map(|offset| idx + 1 + offset);
                 if close_idx.is_some() || allow_unclosed_blocks {
                     current_table_alignments = None;

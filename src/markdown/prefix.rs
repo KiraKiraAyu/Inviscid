@@ -69,20 +69,45 @@ pub fn parse_quote_prefix(trimmed: &str) -> Option<usize> {
     }
 }
 
+/// Parses a backtick code fence line, returning `(ticks, trimmed_info)`.
+///
+/// Per CommonMark §4.5, a backtick code fence starts with at least 3 backticks
+/// (after optional leading whitespace) and its info string cannot contain backticks.
+pub fn parse_fence_line(line: &str) -> Option<(usize, &str)> {
+    let trimmed = line.trim_start();
+    let ticks = trimmed.bytes().take_while(|&b| b == b'`').count();
+    if ticks < 3 {
+        return None;
+    }
+    let rest = &trimmed[ticks..];
+    if rest.contains('`') {
+        return None;
+    }
+    Some((ticks, rest.trim()))
+}
+
 /// Returns the info string (trimmed, possibly empty) if `line` is a ``` fence line.
+#[inline]
 pub fn fence_info(line: &str) -> Option<&str> {
-    line.trim_start().strip_prefix("```").map(str::trim)
+    parse_fence_line(line).map(|(_, info)| info)
 }
 
 #[inline]
 pub fn is_fence_line(line: &str) -> bool {
-    fence_info(line).is_some()
+    parse_fence_line(line).is_some()
+}
+
+/// Returns true when `line` is a valid closing backtick fence with at least `open_ticks` backticks.
+#[inline]
+pub fn is_closing_fence_for(line: &str, open_ticks: usize) -> bool {
+    let min_ticks = open_ticks.max(3);
+    parse_fence_line(line).is_some_and(|(ticks, info)| info.is_empty() && ticks >= min_ticks)
 }
 
 pub fn parse_fence_prefix(trimmed: &str) -> Option<(Option<String>, usize)> {
-    let info = fence_info(trimmed)?;
+    let (ticks, info) = parse_fence_line(trimmed)?;
     let lang_str = (!info.is_empty()).then(|| info.to_string());
-    Some((lang_str, 3))
+    Some((lang_str, ticks))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

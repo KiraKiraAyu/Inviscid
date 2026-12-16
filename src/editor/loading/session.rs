@@ -26,6 +26,7 @@ pub(crate) type PreparedWindow = WindowEntry;
 pub(crate) struct Publication {
     pub buffer: Option<TextBuffer>,
     pub revision: u64,
+    pub structure_epoch: u64,
     pub windows: VecDeque<PreparedWindow>,
     pub is_dark_theme: bool,
     pub complete: bool,
@@ -36,6 +37,7 @@ pub(crate) struct Publication {
 struct CachedWindow {
     window: WindowEntry,
     revision: u64,
+    structure_epoch: u64,
     is_dark_theme: bool,
     resources: Vec<Resource>,
 }
@@ -45,6 +47,7 @@ struct WorkTarget {
     source: SourceSnapshot,
     index: StructureIndex,
     revision: u64,
+    structure_epoch: u64,
     from_disk: bool,
     complete: bool,
     is_dark_theme: bool,
@@ -58,7 +61,7 @@ struct SessionState {
     requested: Range<usize>,
     target: Option<WorkTarget>,
     windows: VecDeque<CachedWindow>,
-    last_published_revision: Option<u64>,
+    last_published_revision: Option<(u64, u64)>,
     is_dark_theme: bool,
 }
 
@@ -84,6 +87,7 @@ impl std::fmt::Debug for Publication {
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedSnapshot {
     pub revision: u64,
+    pub structure_epoch: u64,
     pub session: Arc<DocumentSession>,
     pub windows: VecDeque<PreparedWindow>,
     pub optimistic: bool,
@@ -144,19 +148,20 @@ impl DocumentSession {
         state.is_dark_theme = is_dark_theme;
         if !force
             && !theme_changed
-            && state
-                .target
-                .as_ref()
-                .is_some_and(|target| !target.from_disk && target.revision == buffer.revision())
+            && state.target.as_ref().is_some_and(|target| {
+                !target.from_disk
+                    && target.revision == buffer.revision()
+                    && target.structure_epoch == buffer.structure_epoch()
+            })
         {
             return;
         }
         let sequential = !force
             && !theme_changed
-            && state
-                .target
-                .as_ref()
-                .is_some_and(|target| target.revision.checked_add(1) == Some(buffer.revision()));
+            && state.target.as_ref().is_some_and(|target| {
+                target.revision.checked_add(1) == Some(buffer.revision())
+                    && target.structure_epoch == buffer.structure_epoch()
+            });
         let source = buffer.source_snapshot();
         let index = buffer.line_index().structure_snapshot();
         let doc_path = buffer.file_path_buf();
@@ -183,6 +188,7 @@ impl DocumentSession {
                     next_windows.push_back(CachedWindow {
                         window,
                         revision: buffer.revision(),
+                        structure_epoch: buffer.structure_epoch(),
                         is_dark_theme,
                         resources,
                     });
@@ -198,6 +204,7 @@ impl DocumentSession {
                 next_windows.push_back(CachedWindow {
                     window,
                     revision: buffer.revision(),
+                    structure_epoch: buffer.structure_epoch(),
                     is_dark_theme,
                     resources,
                 });
@@ -214,6 +221,7 @@ impl DocumentSession {
             source,
             index,
             revision: buffer.revision(),
+            structure_epoch: buffer.structure_epoch(),
             from_disk: false,
             complete: true,
             is_dark_theme,
@@ -268,6 +276,7 @@ impl DocumentSession {
             source: source.clone(),
             index: index.clone(),
             revision,
+            structure_epoch: 0,
             from_disk: true,
             complete,
             is_dark_theme,
@@ -293,12 +302,13 @@ impl DocumentSession {
         state.latest = Some(Ok(Publication {
             buffer: Some(buffer),
             revision,
+            structure_epoch: 0,
             windows,
             is_dark_theme,
             complete,
             disk_hash,
         }));
-        state.last_published_revision = Some(revision);
+        state.last_published_revision = Some((revision, 0));
         drop(state);
         self.updates.notify();
         self.work.notify();
@@ -319,7 +329,8 @@ impl DocumentSession {
                     && cached.window.range.end >= range.end
                     && cached.window.quality == WindowQuality::Full
                     && cached.is_dark_theme == target.is_dark_theme
-                    && (cached.revision == target.revision
+                    && ((cached.revision == target.revision
+                        && cached.structure_epoch == target.structure_epoch)
                         || (target.from_disk && cached.window.range.end < target.immutable_before));
                 covers
                     && (!(images || syntax)
@@ -329,7 +340,10 @@ impl DocumentSession {
                             .any(|res| res.changed(images, syntax)))
             });
             if already_covered {
-                if !target.from_disk && state.last_published_revision != Some(target.revision) {
+                if !target.from_disk
+                    && state.last_published_revision
+                        != Some((target.revision, target.structure_epoch))
+                {
                     let windows: VecDeque<PreparedWindow> = state
                         .windows
                         .iter()
@@ -346,12 +360,13 @@ impl DocumentSession {
                     state.latest = Some(Ok(Publication {
                         buffer: prev_buffer,
                         revision: target.revision,
+                        structure_epoch: target.structure_epoch,
                         windows,
                         is_dark_theme: target.is_dark_theme,
                         complete: target.complete || prev_complete,
                         disk_hash: target.disk_hash.max(prev_hash),
                     }));
-                    state.last_published_revision = Some(target.revision);
+                    state.last_published_revision = Some((target.revision, target.structure_epoch));
                     drop(state);
                     self.updates.notify();
                 }
@@ -388,7 +403,8 @@ impl DocumentSession {
             return;
         };
         let still_valid = current.is_dark_theme == target.is_dark_theme
-            && (current.revision == target.revision
+            && ((current.revision == target.revision
+                && current.structure_epoch == target.structure_epoch)
                 || (current.from_disk && scanned_range.end < current.immutable_before));
         if !still_valid {
             return;
@@ -403,6 +419,7 @@ impl DocumentSession {
                 quality: WindowQuality::Full,
             },
             revision: current.revision,
+            structure_epoch: current.structure_epoch,
             is_dark_theme: target.is_dark_theme,
             resources,
         });
@@ -425,12 +442,13 @@ impl DocumentSession {
         state.latest = Some(Ok(Publication {
             buffer: prev_buffer,
             revision: current.revision,
+            structure_epoch: current.structure_epoch,
             windows,
             is_dark_theme: current.is_dark_theme,
             complete: current.complete || prev_complete,
             disk_hash: current.disk_hash.max(prev_hash),
         }));
-        state.last_published_revision = Some(current.revision);
+        state.last_published_revision = Some((current.revision, current.structure_epoch));
         drop(state);
         self.updates.notify();
     }
@@ -610,6 +628,7 @@ mod tests {
                     Ok(Publication {
                         buffer: Some(stream.buffer.clone()),
                         revision: stream.buffer.revision(),
+                        structure_epoch: stream.buffer.structure_epoch(),
                         windows: VecDeque::from([source]),
                         is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
                         complete: false,
@@ -631,6 +650,7 @@ mod tests {
                     Ok(Publication {
                         buffer: Some(stream.buffer.clone()),
                         revision: stream.buffer.revision(),
+                        structure_epoch: stream.buffer.structure_epoch(),
                         windows: VecDeque::from([PreparedWindow {
                             range,
                             rows: Arc::new(rows),
@@ -678,6 +698,7 @@ mod tests {
                 Ok(Publication {
                     buffer: Some(stream.buffer.clone()),
                     revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
                     windows: VecDeque::from([window]),
                     is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
                     complete: false,
@@ -700,6 +721,7 @@ mod tests {
                 Ok(Publication {
                     buffer: Some(stream.buffer.clone()),
                     revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
                     windows: VecDeque::new(),
                     is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
                     complete: true,
@@ -715,6 +737,7 @@ mod tests {
                 Ok(Publication {
                     buffer: Some(stream.buffer.clone()),
                     revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
                     windows: VecDeque::new(),
                     is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
                     complete: true,
@@ -838,6 +861,7 @@ mod tests {
             session.publish(Ok(Publication {
                 buffer: Some(stream.buffer.clone()),
                 revision: stream.buffer.revision(),
+                structure_epoch: stream.buffer.structure_epoch(),
                 windows: VecDeque::new(),
                 is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
                 complete: false,

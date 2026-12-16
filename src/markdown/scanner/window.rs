@@ -187,6 +187,19 @@ fn scan_normalized(
         .clone()
         .map(|row| source.source_line(SourceLine::new(row)).into_owned())
         .collect();
+    let active_delimiters: Vec<(bool, bool)> = source_rows
+        .clone()
+        .map(|row| {
+            let line = SourceLine::new(row);
+            let active_fence = index
+                .fence_range(line)
+                .is_some_and(|(s, e)| s.index() == row || e.is_some_and(|c| c.index() == row));
+            let active_math = index
+                .math_range(line)
+                .is_some_and(|(s, e)| s.index() == row || e.is_some_and(|c| c.index() == row));
+            (active_fence, active_math)
+        })
+        .collect();
     let prefixes: Vec<Option<usize>> = source_rows
         .map(|row| {
             let prefix = index.quote_prefix(SourceLine::new(row));
@@ -207,6 +220,7 @@ fn scan_normalized(
             initial_in_code_fence: false,
             initial_in_math_block,
             allow_unclosed_blocks,
+            active_delimiters: Some(&active_delimiters),
             options,
         },
     )

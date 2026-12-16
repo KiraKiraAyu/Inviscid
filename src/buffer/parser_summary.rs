@@ -132,7 +132,7 @@ impl PrefixSummary {
                     }
                 }
                 BlockState::RawCode => {
-                    if raw.is_fence {
+                    if raw.is_fence_close {
                         PrefixTransition {
                             exit: BlockState::Outside,
                             code_closes: 1,
@@ -146,7 +146,7 @@ impl PrefixSummary {
                     }
                 }
                 BlockState::QuotedCode => {
-                    if projected.is_fence {
+                    if projected.is_fence_close {
                         PrefixTransition {
                             exit: BlockState::Outside,
                             code_closes: 1,

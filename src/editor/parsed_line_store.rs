@@ -668,6 +668,7 @@ mod tests {
         let (range, rows) = MarkdownScanner::scan_window(&buffer, 0..WINDOW_ROWS);
         let snapshot = Arc::new(crate::editor::loading::PreparedSnapshot {
             revision: buffer.revision(),
+            structure_epoch: buffer.structure_epoch(),
             session,
             windows: VecDeque::from([WindowEntry {
                 range,
