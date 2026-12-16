@@ -127,10 +127,10 @@ fn structural_deletion_uses_rope_and_preserves_history() {
             true,
             "before\n\n---\n\nafter",
             (2, 0),
-            "before\n\nafter",
-            (1, 0),
+            "before\n\n\n\nafter",
+            (2, 0),
         ),
-        (true, "---\n\nafter", (0, 0), "\nafter", (0, 0)),
+        (true, "---\n\nafter", (0, 0), "\n\nafter", (0, 0)),
         (true, "---", (0, 3), "", (0, 0)),
         (false, "---\n\nafter", (0, 1), "\n\nafter", (0, 0)),
         (
@@ -153,8 +153,8 @@ fn structural_deletion_uses_rope_and_preserves_history() {
             true,
             "before\n\n```\n\n```\n\nafter",
             (3, 0),
-            "before\n\n\nafter",
-            (1, 0),
+            "before\n\n\n\nafter",
+            (2, 0),
         ),
         (true, "```\ncode\n```\n", (3, 0), "```\ncode\n```", (1, 4)),
         (
@@ -218,10 +218,10 @@ fn structural_deletion_uses_rope_and_preserves_history() {
 #[test]
 fn structural_deletion_preserves_empty_sentinel_transitions() {
     for (backward, input, line) in [
-        (true, "---\n\n", 0),
-        (false, "\n---", 1),
-        (true, "\n\n---", 2),
-        (true, "\n```\n\n```", 2),
+        (true, "---", 0),
+        (false, "---", 0),
+        (true, "```\n\n```", 1),
+        (true, "$$\n\n$$", 1),
     ] {
         let mut buffer = TextBuffer::from_str(input, None);
         buffer.set_cursor(Position::new(SourceLine::new(line), 0));
@@ -249,17 +249,17 @@ fn structural_deletion_in_large_document_keeps_history_local() {
     let cursor = Position::new(SourceLine::new(5_002), 0);
     buffer.set_cursor(cursor);
     crate::markdown::LiveBuffer::new(&mut buffer).backspace();
-    assert_eq!(buffer.to_string_normalized(), format!("{prefix}\n\ntail"));
+    assert_eq!(buffer.to_string_normalized(), format!("{prefix}\n\n\ntail"));
     assert_eq!(buffer.full_line_materializations(), 0);
     let step = buffer.undo_stack.back().unwrap();
     assert_eq!(step.start_line, SourceLine::new(5_001));
-    assert_eq!(step.old_lines.len(), 4);
+    assert_eq!(step.old_lines.len(), 3);
     assert_eq!(step.new_lines.len(), 1);
     buffer.undo();
     assert_eq!(buffer.to_string_normalized(), original);
     assert_eq!(buffer.cursor_pos(), cursor);
     buffer.redo();
-    assert_eq!(buffer.to_string_normalized(), format!("{prefix}\n\ntail"));
+    assert_eq!(buffer.to_string_normalized(), format!("{prefix}\n\n\ntail"));
     assert_eq!(buffer.full_line_materializations(), 0);
 }
 
@@ -646,10 +646,13 @@ fn test_empty_code_block_backspace() {
     let mut buf = TextBuffer::from_str("Paragraph 1\n```rust\n\n```\nParagraph 2", None);
     buf.selection = Selection::cursor(Position::new(crate::buffer::SourceLine::new(2), 0));
     crate::markdown::LiveBuffer::new(&mut buf).backspace();
-    assert_eq!(buf.to_lines(), vec!["Paragraph 1", "", "", "Paragraph 2"]);
+    assert_eq!(
+        buf.to_lines(),
+        vec!["Paragraph 1", "", "", "", "Paragraph 2"]
+    );
     assert_eq!(
         buf.selection.head,
-        Position::new(crate::buffer::SourceLine::new(1), 0)
+        Position::new(crate::buffer::SourceLine::new(2), 0)
     );
 }
 
@@ -1042,19 +1045,25 @@ fn test_thematic_break_backspace_and_delete() {
     let mut buf = TextBuffer::from_str("Paragraph 1\n---\nParagraph 2", None);
     buf.selection = Selection::cursor(Position::new(crate::buffer::SourceLine::new(1), 0));
     crate::markdown::LiveBuffer::new(&mut buf).backspace();
-    assert_eq!(buf.to_lines(), vec!["Paragraph 1", "", "Paragraph 2"]);
+    assert_eq!(
+        buf.to_lines(),
+        vec!["Paragraph 1", "", "", "", "Paragraph 2"]
+    );
     assert_eq!(
         buf.selection.head,
-        Position::new(crate::buffer::SourceLine::new(1), 0)
+        Position::new(crate::buffer::SourceLine::new(2), 0)
     );
 
     let mut buf2 = TextBuffer::from_str("Paragraph 1\n---\nParagraph 2", None);
     buf2.selection = Selection::cursor(Position::new(crate::buffer::SourceLine::new(1), 0));
     crate::markdown::LiveBuffer::new(&mut buf2).delete_forward();
-    assert_eq!(buf2.to_lines(), vec!["Paragraph 1", "", "Paragraph 2"]);
+    assert_eq!(
+        buf2.to_lines(),
+        vec!["Paragraph 1", "", "", "", "Paragraph 2"]
+    );
     assert_eq!(
         buf2.selection.head,
-        Position::new(crate::buffer::SourceLine::new(1), 0)
+        Position::new(crate::buffer::SourceLine::new(2), 0)
     );
 }
 
@@ -1229,11 +1238,11 @@ fn test_backspace_on_thematic_break_with_empty_lines() {
     crate::markdown::LiveBuffer::new(&mut buf).backspace();
     assert_eq!(
         buf.to_lines(),
-        vec!["```rust", "fn main() {}", "```", "", "Paragraph"]
+        vec!["```rust", "fn main() {}", "```", "", "", "", "Paragraph"]
     );
     assert_eq!(
         buf.selection.head,
-        Position::new(crate::buffer::SourceLine::new(3), 0)
+        Position::new(crate::buffer::SourceLine::new(4), 0)
     );
 }
 

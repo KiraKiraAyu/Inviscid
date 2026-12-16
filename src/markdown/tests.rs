@@ -2655,3 +2655,410 @@ fn test_flow_segmentation_covers_all_inline_and_list_image_cases() {
 
     assert_eq!(parsed[12].collect_image_urls(), vec!["t1.png", "t2.png"]);
 }
+
+#[test]
+fn commonmark_closing_fence_requires_empty_info_string() {
+    let lines: Vec<String> = [
+        "```rust",
+        "let a = 1;",
+        "```python",
+        "let b = 2;",
+        "```",
+        "after",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let parsed = MarkdownScanner::scan_source(&lines);
+    assert!(matches!(
+        parsed[0].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: true
+        }
+    ));
+    assert_eq!(parsed[2].kind, BlockKind::CodeBlockContent);
+    assert_eq!(parsed[3].kind, BlockKind::CodeBlockContent);
+    assert!(matches!(
+        parsed[4].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: false
+        }
+    ));
+    assert_eq!(parsed[5].kind, BlockKind::Paragraph);
+}
+
+#[test]
+fn pending_block_trigger_isolates_mid_doc_fence_and_math_until_enter_and_survives_undo() {
+    // 1. Typing ```rust above an existing language-less code block must not swallow middle prose.
+    let mut buf = TextBuffer::from_str("before\n\n\n\nmiddle\n\n```\nplain\n```", None);
+    buf.set_cursor(Position::new(SourceLine::new(2), 0));
+    for ch in ["`", "`", "`", "r", "u", "s", "t"] {
+        LiveBuffer::new(&mut buf).insert_text(ch);
+    }
+    assert_eq!(buf.pending_block_trigger(), Some(SourceLine::new(2)));
+
+    let (_, parsed) = MarkdownScanner::scan_window(&buf, 0..buf.line_count());
+    assert_eq!(parsed[2].kind, BlockKind::Paragraph);
+    assert_eq!(parsed[4].kind, BlockKind::Paragraph);
+    assert!(matches!(
+        parsed[6].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: true
+        }
+    ));
+    assert_eq!(parsed[7].kind, BlockKind::CodeBlockContent);
+    assert!(matches!(
+        parsed[8].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: false
+        }
+    ));
+
+    // Pressing Enter converts atomically into an empty code block without adding phantom blank lines.
+    LiveBuffer::new(&mut buf).insert_newline();
+    assert_eq!(buf.pending_block_trigger(), None);
+    assert_eq!(
+        buf.to_string_normalized(),
+        "before\n\n```rust\n\n```\n\nmiddle\n\n```\nplain\n```"
+    );
+    assert_eq!(buf.cursor_pos(), Position::new(SourceLine::new(3), 0));
+
+    // Undo restores both ```rust text and the pending trigger barrier so middle prose stays safe.
+    buf.undo();
+    assert_eq!(buf.pending_block_trigger(), Some(SourceLine::new(2)));
+    assert_eq!(
+        buf.to_string_normalized(),
+        "before\n\n```rust\n\nmiddle\n\n```\nplain\n```"
+    );
+    let (_, after_undo) = MarkdownScanner::scan_window(&buf, 0..buf.line_count());
+    assert_eq!(after_undo[2].kind, BlockKind::Paragraph);
+    assert_eq!(after_undo[4].kind, BlockKind::Paragraph);
+
+    // Deleting backticks below 3 clears the pending trigger.
+    for _ in 0..5 {
+        LiveBuffer::new(&mut buf).backspace();
+    }
+    assert_eq!(buf.pending_block_trigger(), None);
+
+    // 2. Same mid-document isolation for `$$` above an existing math block.
+    let mut math_buf = TextBuffer::from_str("before\n\n\n\nmiddle\n\n$$\nx\n$$", None);
+    math_buf.set_cursor(Position::new(SourceLine::new(2), 0));
+    LiveBuffer::new(&mut math_buf).insert_text("$");
+    LiveBuffer::new(&mut math_buf).insert_text("$");
+    assert_eq!(math_buf.pending_block_trigger(), Some(SourceLine::new(2)));
+    let (_, math_parsed) = MarkdownScanner::scan_window(&math_buf, 0..math_buf.line_count());
+    assert_eq!(math_parsed[2].kind, BlockKind::Paragraph);
+    assert_eq!(math_parsed[4].kind, BlockKind::Paragraph);
+    assert!(matches!(
+        math_parsed[6].kind,
+        BlockKind::MathBlock { is_start: true }
+    ));
+
+    LiveBuffer::new(&mut math_buf).insert_newline();
+    assert_eq!(
+        math_buf.to_string_normalized(),
+        "before\n\n$$\n\n$$\n\nmiddle\n\n$$\nx\n$$"
+    );
+    assert_eq!(math_buf.cursor_pos(), Position::new(SourceLine::new(3), 0));
+
+    // 3. Quoted `> ```rust` inside a blockquote above an existing quoted code block.
+    let mut quoted = TextBuffer::from_str(
+        "> before\n> \n> \n> \n> middle\n> \n> ```\n> q\n> ```",
+        None,
+    );
+    quoted.set_cursor(Position::new(SourceLine::new(2), 2));
+    for ch in ["`", "`", "`", "r", "u", "s", "t"] {
+        LiveBuffer::new(&mut quoted).insert_text(ch);
+    }
+    assert_eq!(quoted.pending_block_trigger(), Some(SourceLine::new(2)));
+    LiveBuffer::new(&mut quoted).insert_newline();
+    assert_eq!(
+        quoted.to_string_normalized(),
+        "> before\n> \n> ```rust\n> \n> ```\n> \n> middle\n> \n> ```\n> q\n> ```"
+    );
+    assert_eq!(quoted.cursor_pos(), Position::new(SourceLine::new(3), 2));
+}
+
+#[test]
+fn empty_code_and_math_blocks_degrade_preserving_separators() {
+    use crate::buffer::{Position, SourceLine, TextBuffer};
+
+    // Empty code block between paragraphs preserves both BlankSeparators.
+    let mut code = TextBuffer::from_str("hello\n\n```rust\n\n```\n\nworld", None);
+    code.set_cursor(Position::new(SourceLine::new(3), 0));
+    LiveBuffer::new(&mut code).backspace();
+    assert_eq!(code.to_string_normalized(), "hello\n\n\n\nworld");
+    assert_eq!(code.cursor_pos(), Position::new(SourceLine::new(2), 0));
+    let index = code.line_index();
+    assert!(crate::markdown::local_separator(
+        &code,
+        index.structure(),
+        1
+    ));
+    assert!(!crate::markdown::local_separator(
+        &code,
+        index.structure(),
+        2
+    ));
+    assert!(crate::markdown::local_separator(
+        &code,
+        index.structure(),
+        3
+    ));
+
+    // Empty code block at EOF with trailing blank line.
+    let mut eof_code = TextBuffer::from_str("hello\n\n```rust\n\n```\n", None);
+    eof_code.set_cursor(Position::new(SourceLine::new(3), 0));
+    LiveBuffer::new(&mut eof_code).backspace();
+    assert_eq!(eof_code.to_string_normalized(), "hello\n\n\n");
+    assert_eq!(eof_code.cursor_pos(), Position::new(SourceLine::new(2), 0));
+
+    // Quoted empty code block preserves `> ` separators above and below.
+    let mut quoted = TextBuffer::from_str("> hello\n> \n> ```rust\n> \n> ```\n> \n> world", None);
+    quoted.set_cursor(Position::new(SourceLine::new(3), 2));
+    LiveBuffer::new(&mut quoted).backspace();
+    assert_eq!(
+        quoted.to_string_normalized(),
+        "> hello\n> \n> \n> \n> world"
+    );
+    assert_eq!(quoted.cursor_pos(), Position::new(SourceLine::new(2), 2));
+
+    // Empty math block preserves both BlankSeparators.
+    let mut math = TextBuffer::from_str("hello\n\n$$\n\n$$\n\nworld", None);
+    math.set_cursor(Position::new(SourceLine::new(3), 0));
+    LiveBuffer::new(&mut math).backspace();
+    assert_eq!(math.to_string_normalized(), "hello\n\n\n\nworld");
+    assert_eq!(math.cursor_pos(), Position::new(SourceLine::new(2), 0));
+}
+
+#[test]
+fn live_buffer_word_line_and_navigation_respect_markdown_boundaries() {
+    use crate::buffer::{Position, SourceLine, TextBuffer};
+
+    // DeleteToPreviousWord at heading/list prefix degenerates cleanly instead of mangling markers.
+    let mut heading = TextBuffer::from_str("## Title", None);
+    heading.set_cursor(Position::new(SourceLine::new(0), 3));
+    LiveBuffer::new(&mut heading).delete_to_previous_word();
+    assert_eq!(heading.to_string_normalized(), "Title");
+    assert_eq!(heading.cursor_pos(), Position::new(SourceLine::new(0), 0));
+
+    // DeleteToNextWord at end of code block body does not delete closing fence.
+    let mut code = TextBuffer::from_str("```rust\nlet x = 1;\n```\n\nafter", None);
+    code.set_cursor(Position::new(SourceLine::new(1), 10));
+    LiveBuffer::new(&mut code).delete_to_next_word();
+    assert_eq!(
+        code.to_string_normalized(),
+        "```rust\nlet x = 1;\n```\n\nafter"
+    );
+
+    // MoveLineUp / MoveLineDown inside code block never crosses opening/closing fences.
+    let mut move_code = TextBuffer::from_str("```rust\nline 1\nline 2\n```", None);
+    move_code.set_cursor(Position::new(SourceLine::new(1), 0));
+    LiveBuffer::new(&mut move_code).move_lines_up();
+    assert_eq!(
+        move_code.to_string_normalized(),
+        "```rust\nline 1\nline 2\n```"
+    );
+    LiveBuffer::new(&mut move_code).move_lines_down();
+    assert_eq!(
+        move_code.to_string_normalized(),
+        "```rust\nline 2\nline 1\n```"
+    );
+    LiveBuffer::new(&mut move_code).move_lines_down();
+    assert_eq!(
+        move_code.to_string_normalized(),
+        "```rust\nline 2\nline 1\n```"
+    );
+
+    // MoveToDocStart / MoveToDocEnd / MoveByPage never land on closing fence or BlankSeparator.
+    let mut doc = TextBuffer::from_str("alpha\n\n```rust\ncode\n```\n\nomega", None);
+    LiveBuffer::new(&mut doc).move_to_doc_end(false);
+    assert_eq!(doc.cursor_pos(), Position::new(SourceLine::new(6), 5));
+    LiveBuffer::new(&mut doc).move_to_doc_start(false);
+    assert_eq!(doc.cursor_pos(), Position::new(SourceLine::new(0), 0));
+
+    let mut sep_end = TextBuffer::from_str("alpha\n\n```rust\ncode\n```", None);
+    LiveBuffer::new(&mut sep_end).move_to_doc_end(false);
+    assert_eq!(sep_end.cursor_pos(), Position::new(SourceLine::new(3), 4));
+}
+
+#[test]
+fn pending_trigger_survives_and_commits_on_nonempty_selection_edits() {
+    use crate::buffer::{Position, Selection, SourceLine, TextBuffer};
+
+    // 1. Selection from end of pending fence line into prose + Enter atomically pairs without swallowing below.
+    let mut buf = TextBuffer::from_str("before\n\n\n\nmiddle\n\n```\nplain\n```", None);
+    buf.set_cursor(Position::new(SourceLine::new(2), 0));
+    LiveBuffer::new(&mut buf).insert_text("```rust");
+    assert_eq!(buf.pending_block_trigger(), Some(SourceLine::new(2)));
+    buf.set_selection(Selection::new(
+        Position::new(SourceLine::new(2), 7),
+        Position::new(SourceLine::new(4), 6),
+    ));
+    LiveBuffer::new(&mut buf).insert_newline();
+    assert_eq!(buf.pending_block_trigger(), None);
+    assert_eq!(
+        buf.to_string_normalized(),
+        "before\n\n```rust\n\n```\n\n```\nplain\n```"
+    );
+    buf.undo();
+    assert_eq!(buf.pending_block_trigger(), Some(SourceLine::new(2)));
+    assert_eq!(
+        buf.to_string_normalized(),
+        "before\n\n```rust\n\nmiddle\n\n```\nplain\n```"
+    );
+
+    // 2. Selection from pending fence prefix into prose + Backspace preserves pending trigger on surviving ```.
+    buf.set_selection(Selection::new(
+        Position::new(SourceLine::new(2), 3),
+        Position::new(SourceLine::new(4), 6),
+    ));
+    LiveBuffer::new(&mut buf).backspace();
+    assert_eq!(
+        buf.to_string_normalized(),
+        "before\n\n```\n\n```\nplain\n```"
+    );
+    assert_eq!(buf.pending_block_trigger(), Some(SourceLine::new(2)));
+    let (_, after_bs) = MarkdownScanner::scan_window(&buf, 0..buf.line_count());
+    assert_eq!(after_bs[2].kind, BlockKind::Paragraph);
+    assert!(matches!(
+        after_bs[4].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: true
+        }
+    ));
+
+    // 3. Selection ending at col 0 of pending fence line + Enter atomically pairs surviving fence.
+    let mut lead_fence = TextBuffer::from_str("before\n\n\n\nmiddle\n\n```\nplain\n```", None);
+    lead_fence.set_cursor(Position::new(SourceLine::new(2), 0));
+    LiveBuffer::new(&mut lead_fence).insert_text("```rust");
+    lead_fence.set_selection(Selection::new(
+        Position::new(SourceLine::new(1), 0),
+        Position::new(SourceLine::new(2), 0),
+    ));
+    LiveBuffer::new(&mut lead_fence).insert_newline();
+    assert_eq!(lead_fence.pending_block_trigger(), None);
+    assert_eq!(
+        lead_fence.to_string_normalized(),
+        "before\n```rust\n\n```\n\nmiddle\n\n```\nplain\n```"
+    );
+
+    // 4. Selection ending at col 0 of pending $$ prepends blank line and retains pending trigger on $$.
+    let mut lead_math = TextBuffer::from_str("before\n\n\n\nmiddle\n\n$$\nx\n$$", None);
+    lead_math.set_cursor(Position::new(SourceLine::new(2), 0));
+    LiveBuffer::new(&mut lead_math).insert_text("$$");
+    assert_eq!(lead_math.pending_block_trigger(), Some(SourceLine::new(2)));
+    lead_math.set_selection(Selection::new(
+        Position::new(SourceLine::new(1), 0),
+        Position::new(SourceLine::new(2), 0),
+    ));
+    LiveBuffer::new(&mut lead_math).insert_newline();
+    let trigger = lead_math
+        .pending_block_trigger()
+        .expect("surviving $$ must retain pending trigger");
+    assert_eq!(lead_math.cursor_pos(), Position::new(trigger, 0));
+    assert_eq!(lead_math.line_text(trigger).as_deref(), Some("$$"));
+    let (_, math_parsed) = MarkdownScanner::scan_window(&lead_math, 0..lead_math.line_count());
+    assert_eq!(math_parsed[trigger.index()].kind, BlockKind::Paragraph);
+    assert_eq!(math_parsed[trigger.index() + 2].kind, BlockKind::Paragraph);
+    assert!(matches!(
+        math_parsed[trigger.index() + 4].kind,
+        BlockKind::MathBlock { is_start: true }
+    ));
+
+    // 5. Trailing spaces after $$ still trigger Enter auto-pairing instead of splitting $$.
+    let mut spaced_math = TextBuffer::from_str("before\n\n\n\nmiddle\n\n$$\nx\n$$", None);
+    spaced_math.set_cursor(Position::new(SourceLine::new(2), 0));
+    LiveBuffer::new(&mut spaced_math).insert_text("$$  ");
+    assert_eq!(
+        spaced_math.pending_block_trigger(),
+        Some(SourceLine::new(2))
+    );
+    LiveBuffer::new(&mut spaced_math).insert_newline();
+    assert_eq!(spaced_math.pending_block_trigger(), None);
+    assert_eq!(
+        spaced_math.to_string_normalized(),
+        "before\n\n$$  \n\n$$\n\nmiddle\n\n$$\nx\n$$"
+    );
+}
+
+#[test]
+fn fence_backtick_counts_require_at_least_opening_ticks() {
+    use crate::buffer::TextBuffer;
+
+    let lines_of = |s: &str| -> Vec<String> { s.lines().map(str::to_string).collect() };
+
+    // 4-backtick block containing an inner 3-backtick example stays a single code block.
+    let doc = lines_of("````markdown\n```rust\nfn main() {}\n```\n````\n\nafter");
+    let parsed = MarkdownScanner::scan_document(&doc);
+    assert!(matches!(
+        parsed[0].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: true
+        }
+    ));
+    assert_eq!(parsed[1].kind, BlockKind::CodeBlockContent);
+    assert_eq!(parsed[2].kind, BlockKind::CodeBlockContent);
+    assert_eq!(parsed[3].kind, BlockKind::CodeBlockContent);
+    assert!(matches!(
+        parsed[4].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: false
+        }
+    ));
+    assert_eq!(parsed[6].kind, BlockKind::Paragraph);
+
+    // Quoted 4-backtick block and partial window starting past inner ``` keep the 4-tick closer.
+    let quoted_doc = "> ````md\n> ```\n> code\n> ```\n> ````\n\ntail";
+    let buf = TextBuffer::from_str(quoted_doc, None);
+    let (_, window_parsed) = MarkdownScanner::scan_window(&buf, 0..buf.line_count());
+    assert_eq!(window_parsed[3].kind, BlockKind::CodeBlockContent);
+    assert!(matches!(
+        window_parsed[4].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: false
+        }
+    ));
+    assert_eq!(window_parsed[6].kind, BlockKind::Paragraph);
+
+    // Large 4-tick block sliced through a viewport starting after the inner 3-tick line.
+    let mut large_lines = vec!["````rust".to_string(), "```".to_string()];
+    large_lines.extend(std::iter::repeat_n("let x = 1;".to_string(), 100));
+    large_lines.push("````".to_string());
+    let large_buf = TextBuffer::from_str(&large_lines.join("\n"), None);
+    let (range, partial) = MarkdownScanner::scan_window(&large_buf, 50..103);
+    assert_eq!(range, 50..103);
+    assert!(
+        partial[..52]
+            .iter()
+            .all(|l| l.kind == BlockKind::CodeBlockContent)
+    );
+    assert!(matches!(
+        partial[52].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: false
+        }
+    ));
+
+    // 5-backtick block ignores 4-backtick line and closes on 6-backtick line.
+    let five_ticks = lines_of("`````\n````\n`````\n`````");
+    let parsed_five = MarkdownScanner::scan_document(&five_ticks);
+    assert_eq!(parsed_five[1].kind, BlockKind::CodeBlockContent);
+    assert!(matches!(
+        parsed_five[2].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: false
+        }
+    ));
+
+    let six_close = lines_of("`````\n````\n``````\nparagraph");
+    let parsed_six = MarkdownScanner::scan_document(&six_close);
+    assert_eq!(parsed_six[1].kind, BlockKind::CodeBlockContent);
+    assert!(matches!(
+        parsed_six[2].kind,
+        BlockKind::CodeBlock {
+            is_fence_start: false
+        }
+    ));
+    assert_eq!(parsed_six[3].kind, BlockKind::Paragraph);
+}

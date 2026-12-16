@@ -3,8 +3,8 @@ use super::indent::{
     quote_prefix_len, quote_prefix_len_for_depth,
 };
 use super::prefix::{
-    BlockPrefix, get_block_prefix_len, get_smart_continuation_prefix, is_thematic_break,
-    parse_block_prefix, parse_heading_prefix,
+    BlockPrefix, fence_info, get_block_prefix_len, get_smart_continuation_prefix, is_fence_line,
+    is_thematic_break, parse_block_prefix, parse_heading_prefix,
 };
 use super::projection::{
     ProjectedBlock, ProjectedBlockKind, adjacent_buffer_live_editable_line, block_at_buffer,
@@ -45,6 +45,41 @@ pub(crate) fn live_line_prefix_len(buffer: &TextBuffer, line: SourceLine) -> usi
     };
     let total_bytes = (quote_bytes + inner_prefix).min(text.len());
     text[..total_bytes].chars().count()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitCursorMode {
+    /// Pressing Enter: move cursor into the newly created empty block body.
+    IntoBody,
+    /// Auto-committing on Save / Mode switch: keep cursor on code opener,
+    /// or move into math body when on a non-editable `$$` delimiter.
+    KeepEditableInPlace,
+    /// Auto-committing because cursor moved away: remap selection lines
+    /// after the trigger line by the inserted line delta.
+    RemapSelection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FencedTriggerKind {
+    Code { ticks: usize },
+    Math,
+}
+
+fn fenced_trigger_kind(inner: &str) -> Option<FencedTriggerKind> {
+    if fence_info(inner).is_some() {
+        let ticks = inner
+            .trim_start()
+            .bytes()
+            .take_while(|&b| b == b'`')
+            .count();
+        Some(FencedTriggerKind::Code {
+            ticks: ticks.max(3),
+        })
+    } else if inner.trim() == "$$" {
+        Some(FencedTriggerKind::Math)
+    } else {
+        None
+    }
 }
 
 /// Live Preview editing and structural cursor policy over a [`TextBuffer`].
@@ -389,8 +424,16 @@ impl<'a> LiveBuffer<'a> {
     }
 
     pub fn insert_newline(&mut self) {
+        self.commit_trigger_if_other_line();
         if self.buffer.selection().is_empty() {
             let pos = self.buffer.selection().head;
+            if self.buffer.pending_block_trigger() == Some(pos.line)
+                && self
+                    .commit_pending_block_trigger(CommitCursorMode::IntoBody)
+                    .is_some()
+            {
+                return;
+            }
             let fence_hint = FenceHint::from_buffer(self.buffer, pos.line);
             let edit = newline_edit_in_container(self.buffer, fence_hint, pos.line, pos.col);
             self.buffer.replace_line_range(
@@ -408,17 +451,160 @@ impl<'a> LiveBuffer<'a> {
             self.buffer.clamp_position(start),
             self.buffer.clamp_position(end),
         );
+        let pending_in_selection = self
+            .buffer
+            .pending_block_trigger()
+            .is_some_and(|trigger| (start.line..=end.line).contains(&trigger));
         let overlay = SelectionDeleted::new(self.buffer, start, end);
-        let fence_hint = FenceHint::scan(&overlay, start.line);
+        let suppressed = pending_in_selection.then_some(start.line.index());
+        let fence_hint = FenceHint::scan(&overlay, start.line, suppressed);
         let edit = newline_edit_in_container(&overlay, fence_hint, start.line, start.col);
         let (from, remove_count, inserted) =
             overlay.compose(edit.start, edit.remove_count, edit.inserted);
-        self.buffer.replace_line_range(
+        self.buffer.replace_line_range_with_trigger(
             from,
             remove_count,
             inserted,
             Selection::cursor(edit.cursor),
+            None,
         );
+        if pending_in_selection {
+            let line = self.buffer.cursor_pos().line;
+            self.sync_pending_trigger_for_line(line, true);
+        }
+    }
+
+    /// Replaces `block_range` with a single empty paragraph line in the same quote container,
+    /// preserving any existing leading/trailing `BlankSeparator` lines and ensuring adjacent
+    /// non-blank blocks remain separated.
+    pub(crate) fn replace_block_with_empty_paragraph(
+        &mut self,
+        block_range: std::ops::Range<SourceLine>,
+        quote_depth: usize,
+        canonical: String,
+    ) {
+        let start = block_range.start;
+        let end = block_range.end;
+        let line_count = self.buffer.line_count();
+        let at_container_start = start.index() == 0
+            || self.buffer.line_index().structure().quote_depth(start - 1) < quote_depth;
+        let need_leading_sep =
+            !at_container_start && !self.is_separator_at_depth(start - 1, quote_depth);
+        let need_trailing_sep = end.index() < line_count
+            && self.buffer.line_index().structure().quote_depth(end) >= quote_depth
+            && !self.is_blank_at_depth(end, quote_depth);
+
+        let mut inserted =
+            Vec::with_capacity(1 + usize::from(need_leading_sep) + usize::from(need_trailing_sep));
+        if need_leading_sep {
+            inserted.push(canonical.clone());
+        }
+        let cursor_line = start + inserted.len();
+        let canonical_chars = canonical.chars().count();
+        inserted.push(canonical.clone());
+        if need_trailing_sep {
+            inserted.push(canonical);
+        }
+
+        self.buffer.replace_line_range(
+            start,
+            end.index() - start.index(),
+            inserted,
+            Selection::cursor(Position::new(cursor_line, canonical_chars)),
+        );
+    }
+
+    /// Atomically commits `buffer.pending_block_trigger()` into an empty fenced code block or
+    /// math block, preserving container quote prefixes and block separators, and clearing the
+    /// trigger barrier inside the same undo step.
+    pub fn commit_pending_block_trigger(&mut self, mode: CommitCursorMode) -> Option<isize> {
+        let trigger_line = self.buffer.pending_block_trigger()?;
+        let line_count = self.buffer.line_count();
+        if trigger_line.index() >= line_count {
+            self.buffer.set_pending_block_trigger(None);
+            return None;
+        }
+
+        let raw = self.buffer.source_line(trigger_line).into_owned();
+        let (quote_bytes, quote_depth) = {
+            let index = self.buffer.line_index();
+            let structure = index.structure();
+            (
+                structure.quote_prefix(trigger_line).min(raw.len()),
+                structure.quote_depth(trigger_line),
+            )
+        };
+        let inner = &raw[quote_bytes..];
+        let Some(kind) = fenced_trigger_kind(inner) else {
+            self.buffer.set_pending_block_trigger(None);
+            return None;
+        };
+
+        let canonical = canonical_quote_prefix(&raw[..quote_bytes]);
+        let canonical_chars = canonical.chars().count();
+        let closer_delim = match kind {
+            FencedTriggerKind::Code { ticks } => "`".repeat(ticks),
+            FencedTriggerKind::Math => "$$".to_string(),
+        };
+        let closer = format!("{canonical}{closer_delim}");
+
+        let next = trigger_line + 1;
+        let next_is_same_container_blank =
+            next.index() + 1 < line_count && self.is_blank_at_depth(next, quote_depth);
+        let next_exits_quote = quote_depth > 0
+            && next.index() < line_count
+            && self.buffer.line_index().structure().quote_depth(next) < quote_depth;
+        let need_trailing_sep = !next_is_same_container_blank && !next_exits_quote;
+
+        let mut inserted = Vec::with_capacity(3 + usize::from(need_trailing_sep));
+        inserted.push(raw);
+        inserted.push(canonical.clone());
+        inserted.push(closer);
+        if need_trailing_sep {
+            inserted.push(canonical);
+        }
+
+        let line_delta = inserted.len() as isize - 1;
+        let selection_after = match mode {
+            CommitCursorMode::IntoBody => {
+                Selection::cursor(Position::new(trigger_line + 1, canonical_chars))
+            }
+            CommitCursorMode::KeepEditableInPlace | CommitCursorMode::RemapSelection => {
+                let remap = |pos: Position| -> Position {
+                    if pos.line > trigger_line {
+                        Position::new(
+                            SourceLine::new(
+                                (pos.line.index() as isize + line_delta).max(0) as usize
+                            ),
+                            pos.col,
+                        )
+                    } else if pos.line == trigger_line {
+                        match kind {
+                            FencedTriggerKind::Code { .. } => pos,
+                            FencedTriggerKind::Math => {
+                                Position::new(trigger_line + 1, canonical_chars)
+                            }
+                        }
+                    } else {
+                        pos
+                    }
+                };
+                let sel = self.buffer.selection();
+                Selection {
+                    anchor: remap(sel.anchor),
+                    head: remap(sel.head),
+                }
+            }
+        };
+
+        self.buffer.replace_line_range_with_trigger(
+            trigger_line,
+            1,
+            inserted,
+            selection_after,
+            None,
+        );
+        Some(line_delta)
     }
 
     pub fn insert_line_below_block(&mut self) {
@@ -489,7 +675,176 @@ impl<'a> LiveBuffer<'a> {
         Some(pos)
     }
 
+    pub fn insert_text(&mut self, text: &str) {
+        super::normalize_buffer_math_cursor(self.buffer);
+        self.commit_trigger_if_other_line();
+
+        let is_single_line_text = !text.contains('\n') && !text.contains('\r');
+        let allow_promote = is_single_line_text
+            && self.can_line_become_pending_trigger(self.buffer.selection().start().line);
+        if is_single_line_text
+            && self.buffer.selection().is_empty()
+            && needs_quote_separator_space(self.buffer, text)
+        {
+            let mut spaced = String::with_capacity(1 + text.len());
+            spaced.push(' ');
+            spaced.push_str(text);
+            self.buffer.insert_text(&spaced);
+        } else {
+            self.buffer.insert_text(text);
+        }
+
+        if is_single_line_text {
+            let line = self.buffer.cursor_pos().line;
+            self.sync_pending_trigger_for_line(line, allow_promote);
+        } else {
+            self.revalidate_pending_trigger();
+        }
+        super::normalize_buffer_math_cursor(self.buffer);
+    }
+
+    pub fn surround_selection(&mut self, open: &str, close: &str) {
+        super::normalize_buffer_math_cursor(self.buffer);
+        self.commit_trigger_if_other_line();
+        let allow_promote = !open.contains('\n')
+            && !open.contains('\r')
+            && !close.contains('\n')
+            && !close.contains('\r')
+            && self.can_line_become_pending_trigger(self.buffer.selection().start().line);
+        self.buffer.surround_selection(open, close);
+        let line = self.buffer.cursor_pos().line;
+        self.sync_pending_trigger_for_line(line, allow_promote);
+        super::normalize_buffer_math_cursor(self.buffer);
+    }
+
+    pub fn replace_and_mark_utf16(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        fallback_marked: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<std::ops::Range<usize>>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.buffer
+            .select_utf16_range(range_utf16, fallback_marked.clone());
+        self.commit_trigger_if_other_line();
+        let is_single_line_text = !new_text.contains('\n') && !new_text.contains('\r');
+        let allow_promote = is_single_line_text
+            && self.can_line_become_pending_trigger(self.buffer.selection().start().line);
+        let range = self.buffer.selected_utf16_range().0;
+
+        let marked = if fallback_marked.is_none()
+            && range.is_empty()
+            && needs_quote_separator_space(self.buffer, new_text)
+        {
+            let mut combined = String::with_capacity(1 + new_text.len());
+            combined.push(' ');
+            combined.push_str(new_text);
+            self.buffer.insert_text(&combined);
+            let mark_start = range.start + 1;
+            let new_len_u16 = new_text.encode_utf16().count();
+            let marked_range = (new_len_u16 > 0).then(|| mark_start..(mark_start + new_len_u16));
+            if let Some(sel) = new_selected_range {
+                let sel = sel.start.min(new_len_u16)..sel.end.min(new_len_u16);
+                let sel_head = self.buffer.utf16_offset_to_pos(mark_start + sel.end);
+                let sel_anchor = self.buffer.utf16_offset_to_pos(mark_start + sel.start);
+                self.buffer.set_selection(Selection {
+                    anchor: sel_anchor.to_position(),
+                    head: sel_head.to_position(),
+                });
+            }
+            marked_range
+        } else {
+            self.buffer
+                .replace_and_mark_utf16(Some(range), None, new_text, new_selected_range)
+        };
+
+        let line = self.buffer.cursor_pos().line;
+        self.sync_pending_trigger_for_line(line, allow_promote);
+        marked
+    }
+
+    fn can_line_become_pending_trigger(&self, line: SourceLine) -> bool {
+        if line.index() >= self.buffer.line_count() {
+            return false;
+        }
+        if self.buffer.pending_block_trigger() == Some(line) {
+            return true;
+        }
+        let in_fence_or_math = {
+            let index = self.buffer.line_index();
+            let structure = index.structure();
+            structure.fence_range(line).is_some() || structure.math_range(line).is_some()
+        };
+        !in_fence_or_math && get_table_metadata(self.buffer, line).is_none()
+    }
+
+    fn is_trigger_candidate_line(&self, line: SourceLine) -> bool {
+        if line.index() >= self.buffer.line_count() {
+            return false;
+        }
+        if get_table_metadata(self.buffer, line).is_some() {
+            return false;
+        }
+        let in_enclosing_block = {
+            let index = self.buffer.line_index();
+            let structure = index.structure();
+            structure
+                .fence_range(line)
+                .is_some_and(|range| range.0 < line)
+                || structure
+                    .math_range(line)
+                    .is_some_and(|range| range.0 < line)
+        };
+        if in_enclosing_block {
+            return false;
+        }
+        let raw = self.buffer.source_line(line);
+        let quote_bytes = self.line_quote_prefix_bytes(line, &raw);
+        fenced_trigger_kind(&raw[quote_bytes..]).is_some()
+    }
+
+    fn sync_pending_trigger_for_line(&mut self, line: SourceLine, allow_promote: bool) {
+        if allow_promote && self.is_trigger_candidate_line(line) {
+            self.buffer.set_pending_block_trigger(Some(line));
+        } else if self.buffer.pending_block_trigger() == Some(line) {
+            self.buffer.set_pending_block_trigger(None);
+        }
+    }
+
+    pub fn revalidate_pending_trigger(&mut self) {
+        if let Some(trigger) = self.buffer.pending_block_trigger()
+            && !self.is_trigger_candidate_line(trigger)
+        {
+            self.buffer.set_pending_block_trigger(None);
+        }
+    }
+
+    fn finish_delete_trigger_sync(&mut self, pending_before: bool) {
+        if pending_before {
+            let line = self.buffer.cursor_pos().line;
+            self.sync_pending_trigger_for_line(line, true);
+        } else {
+            self.revalidate_pending_trigger();
+        }
+    }
+
+    fn commit_trigger_if_other_line(&mut self) {
+        if let Some(trigger) = self.buffer.pending_block_trigger() {
+            let (start, end) = self.buffer.selection().range();
+            if !(start.line..=end.line).contains(&trigger) {
+                self.commit_pending_block_trigger(CommitCursorMode::RemapSelection);
+            }
+        }
+    }
+
     pub fn backspace(&mut self) {
+        self.commit_trigger_if_other_line();
+        let pending_before = self.buffer.pending_block_trigger().is_some();
+        self.backspace_inner();
+        self.finish_delete_trigger_sync(pending_before);
+    }
+
+    fn backspace_inner(&mut self) {
         self.buffer.set_column_goal(None);
         if self.buffer.backspace_auto_pair() {
             return;
@@ -517,42 +872,16 @@ impl<'a> LiveBuffer<'a> {
         let inner = &line[quote_bytes..];
         let inner_col = pos.col.saturating_sub(quote_chars);
 
-        if quote_depth == 0 && pos.col == 0 && self.is_prev_math_boundary(pos.line) {
-            return;
-        }
-
         if block
             .as_ref()
             .is_some_and(|b| matches!(b.kind, ProjectedBlockKind::ThematicBreak))
         {
-            if quote_depth == 0 {
-                let blank_after = (pos.line + 1).index() < self.buffer.line_count()
-                    && self.buffer.source_line(pos.line + 1).trim().is_empty();
-                if pos.line.index() > 0 && self.buffer.source_line(pos.line - 1).trim().is_empty() {
-                    self.buffer.replace_line_range(
-                        pos.line,
-                        1 + usize::from(blank_after),
-                        vec![],
-                        Selection::cursor(Position::new(pos.line - 1, 0)),
-                    );
-                } else {
-                    self.buffer.replace_line_range(
-                        pos.line,
-                        1 + usize::from(blank_after),
-                        vec![String::new()],
-                        Selection::cursor(Position::new(pos.line, 0)),
-                    );
-                }
-            } else {
-                let canonical = canonical_quote_prefix(&line[..quote_bytes]);
-                let canonical_chars = canonical.chars().count();
-                self.buffer.replace_line_range(
-                    pos.line,
-                    1,
-                    vec![canonical],
-                    Selection::cursor(Position::new(pos.line, canonical_chars)),
-                );
-            }
+            let canonical = canonical_quote_prefix(&line[..quote_bytes]);
+            self.replace_block_with_empty_paragraph(
+                pos.line..(pos.line + 1),
+                quote_depth,
+                canonical,
+            );
             return;
         }
 
@@ -570,31 +899,21 @@ impl<'a> LiveBuffer<'a> {
         }
 
         if let Some(ref b) = block
-            && matches!(b.kind, ProjectedBlockKind::CodeBlock { .. })
+            && matches!(
+                b.kind,
+                ProjectedBlockKind::CodeBlock { .. } | ProjectedBlockKind::MathBlock
+            )
             && b.is_enclosed_container
             && b.source_range.end.index() - b.source_range.start.index() == 3
             && pos.line == b.source_range.start + 1
             && inner.is_empty()
         {
-            let start = pos.line - 1;
             let canonical = canonical_quote_prefix(&line[..quote_bytes]);
-            let canonical_chars = canonical.chars().count();
-            let blank_after = self.is_blank_at_depth(pos.line + 2, quote_depth);
-            let blank_before = start.index() > 0 && self.is_blank_at_depth(start - 1, quote_depth);
-            let target_line = if blank_before { start - 1 } else { start };
-            let target_col = if blank_before {
-                let prev = self.buffer.source_line(target_line);
-                let prev_qb = self.line_quote_prefix_bytes(target_line, &prev);
-                prev[..prev_qb].chars().count()
-            } else {
-                canonical_chars
-            };
-            self.buffer.replace_line_range(
-                start,
-                3 + usize::from(blank_after),
-                vec![canonical; if blank_before { 1 } else { 2 }],
-                Selection::cursor(Position::new(target_line, target_col)),
-            );
+            self.replace_block_with_empty_paragraph(b.source_range.clone(), quote_depth, canonical);
+            return;
+        }
+
+        if quote_depth == 0 && pos.col == 0 && self.is_prev_math_boundary(pos.line) {
             return;
         }
 
@@ -793,6 +1112,13 @@ impl<'a> LiveBuffer<'a> {
     }
 
     pub fn delete_forward(&mut self) {
+        self.commit_trigger_if_other_line();
+        let pending_before = self.buffer.pending_block_trigger().is_some();
+        self.delete_forward_inner();
+        self.finish_delete_trigger_sync(pending_before);
+    }
+
+    fn delete_forward_inner(&mut self) {
         self.buffer.set_column_goal(None);
         if !self.buffer.selection().is_empty() {
             self.buffer
@@ -813,13 +1139,11 @@ impl<'a> LiveBuffer<'a> {
         if matches!(block.kind, ProjectedBlockKind::ThematicBreak) {
             let line = self.buffer.line_text(pos.line).unwrap_or_default();
             let quote_bytes = self.line_quote_prefix_bytes(pos.line, &line);
-            let replacement = canonical_quote_prefix(&line[..quote_bytes]);
-            let col = replacement.chars().count();
-            self.buffer.replace_line_range(
-                pos.line,
-                1,
-                vec![replacement],
-                Selection::cursor(Position::new(pos.line, col)),
+            let canonical = canonical_quote_prefix(&line[..quote_bytes]);
+            self.replace_block_with_empty_paragraph(
+                pos.line..(pos.line + 1),
+                block.quote_depth,
+                canonical,
             );
             return;
         }
@@ -1044,6 +1368,787 @@ impl<'a> LiveBuffer<'a> {
         true
     }
 
+    pub fn delete_to_previous_word(&mut self) {
+        self.commit_trigger_if_other_line();
+        let pending_before = self.buffer.pending_block_trigger().is_some();
+        self.delete_to_previous_word_inner();
+        self.finish_delete_trigger_sync(pending_before);
+    }
+
+    fn delete_to_previous_word_inner(&mut self) {
+        self.buffer.set_column_goal(None);
+        if !self.buffer.selection().is_empty() {
+            self.buffer.insert_text("");
+            return;
+        }
+
+        let pos = self.buffer.selection().head;
+        let block = self.block_at(pos.line);
+        if let Some(ref b) = block {
+            if b.is_math_delimiter(pos.line) || matches!(b.kind, ProjectedBlockKind::ThematicBreak)
+            {
+                self.backspace();
+                return;
+            }
+            if matches!(
+                b.kind,
+                ProjectedBlockKind::CodeBlock { .. } | ProjectedBlockKind::MathBlock
+            ) && b.is_enclosed_container
+                && b.source_range.end.index() - b.source_range.start.index() == 3
+                && pos.line == b.source_range.start + 1
+            {
+                let line = self.buffer.line_text(pos.line).unwrap_or_default();
+                let quote_bytes = self.line_quote_prefix_bytes(pos.line, &line);
+                if line[quote_bytes..].is_empty() {
+                    self.backspace();
+                    return;
+                }
+            }
+        }
+
+        if get_table_metadata(self.buffer, pos.line).is_some() {
+            let line = self.buffer.line_text(pos.line).unwrap_or_default();
+            let cells = parse_source_table_row_cells(&line);
+            let cell_idx = get_cell_index_for_col(&cells, pos.col);
+            if let Some(cell) = cells.get(cell_idx) {
+                if pos.col <= cell.col_range.0 {
+                    return;
+                }
+                let target_col =
+                    crate::buffer::movement::prev_word_col(&line, pos.col).max(cell.col_range.0);
+                self.buffer
+                    .replace_range((Position::new(pos.line, target_col), pos), "");
+            }
+            return;
+        }
+
+        let min_col = self.line_block_prefix_len(pos.line);
+        if pos.col <= min_col {
+            self.backspace();
+            return;
+        }
+        let line = self.buffer.line_text(pos.line).unwrap_or_default();
+        let target_col = crate::buffer::movement::prev_word_col(&line, pos.col).max(min_col);
+        self.buffer
+            .replace_range((Position::new(pos.line, target_col), pos), "");
+    }
+
+    pub fn delete_to_next_word(&mut self) {
+        self.commit_trigger_if_other_line();
+        let pending_before = self.buffer.pending_block_trigger().is_some();
+        self.delete_to_next_word_inner();
+        self.finish_delete_trigger_sync(pending_before);
+    }
+
+    fn delete_to_next_word_inner(&mut self) {
+        self.buffer.set_column_goal(None);
+        if !self.buffer.selection().is_empty() {
+            self.buffer.insert_text("");
+            return;
+        }
+
+        let pos = self.buffer.selection().head;
+        if let Some(ref b) = self.block_at(pos.line)
+            && (b.is_math_delimiter(pos.line)
+                || (b.is_enclosed_container && !b.is_editable_line(pos.line))
+                || matches!(b.kind, ProjectedBlockKind::ThematicBreak))
+        {
+            self.delete_forward();
+            return;
+        }
+
+        if get_table_metadata(self.buffer, pos.line).is_some() {
+            let line = self.buffer.line_text(pos.line).unwrap_or_default();
+            let cells = parse_source_table_row_cells(&line);
+            let cell_idx = get_cell_index_for_col(&cells, pos.col);
+            if let Some(cell) = cells.get(cell_idx) {
+                if pos.col >= cell.col_range.1 {
+                    return;
+                }
+                let target_col =
+                    crate::buffer::movement::next_word_col(&line, pos.col).min(cell.col_range.1);
+                self.buffer
+                    .replace_range((pos, Position::new(pos.line, target_col)), "");
+            }
+            return;
+        }
+
+        let line_len = self.buffer.line_len(pos.line);
+        if pos.col >= line_len {
+            self.delete_forward();
+            return;
+        }
+        let line = self.buffer.line_text(pos.line).unwrap_or_default();
+        let target_col = crate::buffer::movement::next_word_col(&line, pos.col).min(line_len);
+        self.buffer
+            .replace_range((pos, Position::new(pos.line, target_col)), "");
+    }
+
+    pub fn delete_lines(&mut self) {
+        let (start, end) = self.buffer.selection().range();
+        if start.line == end.line
+            && let Some(block) = self.block_at(start.line)
+        {
+            let raw = self.buffer.line_text(start.line).unwrap_or_default();
+            let quote_bytes = self.line_quote_prefix_bytes(start.line, &raw);
+            let canonical = canonical_quote_prefix(&raw[..quote_bytes]);
+            if matches!(block.kind, ProjectedBlockKind::ThematicBreak) {
+                self.replace_block_with_empty_paragraph(
+                    start.line..(start.line + 1),
+                    block.quote_depth,
+                    canonical,
+                );
+                self.revalidate_pending_trigger();
+                return;
+            }
+            if block.is_enclosed_container
+                && matches!(
+                    block.kind,
+                    ProjectedBlockKind::CodeBlock { .. } | ProjectedBlockKind::MathBlock
+                )
+            {
+                let is_empty_3_line = block.source_range.end - block.source_range.start == 3 && {
+                    let body = self
+                        .buffer
+                        .line_text(block.source_range.start + 1)
+                        .unwrap_or_default();
+                    let body_qb = self.line_quote_prefix_bytes(block.source_range.start + 1, &body);
+                    body[body_qb..].is_empty()
+                };
+                if is_empty_3_line {
+                    self.replace_block_with_empty_paragraph(
+                        block.source_range,
+                        block.quote_depth,
+                        canonical,
+                    );
+                    self.revalidate_pending_trigger();
+                    return;
+                }
+                if !block.is_editable_line(start.line) || start.line == block.source_range.start {
+                    return;
+                }
+                // Deleting the sole body line of a math block keeps an empty body line
+                // rather than collapsing delimiters into `$$\n$$`.
+                if matches!(block.kind, ProjectedBlockKind::MathBlock)
+                    && block.editable_lines.end - block.editable_lines.start <= 1
+                {
+                    let col = canonical.chars().count();
+                    self.buffer.replace_line_range(
+                        start.line,
+                        1,
+                        vec![canonical],
+                        Selection::cursor(Position::new(start.line, col)),
+                    );
+                    return;
+                }
+            }
+            if let ProjectedBlockKind::Table { delimiter_line } = block.kind
+                && (start.line == block.source_range.start || start.line == delimiter_line)
+            {
+                return;
+            }
+        }
+
+        self.buffer.delete_lines();
+        self.revalidate_pending_trigger();
+        let target =
+            super::projection::normalize_buffer_live_cursor(self.buffer, self.buffer.cursor_pos());
+        self.buffer.set_selection(Selection::cursor(target));
+    }
+
+    pub fn insert_newline_below(&mut self) {
+        if self.table_enter_next_row() {
+            return;
+        }
+        let pos = self.buffer.selection().head;
+        if let Some(block) = self.block_at(pos.line) {
+            let in_code_body = matches!(block.kind, ProjectedBlockKind::CodeBlock { .. })
+                && pos.line > block.source_range.start;
+            let in_math_body = matches!(block.kind, ProjectedBlockKind::MathBlock)
+                && !block.is_math_delimiter(pos.line);
+            if in_code_body || in_math_body {
+                let raw = self.buffer.line_text(pos.line).unwrap_or_default();
+                let quote_bytes = self.line_quote_prefix_bytes(pos.line, &raw);
+                let canonical = canonical_quote_prefix(&raw[..quote_bytes]);
+                let col = canonical.chars().count();
+                self.buffer.replace_line_range(
+                    pos.line + 1,
+                    0,
+                    vec![canonical],
+                    Selection::cursor(Position::new(pos.line + 1, col)),
+                );
+                return;
+            }
+        }
+        let end_col = self.buffer.line_len(pos.line);
+        self.buffer
+            .set_selection_direct(Selection::cursor(Position::new(pos.line, end_col)));
+        self.insert_newline();
+    }
+
+    pub fn insert_newline_above(&mut self) {
+        let pos = self.buffer.selection().head;
+        let Some(block) = self.block_at(pos.line) else {
+            self.buffer.insert_newline_above();
+            return;
+        };
+
+        let in_code_body = matches!(block.kind, ProjectedBlockKind::CodeBlock { .. })
+            && pos.line > block.source_range.start;
+        let in_math_body = matches!(block.kind, ProjectedBlockKind::MathBlock)
+            && !block.is_math_delimiter(pos.line);
+        if in_code_body || in_math_body {
+            let raw = self.buffer.line_text(pos.line).unwrap_or_default();
+            let quote_bytes = self.line_quote_prefix_bytes(pos.line, &raw);
+            let canonical = canonical_quote_prefix(&raw[..quote_bytes]);
+            let col = canonical.chars().count();
+            self.buffer.replace_line_range(
+                pos.line,
+                0,
+                vec![canonical],
+                Selection::cursor(Position::new(pos.line, col)),
+            );
+            return;
+        }
+
+        if let ProjectedBlockKind::Table { delimiter_line } = block.kind
+            && pos.line > delimiter_line
+        {
+            let header = self
+                .buffer
+                .line_text(block.source_range.start)
+                .unwrap_or_default();
+            let qlen = quote_prefix_len(&header);
+            let num_cols = parse_source_table_row_cells(&header).len().max(1);
+            let new_row = format!("{}{}", &header[..qlen], build_empty_table_row(num_cols));
+            let cells = parse_source_table_row_cells(&new_row);
+            let col = cells.first().map(|c| c.col_range.1).unwrap_or(2);
+            self.buffer.replace_line_range(
+                pos.line,
+                0,
+                vec![new_row],
+                Selection::cursor(Position::new(pos.line, col)),
+            );
+            return;
+        }
+
+        let target = if matches!(block.kind, ProjectedBlockKind::Table { .. }) {
+            block.source_range.start
+        } else {
+            pos.line
+        };
+        let raw = self.buffer.line_text(target).unwrap_or_default();
+        let quote_bytes = self.line_quote_prefix_bytes(target, &raw);
+        let canonical = canonical_quote_prefix(&raw[..quote_bytes]);
+        let col = canonical.chars().count();
+        if block.quote_depth == 0 {
+            let plan = prepend_block_plan(self.buffer, target);
+            let cursor_line = target + plan.inserted_line_count.saturating_sub(2);
+            self.buffer.replace_line_range(
+                target,
+                0,
+                vec![String::new(); plan.inserted_line_count],
+                Selection::cursor(Position::new(cursor_line, 0)),
+            );
+        } else {
+            let has_sep_before =
+                target.index() > 0 && self.is_separator_at_depth(target - 1, block.quote_depth);
+            let at_container_start = target.index() == 0
+                || self.buffer.line_index().structure().quote_depth(target - 1) < block.quote_depth;
+            let need_leading = !at_container_start && !has_sep_before;
+            let count = 2 + usize::from(need_leading);
+            let cursor_line = target + usize::from(need_leading);
+            self.buffer.replace_line_range(
+                target,
+                0,
+                vec![canonical; count],
+                Selection::cursor(Position::new(cursor_line, col)),
+            );
+        }
+    }
+
+    pub fn move_lines_up(&mut self) {
+        let (start, end) = self.buffer.selection().range();
+        if start.line.index() == 0 {
+            return;
+        }
+        let start_block = self.block_at(start.line);
+        let end_block = self.block_at(end.line);
+        if let Some(ref b) = start_block
+            && b.is_enclosed_container
+        {
+            if end_block.as_ref() != Some(b) {
+                return;
+            }
+            let min_body = match b.kind {
+                ProjectedBlockKind::Table { delimiter_line } => delimiter_line + 1,
+                _ => b.source_range.start + 1,
+            };
+            if start.line <= min_body || end.line >= b.editable_lines.end {
+                return;
+            }
+            self.buffer.move_lines_up();
+            return;
+        }
+        if end_block.as_ref().is_some_and(|b| b.is_enclosed_container) {
+            return;
+        }
+
+        let prev_line = start.line - 1;
+        if let Some(prev_block) = self.block_at(prev_line) {
+            if prev_block.is_enclosed_container {
+                return;
+            }
+            if matches!(prev_block.kind, ProjectedBlockKind::BlankSeparator)
+                && prev_line.index() > 0
+            {
+                let swap_line = prev_line - 1;
+                if self
+                    .block_at(swap_line)
+                    .is_some_and(|b| b.is_enclosed_container)
+                {
+                    return;
+                }
+                let depth = prev_block.quote_depth;
+                let mut replacement: Vec<String> = (start.line.index()..=end.line.index())
+                    .map(|i| {
+                        self.buffer
+                            .line_text(SourceLine::new(i))
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let sep = self.buffer.line_text(prev_line).unwrap_or_default();
+                let swapped = self.buffer.line_text(swap_line).unwrap_or_default();
+                replacement.push(sep);
+                replacement.push(swapped);
+                let next_idx = end.line.index() + 1;
+                let need_trailing_sep = next_idx < self.buffer.line_count()
+                    && !self.is_blank_at_depth(SourceLine::new(next_idx), depth);
+                if need_trailing_sep {
+                    let quote_bytes = self.line_quote_prefix_bytes(prev_line, &replacement[0]);
+                    replacement.push(canonical_quote_prefix(&replacement[0][..quote_bytes]));
+                }
+                let shift = start.line - swap_line;
+                let sel = self.buffer.selection();
+                self.buffer.replace_line_range(
+                    swap_line,
+                    end.line - swap_line + 1,
+                    replacement,
+                    Selection {
+                        anchor: Position::new(sel.anchor.line - shift, sel.anchor.col),
+                        head: Position::new(sel.head.line - shift, sel.head.col),
+                    },
+                );
+                self.revalidate_pending_trigger();
+                return;
+            }
+        }
+        self.buffer.move_lines_up();
+        self.revalidate_pending_trigger();
+    }
+
+    pub fn move_lines_down(&mut self) {
+        let (start, end) = self.buffer.selection().range();
+        if (end.line + 1).index() >= self.buffer.line_count() {
+            return;
+        }
+        let start_block = self.block_at(start.line);
+        let end_block = self.block_at(end.line);
+        if let Some(ref b) = start_block
+            && b.is_enclosed_container
+        {
+            if end_block.as_ref() != Some(b) {
+                return;
+            }
+            let min_body = match b.kind {
+                ProjectedBlockKind::Table { delimiter_line } => delimiter_line + 1,
+                _ => b.source_range.start + 1,
+            };
+            if start.line < min_body || (end.line + 1) >= b.editable_lines.end {
+                return;
+            }
+            self.buffer.move_lines_down();
+            return;
+        }
+        if end_block.as_ref().is_some_and(|b| b.is_enclosed_container) {
+            return;
+        }
+
+        let next_line = end.line + 1;
+        if let Some(next_block) = self.block_at(next_line) {
+            if next_block.is_enclosed_container {
+                return;
+            }
+            if matches!(next_block.kind, ProjectedBlockKind::BlankSeparator)
+                && (next_line + 1).index() < self.buffer.line_count()
+            {
+                let swap_line = next_line + 1;
+                if self
+                    .block_at(swap_line)
+                    .is_some_and(|b| b.is_enclosed_container)
+                {
+                    return;
+                }
+                let depth = next_block.quote_depth;
+                let swapped = self.buffer.line_text(swap_line).unwrap_or_default();
+                let sep = self.buffer.line_text(next_line).unwrap_or_default();
+                let mut replacement = vec![swapped, sep];
+                replacement.extend((start.line.index()..=end.line.index()).map(|i| {
+                    self.buffer
+                        .line_text(SourceLine::new(i))
+                        .unwrap_or_default()
+                }));
+                let mut shift = swap_line - end.line;
+                if start.line.index() > 0
+                    && !self.is_blank_at_depth(start.line - 1, depth)
+                    && self
+                        .buffer
+                        .line_index()
+                        .structure()
+                        .quote_depth(start.line - 1)
+                        >= depth
+                {
+                    let quote_bytes = self.line_quote_prefix_bytes(next_line, &replacement[0]);
+                    replacement.insert(1, canonical_quote_prefix(&replacement[0][..quote_bytes]));
+                    shift += 1;
+                }
+                let sel = self.buffer.selection();
+                self.buffer.replace_line_range(
+                    start.line,
+                    swap_line - start.line + 1,
+                    replacement,
+                    Selection {
+                        anchor: Position::new(sel.anchor.line + shift, sel.anchor.col),
+                        head: Position::new(sel.head.line + shift, sel.head.col),
+                    },
+                );
+                self.revalidate_pending_trigger();
+                return;
+            }
+        }
+        self.buffer.move_lines_down();
+        self.revalidate_pending_trigger();
+    }
+
+    fn can_duplicate_selection(&self) -> bool {
+        let (start, end) = self.buffer.selection().range();
+        let Some(sb) = self.block_at(start.line) else {
+            return false;
+        };
+        let Some(eb) = self.block_at(end.line) else {
+            return false;
+        };
+        if sb.is_enclosed_container || eb.is_enclosed_container {
+            if sb != eb {
+                return false;
+            }
+            let min_line = match sb.kind {
+                ProjectedBlockKind::Table { delimiter_line } => delimiter_line + 1,
+                _ => sb.source_range.start + 1,
+            };
+            return start.line >= min_line && end.line < sb.editable_lines.end;
+        }
+        !matches!(sb.kind, ProjectedBlockKind::BlankSeparator)
+            && !matches!(eb.kind, ProjectedBlockKind::BlankSeparator)
+    }
+
+    pub fn duplicate_lines_up(&mut self) {
+        if !self.can_duplicate_selection() {
+            return;
+        }
+        let (start, end) = self.buffer.selection().range();
+        let block = self.block_at(start.line);
+        let needs_sep = block.as_ref().is_some_and(|b| {
+            !b.is_enclosed_container
+                && matches!(
+                    b.kind,
+                    ProjectedBlockKind::Paragraph
+                        | ProjectedBlockKind::Heading { .. }
+                        | ProjectedBlockKind::ThematicBreak
+                )
+        });
+        if needs_sep {
+            let mut replacement: Vec<String> = (start.line.index()..=end.line.index())
+                .map(|i| {
+                    self.buffer
+                        .line_text(SourceLine::new(i))
+                        .unwrap_or_default()
+                })
+                .collect();
+            let quote_bytes = self.line_quote_prefix_bytes(start.line, &replacement[0]);
+            replacement.push(canonical_quote_prefix(&replacement[0][..quote_bytes]));
+            self.buffer
+                .replace_line_range(start.line, 0, replacement, self.buffer.selection());
+        } else {
+            self.buffer.duplicate_lines_up();
+        }
+    }
+
+    pub fn duplicate_lines_down(&mut self) {
+        if !self.can_duplicate_selection() {
+            return;
+        }
+        let (start, end) = self.buffer.selection().range();
+        let block = self.block_at(end.line);
+        let needs_sep = block.as_ref().is_some_and(|b| {
+            !b.is_enclosed_container
+                && matches!(
+                    b.kind,
+                    ProjectedBlockKind::Paragraph
+                        | ProjectedBlockKind::Heading { .. }
+                        | ProjectedBlockKind::ThematicBreak
+                )
+        });
+        if needs_sep {
+            let mut replacement = Vec::new();
+            let first_line = self.buffer.line_text(start.line).unwrap_or_default();
+            let quote_bytes = self.line_quote_prefix_bytes(start.line, &first_line);
+            replacement.push(canonical_quote_prefix(&first_line[..quote_bytes]));
+            for i in start.line.index()..=end.line.index() {
+                replacement.push(
+                    self.buffer
+                        .line_text(SourceLine::new(i))
+                        .unwrap_or_default(),
+                );
+            }
+            let shift = (end.line - start.line) + 2;
+            let sel = self.buffer.selection();
+            self.buffer.replace_line_range(
+                end.line + 1,
+                0,
+                replacement,
+                Selection {
+                    anchor: Position::new(sel.anchor.line + shift, sel.anchor.col),
+                    head: Position::new(sel.head.line + shift, sel.head.col),
+                },
+            );
+        } else {
+            self.buffer.duplicate_lines_down();
+        }
+    }
+
+    pub fn indent(&mut self, tab_size: usize) {
+        if self.table_tab_forward() {
+            return;
+        }
+        let pos = self.buffer.selection().head;
+        if let Some(block) = self.block_at(pos.line)
+            && !block.is_editable_line(pos.line)
+        {
+            return;
+        }
+        self.buffer.indent_lines_with_tab_size(tab_size);
+        self.revalidate_pending_trigger();
+    }
+
+    pub fn outdent(&mut self, tab_size: usize) {
+        if self.table_tab_backward() {
+            return;
+        }
+        let pos = self.buffer.selection().head;
+        if let Some(block) = self.block_at(pos.line)
+            && !block.is_editable_line(pos.line)
+        {
+            return;
+        }
+        self.buffer.outdent_lines_with_tab_size(tab_size);
+        self.revalidate_pending_trigger();
+    }
+
+    pub fn toggle_comment(&mut self) {
+        let (start, end) = self.buffer.selection().range();
+        if start.line == end.line
+            && let Some(block) = self.block_at(start.line)
+            && (!block.is_editable_line(start.line)
+                || (matches!(block.kind, ProjectedBlockKind::CodeBlock { .. })
+                    && start.line == block.source_range.start))
+        {
+            return;
+        }
+        self.buffer.toggle_comment();
+        self.revalidate_pending_trigger();
+    }
+
+    pub fn move_to_line_end(&mut self, select: bool) {
+        self.buffer.set_column_goal(None);
+        let pos = self.buffer.selection().head;
+        if get_table_metadata(self.buffer, pos.line).is_some() {
+            let line = self.buffer.line_text(pos.line).unwrap_or_default();
+            let cells = parse_source_table_row_cells(&line);
+            let cell_idx = get_cell_index_for_col(&cells, pos.col);
+            if let Some(cell) = cells.get(cell_idx) {
+                self.buffer
+                    .update_cursor(select, Position::new(pos.line, cell.col_range.1));
+                return;
+            }
+        }
+        self.buffer.move_to_line_end(select);
+    }
+
+    pub fn move_to_previous_word(&mut self, select: bool) {
+        self.buffer.set_column_goal(None);
+        let pos = self.buffer.selection().head;
+        if let Some(meta) = get_table_metadata(self.buffer, pos.line) {
+            let line = self.buffer.line_text(pos.line).unwrap_or_default();
+            let cells = parse_source_table_row_cells(&line);
+            let cell_idx = get_cell_index_for_col(&cells, pos.col);
+            if let Some(cell) = cells.get(cell_idx) {
+                if pos.col > cell.col_range.0 {
+                    let target_col = crate::buffer::movement::prev_word_col(&line, pos.col)
+                        .max(cell.col_range.0);
+                    self.buffer
+                        .update_cursor(select, Position::new(pos.line, target_col));
+                } else if cell_idx > 0 {
+                    self.buffer.update_cursor(
+                        select,
+                        Position::new(pos.line, cells[cell_idx - 1].col_range.1),
+                    );
+                } else if pos.line.index() == meta.delimiter_line.index() + 1 {
+                    let header_cells = parse_source_table_row_cells(
+                        &self.buffer.line_text(meta.header_line).unwrap_or_default(),
+                    );
+                    let col = header_cells.last().map_or(2, |c| c.col_range.1);
+                    self.buffer
+                        .update_cursor(select, Position::new(meta.header_line, col));
+                } else if pos.line.index() > meta.delimiter_line.index() + 1 {
+                    let prev_row = pos.line - 1;
+                    let prev_cells = parse_source_table_row_cells(
+                        &self.buffer.line_text(prev_row).unwrap_or_default(),
+                    );
+                    let col = prev_cells.last().map_or(2, |c| c.col_range.1);
+                    self.buffer
+                        .update_cursor(select, Position::new(prev_row, col));
+                } else if let Some(prev_line) = self.adjacent_editable(meta.header_line, false) {
+                    self.buffer.update_cursor(
+                        select,
+                        Position::new(prev_line, self.buffer.line_len(prev_line)),
+                    );
+                }
+            }
+            return;
+        }
+
+        let prefix_len = self.line_block_prefix_len(pos.line);
+        if pos.col <= prefix_len {
+            if let Some(prev_line) = self.adjacent_editable(pos.line, false) {
+                self.buffer.update_cursor(
+                    select,
+                    Position::new(prev_line, self.buffer.line_len(prev_line)),
+                );
+            } else {
+                self.buffer
+                    .update_cursor(select, Position::new(pos.line, prefix_len));
+            }
+            return;
+        }
+
+        let line = self.buffer.line_text(pos.line).unwrap_or_default();
+        let target_col = crate::buffer::movement::prev_word_col(&line, pos.col).max(prefix_len);
+        self.buffer
+            .update_cursor(select, Position::new(pos.line, target_col));
+    }
+
+    pub fn move_to_next_word(&mut self, select: bool) {
+        self.buffer.set_column_goal(None);
+        let pos = self.buffer.selection().head;
+        if let Some(meta) = get_table_metadata(self.buffer, pos.line) {
+            let line = self.buffer.line_text(pos.line).unwrap_or_default();
+            let cells = parse_source_table_row_cells(&line);
+            let cell_idx = get_cell_index_for_col(&cells, pos.col);
+            if let Some(cell) = cells.get(cell_idx) {
+                if pos.col < cell.col_range.1 {
+                    let target_col = crate::buffer::movement::next_word_col(&line, pos.col)
+                        .min(cell.col_range.1);
+                    self.buffer
+                        .update_cursor(select, Position::new(pos.line, target_col));
+                } else if cell_idx + 1 < cells.len() {
+                    self.buffer.update_cursor(
+                        select,
+                        Position::new(pos.line, cells[cell_idx + 1].col_range.0),
+                    );
+                } else if pos.line == meta.header_line {
+                    let next_row = meta.delimiter_line.index() + 1;
+                    if next_row <= meta.last_table_line.index() {
+                        let next_cells = parse_source_table_row_cells(
+                            &self
+                                .buffer
+                                .line_text(SourceLine::new(next_row))
+                                .unwrap_or_default(),
+                        );
+                        let col = next_cells.first().map_or(2, |c| c.col_range.0);
+                        self.buffer
+                            .update_cursor(select, Position::new(SourceLine::new(next_row), col));
+                    }
+                } else if pos.line < meta.last_table_line {
+                    let next_row = pos.line + 1;
+                    let next_cells = parse_source_table_row_cells(
+                        &self.buffer.line_text(next_row).unwrap_or_default(),
+                    );
+                    let col = next_cells.first().map_or(2, |c| c.col_range.0);
+                    self.buffer
+                        .update_cursor(select, Position::new(next_row, col));
+                } else if let Some(next_line) = self.adjacent_editable(meta.last_table_line, true) {
+                    let next_prefix = self.line_block_prefix_len(next_line);
+                    self.buffer.update_cursor(
+                        select,
+                        Position::new(next_line, next_prefix.min(self.buffer.line_len(next_line))),
+                    );
+                }
+            }
+            return;
+        }
+
+        let line_len = self.buffer.line_len(pos.line);
+        if pos.col >= line_len {
+            if let Some(next_line) = self.adjacent_editable(pos.line, true) {
+                let next_prefix = self.line_block_prefix_len(next_line);
+                self.buffer.update_cursor(
+                    select,
+                    Position::new(next_line, next_prefix.min(self.buffer.line_len(next_line))),
+                );
+            }
+            return;
+        }
+
+        let prefix_len = self.line_block_prefix_len(pos.line);
+        let line = self.buffer.line_text(pos.line).unwrap_or_default();
+        let target_col = crate::buffer::movement::next_word_col(&line, pos.col)
+            .max(prefix_len)
+            .min(line_len);
+        self.buffer
+            .update_cursor(select, Position::new(pos.line, target_col));
+    }
+
+    pub fn move_to_doc_start(&mut self, select: bool) {
+        self.buffer.set_column_goal(None);
+        let target = super::projection::normalize_buffer_live_cursor(
+            self.buffer,
+            Position::new(SourceLine::new(0), 0),
+        );
+        self.buffer.update_cursor(select, target);
+    }
+
+    pub fn move_to_doc_end(&mut self, select: bool) {
+        self.buffer.set_column_goal(None);
+        let last = SourceLine::new(self.buffer.line_count().saturating_sub(1));
+        let raw = Position::new(last, self.buffer.line_len(last));
+        let target = super::projection::normalize_buffer_live_cursor(self.buffer, raw);
+        self.buffer.update_cursor(select, target);
+    }
+
+    pub fn move_by_page(&mut self, down: bool, select: bool, page_lines: usize) {
+        let pos = self.buffer.selection().head;
+        let last_line = SourceLine::new(self.buffer.line_count().saturating_sub(1));
+        let raw_line = if down {
+            (pos.line + page_lines).min(last_line)
+        } else {
+            pos.line.saturating_sub(page_lines)
+        };
+        let raw_pos = Position::new(raw_line, pos.col.min(self.buffer.line_len(raw_line)));
+        let target = super::projection::normalize_buffer_live_cursor(self.buffer, raw_pos);
+        self.buffer.update_cursor(select, target);
+    }
+
     pub fn ensure_trailing_code_fence_newline(&mut self) -> Option<Position> {
         let last_idx = self.buffer.line_count().saturating_sub(1);
         let last_line = SourceLine::new(last_idx);
@@ -1209,10 +2314,14 @@ impl FenceHint {
         }
     }
 
-    fn scan(lines: &(impl LineSource + ?Sized), line: SourceLine) -> Self {
+    fn scan(
+        lines: &(impl LineSource + ?Sized),
+        line: SourceLine,
+        suppressed_line: Option<usize>,
+    ) -> Self {
         let target = line.index();
         let line_count = lines.line_count();
-        let mut suppressed = Vec::new();
+        let mut suppressed: Vec<usize> = suppressed_line.into_iter().collect();
 
         let (target_fence, math_range, quote_bytes, quote_depth, container_start, container_end) = loop {
             let mut in_raw_code = false;
@@ -1220,6 +2329,7 @@ impl FenceHint {
             let mut in_math = false;
             let mut in_quote = false;
             let mut active_fence: Option<usize> = None;
+            let mut active_fence_ticks: u16 = 0;
             let mut active_math: Option<usize> = None;
             let mut target_fence: Option<(usize, bool)> = None;
             let mut math_range: Option<(SourceLine, Option<SourceLine>)> = None;
@@ -1238,8 +2348,12 @@ impl FenceHint {
                 let mut projected = super::structure::classify(&text[raw.quote_prefix..]);
                 if suppressed.contains(&idx) {
                     raw.is_fence = false;
+                    raw.is_fence_close = false;
+                    raw.fence_ticks = 0;
                     raw.is_math_delim = false;
                     projected.is_fence = false;
+                    projected.is_fence_close = false;
+                    projected.fence_ticks = 0;
                     projected.is_math_delim = false;
                 }
                 let (qp, depth) = if in_raw_code || raw.is_fence {
@@ -1296,22 +2410,24 @@ impl FenceHint {
                 in_quote = qp > 0;
 
                 if in_raw_code {
-                    if raw.is_fence {
+                    if raw.is_fence_close && raw.fence_ticks >= active_fence_ticks {
                         if let Some(open) = active_fence.take()
                             && (open..=idx).contains(&target)
                         {
                             target_fence = Some((open, true));
                         }
                         in_raw_code = false;
+                        active_fence_ticks = 0;
                     }
                 } else if in_quoted_code {
-                    if projected.is_fence {
+                    if projected.is_fence_close && projected.fence_ticks >= active_fence_ticks {
                         if let Some(open) = active_fence.take()
                             && (open..=idx).contains(&target)
                         {
                             target_fence = Some((open, true));
                         }
                         in_quoted_code = false;
+                        active_fence_ticks = 0;
                     }
                 } else if in_math {
                     if projected.is_math_delim {
@@ -1325,9 +2441,11 @@ impl FenceHint {
                 } else if raw.is_fence {
                     in_raw_code = true;
                     active_fence = Some(idx);
+                    active_fence_ticks = raw.fence_ticks;
                 } else if projected.is_fence {
                     in_quoted_code = true;
                     active_fence = Some(idx);
+                    active_fence_ticks = projected.fence_ticks;
                 } else if projected.is_math_delim {
                     in_math = true;
                     active_math = Some(idx);
@@ -1609,10 +2727,17 @@ fn newline_edit(
         return split_here();
     }
 
-    if trimmed.starts_with("```") && !fence_hint.in_math_body {
+    if is_fence_line(trimmed) && !fence_hint.in_math_body {
+        let ticks = trimmed.bytes().take_while(|&b| b == b'`').count().max(3);
         let mut inserted = vec![current_line];
         if !fence_hint.fence_has_close {
-            inserted.extend([String::new(), "```".to_string(), String::new()]);
+            inserted.push(String::new());
+            inserted.push("`".repeat(ticks));
+            let next_is_blank =
+                line.index() + 2 < line_count && lines.source_line(line + 1).trim().is_empty();
+            if !next_is_blank {
+                inserted.push(String::new());
+            }
         }
         return NewlineEdit {
             start: line,
@@ -1622,7 +2747,8 @@ fn newline_edit(
         };
     }
 
-    if trimmed == "$$" && col == current_chars_len {
+    let trimmed_math_delim = trimmed.trim_end();
+    if trimmed_math_delim == "$$" && col >= current_line[..leading_spaces].chars().count() + 2 {
         return math_delimiter_edit(lines, line, fence_hint.math_delimiter);
     }
     if is_thematic_break(trimmed) {
@@ -1706,12 +2832,20 @@ fn math_delimiter_edit(
         cursor: Position::new(line + 1, 0),
     };
     match state {
-        MathDelimiterState::Unclosed => NewlineEdit {
-            start: line + 1,
-            remove_count: 0,
-            inserted: vec![String::new(), "$$".to_string(), String::new()],
-            cursor: Position::new(line + 1, 0),
-        },
+        MathDelimiterState::Unclosed => {
+            let next_is_blank = line.index() + 2 < lines.line_count()
+                && lines.source_line(line + 1).trim().is_empty();
+            let mut inserted = vec![String::new(), "$$".to_string()];
+            if !next_is_blank {
+                inserted.push(String::new());
+            }
+            NewlineEdit {
+                start: line + 1,
+                remove_count: 0,
+                inserted,
+                cursor: Position::new(line + 1, 0),
+            }
+        }
         MathDelimiterState::Closer => NewlineEdit {
             start: line,
             remove_count: 1,

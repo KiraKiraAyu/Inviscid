@@ -14,8 +14,8 @@ mod tests;
 
 pub(crate) use editing::live_line_prefix_len;
 pub use editing::{
-    ImageInsertionTarget, LiveBuffer, insert_image_blocks, needs_quote_separator_space,
-    resolve_paste_image_target,
+    CommitCursorMode, ImageInsertionTarget, LiveBuffer, insert_image_blocks,
+    needs_quote_separator_space, resolve_paste_image_target,
 };
 
 pub(crate) use indent::*;
