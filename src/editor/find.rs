@@ -532,6 +532,7 @@ impl Editor {
         };
         let prev_head = self.buffer.cursor_pos();
         self.buffer.update_cursor(false, m.start);
+        self.commit_pending_block_trigger_if_left(cx);
         if self.buffer.cursor_pos() != prev_head {
             cx.emit(super::EditorEvent::CursorMoved);
         }

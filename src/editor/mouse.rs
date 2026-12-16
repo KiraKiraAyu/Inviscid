@@ -701,6 +701,7 @@ impl Editor {
             self.scroll.scrollbar_drag_start_y = None;
             self.scroll.scrollbar_drag_start_scroll = None;
             self.last_mouse_pos = None;
+            self.commit_pending_block_trigger_if_left(cx);
             self.last_cursor_action = std::time::Instant::now();
             self.reset_cursor_blink(cx);
             cx.notify();
@@ -1270,7 +1271,6 @@ impl Editor {
 
         // Text selection
         let prev_head = self.buffer.cursor_pos();
-        self.is_dragging = true;
         self.last_mouse_pos = Some(event.position);
         self.pixel_column_goal = None;
         if event.click_count == 2 {
@@ -1283,6 +1283,8 @@ impl Editor {
             let pos = self.find_pos_for_mouse_point_mut(event.position, window);
             self.buffer.set_cursor(pos);
         }
+        self.commit_pending_block_trigger_if_left(cx);
+        self.is_dragging = true;
         self.drag_code_block_bounds = self
             .code_block_content_bounds(self.buffer.selection().anchor.line)
             .or_else(|| self.math_block_content_bounds(self.buffer.selection().anchor.line));

@@ -99,27 +99,24 @@ impl EntityInputHandler for Editor {
         };
 
         let is_source = self.render_mode == RenderMode::Source;
-        if !is_source {
-            crate::markdown::normalize_buffer_math_cursor(&mut self.buffer);
-        }
         self.track_buffer_change(cx, |this| {
-            if let Some((open, close)) = pair {
-                this.buffer.surround_selection(open, close);
-            } else if !is_source && crate::markdown::needs_quote_separator_space(&this.buffer, text)
-            {
-                let mut spaced = String::with_capacity(1 + text.len());
-                spaced.push(' ');
-                spaced.push_str(text);
-                this.buffer.insert_text(&spaced);
+            if is_source {
+                if let Some((open, close)) = pair {
+                    this.buffer.surround_selection(open, close);
+                } else {
+                    this.buffer.insert_text(text);
+                }
             } else {
-                this.buffer.insert_text(text);
+                let mut live = crate::markdown::LiveBuffer::new(&mut this.buffer);
+                if let Some((open, close)) = pair {
+                    live.surround_selection(open, close);
+                } else {
+                    live.insert_text(text);
+                }
             }
             // Committing IME text closes the composition as one undo step.
             this.buffer.end_composition();
         });
-        if !is_source {
-            crate::markdown::normalize_buffer_math_cursor(&mut self.buffer);
-        }
 
         self.marked_range = None;
         self.pixel_column_goal = None;
@@ -147,37 +144,22 @@ impl EntityInputHandler for Editor {
         }
 
         self.track_buffer_change(cx, |this| {
-            if this.render_mode == RenderMode::LivePreview && fallback_marked.is_none() {
-                let range = this.buffer.select_utf16_range(range_utf16.clone(), None);
-                if range.is_empty()
-                    && crate::markdown::needs_quote_separator_space(&this.buffer, new_text)
-                {
-                    let mut combined = String::with_capacity(1 + new_text.len());
-                    combined.push(' ');
-                    combined.push_str(new_text);
-                    this.buffer.insert_text(&combined);
-                    let mark_start = range.start + 1;
-                    let new_len_u16 = new_text.encode_utf16().count();
-                    this.marked_range =
-                        (new_len_u16 > 0).then(|| mark_start..(mark_start + new_len_u16));
-                    if let Some(sel) = new_selected_range {
-                        let sel = sel.start.min(new_len_u16)..sel.end.min(new_len_u16);
-                        let sel_head = this.buffer.utf16_offset_to_pos(mark_start + sel.end);
-                        let sel_anchor = this.buffer.utf16_offset_to_pos(mark_start + sel.start);
-                        this.buffer.set_selection(crate::buffer::Selection {
-                            anchor: sel_anchor.to_position(),
-                            head: sel_head.to_position(),
-                        });
-                    }
-                    return;
-                }
+            if this.render_mode == RenderMode::Source {
+                this.marked_range = this.buffer.replace_and_mark_utf16(
+                    range_utf16,
+                    fallback_marked,
+                    new_text,
+                    new_selected_range,
+                );
+            } else {
+                this.marked_range = crate::markdown::LiveBuffer::new(&mut this.buffer)
+                    .replace_and_mark_utf16(
+                        range_utf16,
+                        fallback_marked,
+                        new_text,
+                        new_selected_range,
+                    );
             }
-            this.marked_range = this.buffer.replace_and_mark_utf16(
-                range_utf16,
-                fallback_marked,
-                new_text,
-                new_selected_range,
-            );
         });
         if self.marked_range.is_none() {
             // Empty pre-edit text cancels the composition.

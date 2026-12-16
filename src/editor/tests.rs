@@ -1629,6 +1629,7 @@ fn test_image_layout_invalidates_and_resizes_on_cache_update() {
     let mut initial_cache = crate::editor::layout::DocumentLayoutCache {
         buffer_version: buf.version(),
         buffer_revision: buf.revision(),
+        buffer_structure_epoch: buf.structure_epoch(),
         lines_len: buf.line_count(),
         render_mode: crate::editor::RenderMode::LivePreview,
         content_width,
@@ -1839,6 +1840,7 @@ fn test_folding_layout_height_and_navigation() {
     let mut initial_cache = DocumentLayoutCache {
         buffer_version: buf.version(),
         buffer_revision: buf.revision(),
+        buffer_structure_epoch: buf.structure_epoch(),
         lines_len: buf.line_count(),
         render_mode: crate::editor::RenderMode::LivePreview,
         content_width,
@@ -1933,6 +1935,7 @@ fn test_folding_layout_height_and_navigation() {
     let mut folded_cache = DocumentLayoutCache {
         buffer_version: buf.version(),
         buffer_revision: buf.revision(),
+        buffer_structure_epoch: buf.structure_epoch(),
         lines_len: buf.line_count(),
         render_mode: crate::editor::RenderMode::LivePreview,
         content_width,
@@ -4443,7 +4446,7 @@ fn heading_enter_keeps_source_block_separators_across_modes(cx: &mut gpui::TestA
     });
     cx.update(|window, cx| {
         editor.update(cx, |ed, cx| {
-            ed.set_render_mode(RenderMode::LivePreview, cx);
+            ed.set_render_mode(super::RenderMode::LivePreview, cx);
             ed.buffer.set_cursor(Position::new(SourceLine::new(0), 2));
             window.focus(&ed.focus_handle, cx);
         });
@@ -4480,7 +4483,7 @@ fn heading_enter_keeps_source_block_separators_across_modes(cx: &mut gpui::TestA
                             .is_empty()
                     );
                 }
-                ed.set_render_mode(RenderMode::LivePreview, cx);
+                ed.set_render_mode(super::RenderMode::LivePreview, cx);
                 assert_eq!(ed.buffer.to_string_normalized(), expected);
                 assert_eq!(ed.buffer.selection(), selection);
                 ed.undo(cx);
@@ -4499,7 +4502,7 @@ fn heading_enter_keeps_source_block_separators_across_modes(cx: &mut gpui::TestA
             assert_eq!(ed.buffer.to_string_normalized(), "\n\n\n\n前言\n\n# 参考");
             ed.set_render_mode(RenderMode::Source, cx);
             assert_eq!(ed.buffer.line_text(SourceLine::new(5)).as_deref(), Some(""));
-            ed.set_render_mode(RenderMode::LivePreview, cx);
+            ed.set_render_mode(super::RenderMode::LivePreview, cx);
             assert_eq!(ed.buffer.to_string_normalized(), "\n\n\n\n前言\n\n# 参考");
         });
     });
@@ -9116,4 +9119,192 @@ fn test_ctrl_wheel_zooms_editor_font_size_without_scrolling(cx: &mut gpui::TestA
             assert!(ed.scroll.target_scroll_top > initial_scroll);
         });
     });
+}
+
+#[gpui::test]
+fn live_preview_pending_fence_and_empty_block_backspace_e2e(cx: &mut gpui::TestAppContext) {
+    use crate::buffer::{Position, SourceLine, TextBuffer};
+    use crate::editor::actions::*;
+    use crate::markdown::BlockKind;
+    use gpui::EntityInputHandler;
+
+    cx.update(|cx| {
+        let config = crate::config::AppConfig::default();
+        cx.set_global(crate::theme::ThemeManager::from_config(&config));
+        cx.set_global(config);
+    });
+
+    // 1. Mid-document typing ```rust -> Enter -> Undo -> Cursor leave (Down & Up) -> Mouse click.
+    let initial = "before\n\n\n\nmiddle\n\n```python\nprint(1)\n```";
+    let (editor, cx) = cx.add_window_view(|_window, cx| {
+        super::Editor::new_with_buffer(TextBuffer::from_str(initial, None), cx)
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.set_render_mode(super::RenderMode::LivePreview, cx);
+            ed.buffer.set_cursor(Position::new(SourceLine::new(2), 0));
+            window.focus(&ed.focus_handle, cx);
+            for ch in ["`", "`", "`", "r", "u", "s", "t"] {
+                ed.replace_text_in_range(None, ch, window, cx);
+            }
+            let layout = ed.layout_snapshot();
+            assert_eq!(
+                layout.parsed_lines.row(2).unwrap().kind,
+                BlockKind::Paragraph
+            );
+            assert_eq!(
+                layout.parsed_lines.row(4).unwrap().kind,
+                BlockKind::Paragraph
+            );
+            assert!(matches!(
+                layout.parsed_lines.row(6).unwrap().kind,
+                BlockKind::CodeBlock {
+                    is_fence_start: true
+                }
+            ));
+        });
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(Newline);
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, _cx| {
+            assert_eq!(
+                ed.buffer.to_string_normalized(),
+                "before\n\n```rust\n\n```\n\nmiddle\n\n```python\nprint(1)\n```"
+            );
+            assert_eq!(ed.buffer.cursor_pos(), Position::new(SourceLine::new(3), 0));
+        });
+    });
+
+    cx.dispatch_action(UndoAction);
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, _cx| {
+            assert_eq!(
+                ed.buffer.to_string_normalized(),
+                "before\n\n```rust\n\nmiddle\n\n```python\nprint(1)\n```"
+            );
+            assert_eq!(ed.buffer.pending_block_trigger(), Some(SourceLine::new(2)));
+            let layout = ed.layout_snapshot();
+            assert_eq!(
+                layout.parsed_lines.row(4).unwrap().kind,
+                BlockKind::Paragraph
+            );
+        });
+    });
+
+    // Cursor leaving downward auto-commits and remaps cursor onto `middle`.
+    cx.dispatch_action(MoveDown);
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, _cx| {
+            assert_eq!(ed.buffer.pending_block_trigger(), None);
+            assert_eq!(
+                ed.buffer.to_string_normalized(),
+                "before\n\n```rust\n\n```\n\nmiddle\n\n```python\nprint(1)\n```"
+            );
+            assert_eq!(ed.buffer.cursor_pos().line, SourceLine::new(6));
+        });
+    });
+
+    // Empty code block Backspace preserves both BlankSeparators.
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, _cx| {
+            ed.buffer.set_cursor(Position::new(SourceLine::new(3), 0));
+        });
+    });
+    cx.dispatch_action(Backspace);
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, _cx| {
+            assert_eq!(
+                ed.buffer.to_string_normalized(),
+                "before\n\n\n\nmiddle\n\n```python\nprint(1)\n```"
+            );
+            assert_eq!(ed.buffer.cursor_pos(), Position::new(SourceLine::new(2), 0));
+        });
+    });
+
+    // Cursor leaving upward auto-commits and lands on `before`.
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            for ch in ["`", "`", "`", "g", "o"] {
+                ed.replace_text_in_range(None, ch, window, cx);
+            }
+            assert_eq!(ed.buffer.pending_block_trigger(), Some(SourceLine::new(2)));
+        });
+    });
+    cx.dispatch_action(MoveUp);
+    cx.update(|_window, cx| {
+        editor.update(cx, |ed, _cx| {
+            assert_eq!(ed.buffer.pending_block_trigger(), None);
+            assert_eq!(
+                ed.buffer.to_string_normalized(),
+                "before\n\n```go\n\n```\n\nmiddle\n\n```python\nprint(1)\n```"
+            );
+            assert_eq!(ed.buffer.cursor_pos().line, SourceLine::new(0));
+        });
+    });
+}
+
+#[gpui::test]
+fn live_preview_save_auto_commits_pending_fence_trigger(cx: &mut gpui::TestAppContext) {
+    use crate::buffer::{Position, SourceLine, TextBuffer};
+    use gpui::EntityInputHandler;
+
+    cx.update(|cx| {
+        let config = crate::config::AppConfig::default();
+        cx.set_global(crate::theme::ThemeManager::from_config(&config));
+        cx.set_global(config);
+    });
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "inviscid_pending_fence_save_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let file_path = temp_dir.join("doc.md");
+    std::fs::write(&file_path, "before\n\n\n\nafter").unwrap();
+
+    let (editor, cx) = cx.add_window_view(|_window, cx| {
+        super::Editor::new_with_buffer(
+            TextBuffer::from_str("before\n\n\n\nafter", Some(file_path.clone())),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            ed.set_render_mode(super::RenderMode::LivePreview, cx);
+            ed.buffer.set_cursor(Position::new(SourceLine::new(2), 0));
+            window.focus(&ed.focus_handle, cx);
+            for ch in ["`", "`", "`", "r", "u", "s", "t"] {
+                ed.replace_text_in_range(None, ch, window, cx);
+            }
+            assert_eq!(ed.buffer.pending_block_trigger(), Some(SourceLine::new(2)));
+            let save_task = ed.save_file_async(cx).expect("save should succeed");
+            cx.spawn(async move |_this, _cx| {
+                save_task.await.unwrap();
+            })
+            .detach();
+        })
+    });
+    cx.run_until_parked();
+
+    cx.update(|_window, cx| {
+        editor.read_with(cx, |ed, _| {
+            assert_eq!(ed.buffer.pending_block_trigger(), None);
+            assert_eq!(
+                ed.buffer.to_string_normalized(),
+                "before\n\n```rust\n\n```\n\nafter"
+            );
+            assert_eq!(ed.buffer.cursor_pos(), Position::new(SourceLine::new(2), 7));
+        });
+    });
+    let on_disk = std::fs::read_to_string(&file_path).unwrap();
+    assert_eq!(on_disk, "before\n\n```rust\n\n```\n\nafter");
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

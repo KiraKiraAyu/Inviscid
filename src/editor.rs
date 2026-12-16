@@ -892,6 +892,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.fold_internal(start_line, end_line);
+        self.commit_pending_block_trigger_if_left(cx);
         cx.notify();
     }
 
@@ -1063,6 +1064,34 @@ impl Editor {
         }
     }
 
+    pub(crate) fn commit_pending_block_trigger_if_left(&mut self, cx: &mut Context<Self>) {
+        if self.render_mode != RenderMode::LivePreview || !self.can_edit() || self.is_dragging {
+            return;
+        }
+        let Some(trigger) = self.buffer.pending_block_trigger() else {
+            return;
+        };
+        let sel = self.buffer.selection();
+        if sel.anchor.line != trigger && sel.head.line != trigger {
+            self.track_buffer_change(cx, |this| {
+                crate::markdown::LiveBuffer::new(&mut this.buffer).commit_pending_block_trigger(
+                    crate::markdown::CommitCursorMode::RemapSelection,
+                );
+            });
+        }
+    }
+
+    pub(crate) fn commit_pending_block_trigger_in_place(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit() || self.buffer.pending_block_trigger().is_none() {
+            return;
+        }
+        self.track_buffer_change(cx, |this| {
+            crate::markdown::LiveBuffer::new(&mut this.buffer).commit_pending_block_trigger(
+                crate::markdown::CommitCursorMode::KeepEditableInPlace,
+            );
+        });
+    }
+
     pub fn render_mode(&self) -> RenderMode {
         self.render_mode
     }
@@ -1070,6 +1099,9 @@ impl Editor {
     pub fn set_render_mode(&mut self, mode: RenderMode, cx: &mut Context<Self>) {
         self.has_explicit_render_mode = true;
         if self.render_mode != mode {
+            if self.render_mode == RenderMode::LivePreview && mode != RenderMode::LivePreview {
+                self.commit_pending_block_trigger_in_place(cx);
+            }
             self.normalize_cursor_for_mode(mode);
             self.render_mode = mode;
             self.last_cursor_action = std::time::Instant::now();
@@ -1081,11 +1113,11 @@ impl Editor {
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        self.perform_edit(cx, |this| this.buffer.undo());
+        self.perform_history_edit(cx, |this| this.buffer.undo());
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        self.perform_edit(cx, |this| this.buffer.redo());
+        self.perform_history_edit(cx, |this| this.buffer.redo());
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -1106,7 +1138,13 @@ impl Editor {
         }
         if let Some(selected_text) = self.selected_text_for_clipboard() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
-            self.perform_edit(cx, |this| this.buffer.insert_text(""));
+            self.perform_edit(cx, |this| {
+                if this.render_mode == RenderMode::Source {
+                    this.buffer.insert_text("");
+                } else {
+                    crate::markdown::LiveBuffer::new(&mut this.buffer).insert_text("");
+                }
+            });
         }
     }
 
@@ -1229,7 +1267,13 @@ impl Editor {
             return;
         }
         if let Some(text) = item.text() {
-            self.perform_edit(cx, |this| this.buffer.insert_text(&text));
+            self.perform_edit(cx, |this| {
+                if this.render_mode == RenderMode::Source {
+                    this.buffer.insert_text(&text);
+                } else {
+                    crate::markdown::LiveBuffer::new(&mut this.buffer).insert_text(&text);
+                }
+            });
         }
     }
 
@@ -1303,6 +1347,10 @@ impl Editor {
             },
         }
 
+        if self.render_mode == RenderMode::LivePreview {
+            self.commit_pending_block_trigger_in_place(cx);
+        }
+        self.auto_save_task = None;
         let snapshot = self.capture_save_snapshot();
         let expected_disk_hash = self.external_disk_hash;
         let allow_overwrite = std::mem::take(&mut self.external_baseline_overridden);
@@ -1377,6 +1425,10 @@ impl Editor {
                 .spawn(async move |_this, _cx| Err(std::io::Error::other("File is not editable")));
         }
 
+        if self.render_mode == RenderMode::LivePreview {
+            self.commit_pending_block_trigger_in_place(cx);
+        }
+        self.auto_save_task = None;
         let snapshot = self.capture_save_snapshot();
         let bg_path = path.clone();
         let write_work = cx
@@ -1705,6 +1757,20 @@ impl Render for Editor {
             self.text_system = Some(window.text_system().clone());
             self.space_width_memo.set(None);
             self.invalidate_layout_cache();
+        }
+
+        if !self.has_explicit_render_mode
+            && let Some(target_mode) = cx
+                .try_global::<crate::config::AppConfig>()
+                .map(|c| c.default_render_mode)
+            && self.render_mode != target_mode
+        {
+            if self.render_mode == RenderMode::LivePreview && target_mode != RenderMode::LivePreview
+            {
+                self.commit_pending_block_trigger_in_place(cx);
+            }
+            self.normalize_cursor_for_mode(target_mode);
+            self.render_mode = target_mode;
         }
 
         if let Some(config) = cx.try_global::<crate::config::AppConfig>() {
