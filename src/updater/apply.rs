@@ -183,11 +183,17 @@ pub(crate) fn swap_macos_bundle_dirs(
     }
 
     if let Err(err) = fs::rename(&temp_new, target_app) {
-        let _ = fs::rename(&temp_bak, target_app);
+        let rollback = fs::rename(&temp_bak, target_app);
         let _ = fs::remove_dir_all(&temp_new);
-        return Err(ApplyError::ReplaceFailed(format!(
-            "Failed moving new bundle into place (rolled back): {err}"
-        )));
+        return Err(match rollback {
+            Ok(()) => ApplyError::ReplaceFailed(format!(
+                "Failed moving new bundle into place (rolled back): {err}"
+            )),
+            Err(rollback_err) => ApplyError::ReplaceFailed(format!(
+                "Failed moving new bundle into place: {err}; rollback also failed: {rollback_err}. The previous bundle remains at {}",
+                temp_bak.display()
+            )),
+        });
     }
 
     let _ = fs::remove_dir_all(&temp_bak);
@@ -233,11 +239,175 @@ pub fn apply_staged_update(staged: &StagedUpdate) -> Result<ApplyOutcome, ApplyE
         self_replace::self_replace(&staged.extracted_entry)
             .map_err(|err| ApplyError::ReplaceFailed(err.to_string()))?;
 
+        #[cfg(target_os = "windows")]
+        if let Some(exe_dir) = current_exe.parent() {
+            sync_windows_uninstall_version(exe_dir, &staged.release.version);
+        }
+
         let _ = fs::remove_dir_all(&staged.staging_dir);
         Ok(ApplyOutcome {
             relaunch_path: current_exe,
         })
     }
+}
+
+#[cfg(target_os = "windows")]
+const INNO_UNINSTALL_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9B7C54-3F4E-4B8F-9A63-5E1B8E4C7D21}_is1";
+
+#[cfg(target_os = "windows")]
+fn normalize_windows_dir(path: &str) -> String {
+    let normalized = path.trim().replace('/', "\\");
+    let trimmed = normalized.trim_end_matches('\\');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{trimmed}\\").to_ascii_lowercase()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sync_windows_uninstall_version(exe_dir: &Path, new_version: &str) {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        if sync_uninstall_key_at(root, INNO_UNINSTALL_SUBKEY, exe_dir, new_version) {
+            break;
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sync_uninstall_key_at(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    exe_dir: &Path,
+    new_version: &str,
+) -> bool {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        HKEY, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_SZ, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW, RegSetValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    struct KeyGuard(HKEY);
+    impl Drop for KeyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn read_reg_sz(hkey: HKEY, name: &str) -> Option<String> {
+        let wide_name = to_wide(name);
+        let mut kind = REG_SZ;
+        let mut byte_len = 0u32;
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut kind),
+                None,
+                Some(&mut byte_len),
+            )
+        };
+        if status != ERROR_SUCCESS || kind != REG_SZ || byte_len < 2 {
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut kind),
+                Some(buf.as_mut_ptr().cast::<u8>()),
+                Some(&mut byte_len),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let u16_len = (byte_len as usize / 2).min(buf.len());
+        let end = buf[..u16_len]
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(u16_len);
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+
+    fn write_reg_sz(hkey: HKEY, name: &str, value: &str) -> bool {
+        let wide_name = to_wide(name);
+        let wide_val = to_wide(value);
+        let bytes = unsafe {
+            std::slice::from_raw_parts(wide_val.as_ptr().cast::<u8>(), wide_val.len() * 2)
+        };
+        let status =
+            unsafe { RegSetValueExW(hkey, PCWSTR(wide_name.as_ptr()), None, REG_SZ, Some(bytes)) };
+        status == ERROR_SUCCESS
+    }
+
+    fn write_reg_dword(hkey: HKEY, name: &str, value: u32) -> bool {
+        let wide_name = to_wide(name);
+        let bytes = value.to_le_bytes();
+        let status = unsafe {
+            RegSetValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                REG_DWORD,
+                Some(&bytes),
+            )
+        };
+        status == ERROR_SUCCESS
+    }
+
+    let wide_subkey = to_wide(subkey);
+    let mut hkey = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            root,
+            PCWSTR(wide_subkey.as_ptr()),
+            None,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return false;
+    }
+    let _guard = KeyGuard(hkey);
+
+    let installed_dir =
+        read_reg_sz(hkey, "InstallLocation").or_else(|| read_reg_sz(hkey, "Inno Setup: App Path"));
+    let Some(installed_dir) = installed_dir else {
+        return false;
+    };
+    let current_dir = exe_dir.to_string_lossy();
+    if normalize_windows_dir(&installed_dir) != normalize_windows_dir(&current_dir) {
+        return false;
+    }
+
+    if !write_reg_sz(hkey, "DisplayVersion", new_version) {
+        return false;
+    }
+    if let Ok(ver) = semver::Version::parse(new_version) {
+        if let Ok(major) = u32::try_from(ver.major) {
+            let _ = write_reg_dword(hkey, "MajorVersion", major);
+            let _ = write_reg_dword(hkey, "VersionMajor", major);
+        }
+        if let Ok(minor) = u32::try_from(ver.minor) {
+            let _ = write_reg_dword(hkey, "MinorVersion", minor);
+            let _ = write_reg_dword(hkey, "VersionMinor", minor);
+        }
+    }
+    true
 }
 
 /// Spawns a fresh instance of the updated application without waiting for it.
@@ -336,5 +506,150 @@ mod tests {
             validate_windows_pe_header(&invalid),
             Err(ApplyError::InvalidArtifact(_))
         ));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_windows_uninstall_version_sync() {
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+            RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegQueryValueExW, RegSetValueExW,
+        };
+        use windows::core::PCWSTR;
+
+        assert_eq!(
+            normalize_windows_dir(r"C:\Users\Alice\AppData\Local\Programs\Inviscid\"),
+            normalize_windows_dir("c:/users/alice/appdata/local/programs/inviscid")
+        );
+
+        let subkey = format!(
+            r"Software\InviscidTest\UninstallSync_{}",
+            std::process::id()
+        );
+        let to_wide =
+            |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        struct TempKeyGuard(String);
+        impl Drop for TempKeyGuard {
+            fn drop(&mut self) {
+                let wide: Vec<u16> = self.0.encode_utf16().chain(std::iter::once(0)).collect();
+                unsafe {
+                    let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()));
+                }
+            }
+        }
+        let _cleanup = TempKeyGuard(subkey.clone());
+
+        let wide_subkey = to_wide(&subkey);
+        let mut hkey = HKEY::default();
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide_subkey.as_ptr()),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_ALL_ACCESS,
+                None,
+                &mut hkey,
+                None,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS);
+
+        let set_sz = |name: &str, val: &str| {
+            let wn = to_wide(name);
+            let wv = to_wide(val);
+            let bytes =
+                unsafe { std::slice::from_raw_parts(wv.as_ptr().cast::<u8>(), wv.len() * 2) };
+            assert_eq!(
+                unsafe { RegSetValueExW(hkey, PCWSTR(wn.as_ptr()), None, REG_SZ, Some(bytes)) },
+                ERROR_SUCCESS
+            );
+        };
+        let get_sz = |name: &str| -> String {
+            let wn = to_wide(name);
+            let mut kind = REG_SZ;
+            let mut len = 0u32;
+            assert_eq!(
+                unsafe {
+                    RegQueryValueExW(
+                        hkey,
+                        PCWSTR(wn.as_ptr()),
+                        None,
+                        Some(&mut kind),
+                        None,
+                        Some(&mut len),
+                    )
+                },
+                ERROR_SUCCESS
+            );
+            let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+            assert_eq!(
+                unsafe {
+                    RegQueryValueExW(
+                        hkey,
+                        PCWSTR(wn.as_ptr()),
+                        None,
+                        Some(&mut kind),
+                        Some(buf.as_mut_ptr().cast::<u8>()),
+                        Some(&mut len),
+                    )
+                },
+                ERROR_SUCCESS
+            );
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..end])
+        };
+        let get_dword = |name: &str| -> u32 {
+            let wn = to_wide(name);
+            let mut kind = REG_DWORD;
+            let mut buf = [0u8; 4];
+            let mut len = 4u32;
+            assert_eq!(
+                unsafe {
+                    RegQueryValueExW(
+                        hkey,
+                        PCWSTR(wn.as_ptr()),
+                        None,
+                        Some(&mut kind),
+                        Some(buf.as_mut_ptr()),
+                        Some(&mut len),
+                    )
+                },
+                ERROR_SUCCESS
+            );
+            u32::from_le_bytes(buf)
+        };
+
+        set_sz(
+            "InstallLocation",
+            r"C:\Users\Test\AppData\Local\Programs\Inviscid\",
+        );
+        set_sz("DisplayVersion", "0.1.0");
+
+        // Portable / non-matching exe_dir must NOT touch DisplayVersion.
+        assert!(!sync_uninstall_key_at(
+            HKEY_CURRENT_USER,
+            &subkey,
+            Path::new(r"D:\Portable\Inviscid"),
+            "0.1.2",
+        ));
+        assert_eq!(get_sz("DisplayVersion"), "0.1.0");
+
+        // Matching exe_dir updates DisplayVersion and MajorVersion/MinorVersion.
+        assert!(sync_uninstall_key_at(
+            HKEY_CURRENT_USER,
+            &subkey,
+            Path::new(r"C:\Users\Test\AppData\Local\Programs\Inviscid"),
+            "0.1.2",
+        ));
+        assert_eq!(get_sz("DisplayVersion"), "0.1.2");
+        assert_eq!(get_dword("MajorVersion"), 0);
+        assert_eq!(get_dword("MinorVersion"), 1);
+
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
     }
 }
