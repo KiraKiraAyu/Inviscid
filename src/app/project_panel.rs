@@ -1346,7 +1346,7 @@ impl ProjectPanel {
             .unwrap_or(0)
     }
 
-    pub(crate) fn select_and_activate_entry(
+    pub(crate) fn activate_entry(
         &mut self,
         path: PathBuf,
         is_dir: bool,
@@ -1354,8 +1354,8 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) {
         self.commit_or_cancel_inline_input(cx);
-        self.active_context_menu = None;
-        self.selected_path = Some(path.clone());
+        self.close_context_menu(cx);
+        self.clear_selection(cx);
         if is_dir {
             self.toggle_expand(&path, cx);
             window.focus(&self.focus_handle, cx);

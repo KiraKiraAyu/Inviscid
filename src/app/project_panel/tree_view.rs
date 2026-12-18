@@ -356,7 +356,7 @@ pub fn build_tree_items(
             .on_click(move |_, window, cx| {
                 if let Some(panel) = panel_click.upgrade() {
                     panel.update(cx, |this, cx| {
-                        this.select_and_activate_entry(entry_path.clone(), is_dir, window, cx);
+                        this.activate_entry(entry_path.clone(), is_dir, window, cx);
                     });
                 }
             })
