@@ -367,25 +367,31 @@ fn outline_panel_auto_scrolls_to_keep_active_heading_visible() {
         }
         content.push('\n');
     }
-    let path = std::env::temp_dir().join(format!(
-        "inviscid_outline_autoscroll_test_{}.md",
-        std::process::id()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outline_autoscroll.md");
     fs::write(&path, &content).unwrap();
 
-    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(path.clone()), cx));
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(path), cx));
     cx.update(|window, cx| {
         workspace.update(cx, |ws, cx| ws.toggle_outline_panel(window, cx));
         window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
+    // Ensure the outline list has laid out with the loaded headings so viewport bounds are known.
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
 
     let editor = workspace.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
     let outline = workspace.read_with(cx, |ws, _| ws.outline_panel().clone());
     let target_heading = outline.read_with(cx, |panel, _| panel.entries()[60].source_line);
+    outline.read_with(cx, |panel, _| {
+        assert_eq!(panel.scroll_offset_y(), px(0.0));
+        assert!(panel.scroll_viewport_height() > px(0.0));
+    });
 
-    // Scrolling the editor near the 60th heading should update active_line and scroll the
-    // outline sidebar down so heading #60 becomes visible.
+    // Scrolling the editor near the 60th heading should update active_line and start
+    // smooth-scrolling the outline sidebar down so heading #60 becomes visible.
     let target_y = editor.read_with(cx, |ed, _| {
         ed.layout_snapshot()
             .metrics
@@ -397,13 +403,25 @@ fn outline_panel_auto_scrolls_to_keep_active_heading_visible() {
         ..Default::default()
     };
     editor.update(cx, |ed, cx| ed.handle_scroll_wheel(&wheel_down, cx));
-    cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
     cx.run_until_parked();
 
-    // Advance the outline sidebar's smooth scroll animation to completion.
-    std::thread::sleep(std::time::Duration::from_millis(750));
+    let anim_duration = outline.read_with(cx, |panel, _| {
+        assert_eq!(panel.active_line(), Some(target_heading));
+        assert!(panel.is_scroll_animating());
+        panel.scroll_anim_duration()
+    });
+
+    outline.update(cx, |panel, cx| {
+        assert!(panel.step_scroll_animation(anim_duration / 2));
+        cx.notify();
+    });
+    let mid_offset = outline.read_with(cx, |panel, _| panel.scroll_offset_y());
+    assert!(mid_offset > px(0.0));
+
+    outline.update(cx, |panel, cx| {
+        assert!(!panel.step_scroll_animation(anim_duration));
+        cx.notify();
+    });
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
@@ -412,27 +430,37 @@ fn outline_panel_auto_scrolls_to_keep_active_heading_visible() {
     workspace.read_with(cx, |ws, cx| {
         let panel = ws.outline_panel().read(cx);
         assert_eq!(panel.active_line(), Some(target_heading));
+        assert!(!panel.is_scroll_animating());
+        let scroll_y = panel.scroll_offset_y();
+        let viewport_h = panel.scroll_viewport_height();
+        let (row_top, row_bottom) = panel.row_y_range(60);
         assert!(
-            panel.scroll_offset_y() > px(500.0),
-            "expected outline sidebar to scroll down to reveal heading #60, got {:?}",
-            panel.scroll_offset_y()
+            scroll_y > px(0.0) && row_top >= scroll_y && row_bottom <= scroll_y + viewport_h,
+            "expected heading #60 [{row_top:?}, {row_bottom:?}] within visible outline viewport [{scroll_y:?}, {:?}]",
+            scroll_y + viewport_h
         );
     });
 
-    // After jumping back to heading 0, the outline panel's active line returns to top.
+    // Jumping back to heading 0 updates active_line and smooth-scrolls the outline sidebar back up.
     workspace.update(cx, |ws, cx| {
         ws.jump_to_outline(SourceLine::new(0), cx);
+    });
+    let return_duration = outline.read_with(cx, |panel, _| {
+        assert_eq!(panel.active_line(), Some(SourceLine::new(0)));
+        assert!(panel.is_scroll_animating());
+        panel.scroll_anim_duration()
+    });
+    outline.update(cx, |panel, cx| {
+        assert!(!panel.step_scroll_animation(return_duration));
+        cx.notify();
     });
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
     workspace.read_with(cx, |ws, cx| {
-        assert_eq!(
-            ws.outline_panel().read(cx).active_line(),
-            Some(SourceLine::new(0))
-        );
+        let panel = ws.outline_panel().read(cx);
+        assert_eq!(panel.active_line(), Some(SourceLine::new(0)));
+        assert_eq!(panel.scroll_offset_y(), px(0.0));
     });
-
-    let _ = fs::remove_file(path);
 }

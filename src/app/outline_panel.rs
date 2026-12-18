@@ -60,6 +60,8 @@ impl Focusable for OutlinePanel {
 }
 
 impl OutlinePanel {
+    pub const ROW_HEIGHT: Pixels = dock_panel::ROW_HEIGHT;
+
     pub fn new(focus_handle: FocusHandle) -> Self {
         Self {
             focus_handle,
@@ -97,6 +99,34 @@ impl OutlinePanel {
     pub fn scroll_offset_y(&self) -> Pixels {
         let base_handle = self.scroll_handle.0.borrow().base_handle.clone();
         -base_handle.offset().y
+    }
+
+    pub fn scroll_viewport_height(&self) -> Pixels {
+        self.scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .bounds()
+            .size
+            .height
+    }
+
+    pub fn row_y_range(&self, ordinal: usize) -> (Pixels, Pixels) {
+        let top = Self::ROW_HEIGHT * (ordinal as f32);
+        (top, top + Self::ROW_HEIGHT)
+    }
+
+    pub fn is_scroll_animating(&self) -> bool {
+        self.outline_scroll.physics.is_animating()
+    }
+
+    pub fn scroll_anim_duration(&self) -> Duration {
+        self.outline_scroll.physics.anim_duration
+    }
+
+    pub fn step_scroll_animation(&mut self, elapsed: Duration) -> bool {
+        let base_handle = self.scroll_handle.0.borrow().base_handle.clone();
+        self.outline_scroll.step_with_elapsed(&base_handle, elapsed)
     }
 
     pub fn is_loading(&self) -> bool {

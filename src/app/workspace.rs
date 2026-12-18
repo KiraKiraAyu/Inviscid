@@ -2414,6 +2414,8 @@ mod tests {
         }
         editor.update(cx, |ed, _| {
             ed.buffer_mut().insert_text(&content);
+            ed.buffer_mut()
+                .set_cursor(Position::new(SourceLine::new(0), 0));
             ed.ensure_layout_cache();
         });
 
@@ -2422,6 +2424,12 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            let panel = ws.outline_panel.read(cx);
+            assert_eq!(panel.scroll_offset_y(), px(0.0));
+            assert!(panel.scroll_viewport_height() > px(0.0));
+        });
 
         let target_heading = ws.read_with(cx, |ws, cx| {
             ws.outline_panel.read(cx).entries()[60].source_line
@@ -2437,12 +2445,18 @@ mod tests {
             ..Default::default()
         };
         editor.update(cx, |ed, cx| ed.handle_scroll_wheel(&wheel_event, cx));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
         cx.run_until_parked();
 
-        std::thread::sleep(std::time::Duration::from_millis(750));
+        let outline = ws.read_with(cx, |ws, _| ws.outline_panel.clone());
+        let anim_duration = outline.read_with(cx, |panel, _| {
+            assert_eq!(panel.active_line(), Some(target_heading));
+            assert!(panel.is_scroll_animating());
+            panel.scroll_anim_duration()
+        });
+        outline.update(cx, |panel, cx| {
+            assert!(!panel.step_scroll_animation(anim_duration));
+            cx.notify();
+        });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
@@ -2451,10 +2465,13 @@ mod tests {
         ws.read_with(cx, |ws, cx| {
             let panel = ws.outline_panel.read(cx);
             assert_eq!(panel.active_line(), Some(target_heading));
+            let scroll_y = panel.scroll_offset_y();
+            let viewport_h = panel.scroll_viewport_height();
+            let (row_top, row_bottom) = panel.row_y_range(60);
             assert!(
-                panel.scroll_offset_y() > px(500.0),
-                "expected outline sidebar to scroll down to reveal heading #60, got {:?}",
-                panel.scroll_offset_y()
+                scroll_y > px(0.0) && row_top >= scroll_y && row_bottom <= scroll_y + viewport_h,
+                "expected heading #60 [{row_top:?}, {row_bottom:?}] within visible outline viewport [{scroll_y:?}, {:?}]",
+                scroll_y + viewport_h
             );
         });
     }

@@ -652,6 +652,20 @@ impl SmoothScrollController {
         still_animating
     }
 
+    /// Advances any active smooth scroll animation by `elapsed` and applies it to `handle`.
+    pub fn step_with_elapsed(&mut self, handle: &ScrollHandle, elapsed: Duration) -> bool {
+        if !self.physics.is_animating() {
+            return false;
+        }
+        let still_animating = self.physics.step_interpolation_with_elapsed(elapsed);
+        if !still_animating {
+            self.task = None;
+            self.frame_scheduled = false;
+        }
+        self.apply_to_handle(handle);
+        still_animating
+    }
+
     /// Handles a wheel/touchpad event on a `ScrollHandle`-backed view, invoking `after_step`
     /// after each scroll offset change.
     pub fn handle_wheel_with<E: 'static>(
