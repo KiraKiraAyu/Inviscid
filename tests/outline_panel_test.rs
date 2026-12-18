@@ -348,3 +348,91 @@ fn outline_jump_blurs_editor_smooth_scrolls_to_top_and_keeps_highlight() {
 
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn outline_panel_auto_scrolls_to_keep_active_heading_visible() {
+    let mut cx = TestAppContext::single();
+    let config = AppConfig::default().with_theme("Dracula");
+    let theme_manager = ThemeManager::from_config(&config);
+    cx.update(|cx| {
+        cx.set_global(theme_manager);
+        cx.set_global(config);
+    });
+
+    let mut content = String::new();
+    for i in 0..80 {
+        content.push_str(&format!("# Heading {i}\n"));
+        for j in 0..10 {
+            content.push_str(&format!("Body line {j} under heading {i}\n"));
+        }
+        content.push('\n');
+    }
+    let path = std::env::temp_dir().join(format!(
+        "inviscid_outline_autoscroll_test_{}.md",
+        std::process::id()
+    ));
+    fs::write(&path, &content).unwrap();
+
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(path.clone()), cx));
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| ws.toggle_outline_panel(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+
+    let editor = workspace.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+    let outline = workspace.read_with(cx, |ws, _| ws.outline_panel().clone());
+    let target_heading = outline.read_with(cx, |panel, _| panel.entries()[60].source_line);
+
+    // Scrolling the editor near the 60th heading should update active_line and scroll the
+    // outline sidebar down so heading #60 becomes visible.
+    let target_y = editor.read_with(cx, |ed, _| {
+        ed.layout_snapshot()
+            .metrics
+            .top(target_heading.index())
+            .unwrap()
+    });
+    let wheel_down = ScrollEvent {
+        delta: ScrollDelta::Pixels(gpui::Point::new(px(0.0), -(target_y - px(180.0)))),
+        ..Default::default()
+    };
+    editor.update(cx, |ed, cx| ed.handle_scroll_wheel(&wheel_down, cx));
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+
+    // Advance the outline sidebar's smooth scroll animation to completion.
+    std::thread::sleep(std::time::Duration::from_millis(750));
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |ws, cx| {
+        let panel = ws.outline_panel().read(cx);
+        assert_eq!(panel.active_line(), Some(target_heading));
+        assert!(
+            panel.scroll_offset_y() > px(500.0),
+            "expected outline sidebar to scroll down to reveal heading #60, got {:?}",
+            panel.scroll_offset_y()
+        );
+    });
+
+    // After jumping back to heading 0, the outline panel's active line returns to top.
+    workspace.update(cx, |ws, cx| {
+        ws.jump_to_outline(SourceLine::new(0), cx);
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
+        assert_eq!(
+            ws.outline_panel().read(cx).active_line(),
+            Some(SourceLine::new(0))
+        );
+    });
+
+    let _ = fs::remove_file(path);
+}

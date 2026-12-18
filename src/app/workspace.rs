@@ -579,7 +579,7 @@ impl Workspace {
                         this.outline_active_line_source = OutlineActiveLineSource::Viewport;
                         let visible_line = {
                             let editor = tab_editor.read(cx);
-                            editor.first_visible_source_line()
+                            editor.outline_active_source_line()
                         };
                         this.outline_panel
                             .update(cx, |panel, cx| panel.set_active_line(visible_line, cx));
@@ -1768,7 +1768,7 @@ impl Workspace {
         match self.outline_active_line_source {
             OutlineActiveLineSource::Cursor => Some(editor.cursor_pos().line),
             OutlineActiveLineSource::Viewport => editor
-                .first_visible_source_line()
+                .outline_active_source_line()
                 .or_else(|| Some(editor.cursor_pos().line)),
             OutlineActiveLineSource::Pinned(line) => Some(line),
         }
@@ -1854,6 +1854,9 @@ impl Workspace {
             } => {
                 self.outline_displayed = Some(key);
                 self.outline_panel.update(cx, |panel, cx| {
+                    if !same_document {
+                        panel.reset_scroll_position();
+                    }
                     panel.set_snapshot(source, is_loading, active, cx)
                 });
             }
@@ -2392,6 +2395,67 @@ mod tests {
         });
         ws.read_with(cx, |ws, cx| {
             assert_eq!(ws.outline_panel.read(cx).entries()[0].title, "Top branched");
+        });
+    }
+
+    #[gpui::test]
+    fn outline_sidebar_auto_scrolls_to_reveal_active_heading(cx: &mut TestAppContext) {
+        init_globals(cx);
+        let (ws, cx) = cx.add_window_view(|_, cx| Workspace::new(None, cx));
+        ws.update(cx, |ws, cx| ws.new_tab(cx));
+        let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+        let mut content = String::new();
+        for i in 0..80 {
+            content.push_str(&format!("# Heading {i}\n"));
+            for j in 0..10 {
+                content.push_str(&format!("Body line {j} under heading {i}\n"));
+            }
+            content.push('\n');
+        }
+        editor.update(cx, |ed, _| {
+            ed.buffer_mut().insert_text(&content);
+            ed.ensure_layout_cache();
+        });
+
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| ws.toggle_outline_panel(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let target_heading = ws.read_with(cx, |ws, cx| {
+            ws.outline_panel.read(cx).entries()[60].source_line
+        });
+        let target_y = editor.read_with(cx, |ed, _| {
+            ed.layout_snapshot()
+                .metrics
+                .top(target_heading.index())
+                .unwrap()
+        });
+        let wheel_event = gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Pixels(gpui::Point::new(px(0.0), -(target_y - px(180.0)))),
+            ..Default::default()
+        };
+        editor.update(cx, |ed, cx| ed.handle_scroll_wheel(&wheel_event, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        std::thread::sleep(std::time::Duration::from_millis(750));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            let panel = ws.outline_panel.read(cx);
+            assert_eq!(panel.active_line(), Some(target_heading));
+            assert!(
+                panel.scroll_offset_y() > px(500.0),
+                "expected outline sidebar to scroll down to reveal heading #60, got {:?}",
+                panel.scroll_offset_y()
+            );
         });
     }
 

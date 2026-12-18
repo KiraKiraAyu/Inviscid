@@ -3,12 +3,64 @@ use crate::buffer::SourceLine;
 use gpui::{Pixels, px};
 
 const PRECISE_SCROLL_THRESHOLD: f64 = 16_000_000.0;
+const OUTLINE_READING_PROBE_RATIO: f64 = 0.28;
+const OUTLINE_READING_PROBE_MAX_OFFSET: f64 = 200.0;
+
+#[inline]
+pub(crate) fn compute_outline_probe_offset(
+    scroll_from_top: f64,
+    max_scroll_from_top: f64,
+    viewport_height: f64,
+) -> f64 {
+    if max_scroll_from_top <= 0.5 || viewport_height <= 0.0 {
+        return 0.0;
+    }
+    let scroll_from_top = scroll_from_top.clamp(0.0, max_scroll_from_top);
+    let base_offset =
+        (viewport_height * OUTLINE_READING_PROBE_RATIO).min(OUTLINE_READING_PROBE_MAX_OFFSET);
+    let top_ramp = base_offset.max(1.0);
+    let bottom_ramp = (viewport_height - base_offset).max(1.0);
+    if max_scroll_from_top < top_ramp + bottom_ramp {
+        return viewport_height * (scroll_from_top / max_scroll_from_top);
+    }
+    let dist_to_bottom = (max_scroll_from_top - scroll_from_top).max(0.0);
+    if scroll_from_top < top_ramp {
+        base_offset * (scroll_from_top / top_ramp)
+    } else if dist_to_bottom < bottom_ramp {
+        base_offset + (viewport_height - base_offset) * (1.0 - dist_to_bottom / bottom_ramp)
+    } else {
+        base_offset
+    }
+}
 
 impl Editor {
+    #[cfg(test)]
     pub(crate) fn first_visible_source_line(&self) -> Option<SourceLine> {
         self.layout_snapshot()
             .metrics
             .line_at_relative_y(self.scroll.anchor_line, self.scroll.current_scroll_top)
+            .map(SourceLine::new)
+    }
+
+    /// Returns the source line at the upper reading-zone scroll-spy baseline,
+    /// smoothly interpolating from the viewport top at `scroll = 0` to the
+    /// viewport bottom near `max_scroll` so short opening/trailing sections
+    /// highlight naturally.
+    pub(crate) fn outline_active_source_line(&self) -> Option<SourceLine> {
+        let origin_y = self.scroll_origin_y();
+        let scroll_from_top =
+            (f64::from(f32::from(self.scroll.current_scroll_top)) + origin_y).max(0.0);
+        let max_scroll_from_top =
+            (f64::from(f32::from(self.get_max_scroll_top())) + origin_y).max(0.0);
+        let viewport_h = f64::from(f32::from(self.viewport_height())).max(0.0);
+        let probe_offset =
+            compute_outline_probe_offset(scroll_from_top, max_scroll_from_top, viewport_h);
+        self.layout_snapshot()
+            .metrics
+            .line_at_relative_y(
+                self.scroll.anchor_line,
+                self.scroll.current_scroll_top + px(probe_offset as f32),
+            )
             .map(SourceLine::new)
     }
 
@@ -294,6 +346,99 @@ mod tests {
             assert_eq!(
                 ed.line_screen_bounds(line, ed.viewport_bounds).origin.y,
                 px(-4.25)
+            );
+        });
+    }
+
+    #[test]
+    fn outline_probe_offset_interpolates_monotonically_at_top_and_bottom() {
+        let vp = 700.0;
+        let max_scroll = 3000.0;
+        // At scroll=0, probe starts at 0.
+        assert_eq!(
+            super::compute_outline_probe_offset(0.0, max_scroll, vp),
+            0.0
+        );
+        // Middle plateau sits at ~28% (196px).
+        let mid = super::compute_outline_probe_offset(1000.0, max_scroll, vp);
+        assert!((mid - 196.0).abs() < 0.01);
+        // At scroll=max_scroll, probe reaches viewport bottom (700px).
+        assert_eq!(
+            super::compute_outline_probe_offset(max_scroll, max_scroll, vp),
+            vp
+        );
+
+        // Probe Y (scroll + offset) must be strictly monotonic across the entire document.
+        let mut prev_y = -1.0;
+        for step in 0..=300 {
+            let s = max_scroll * (step as f64 / 300.0);
+            let y = s + super::compute_outline_probe_offset(s, max_scroll, vp);
+            assert!(
+                y > prev_y,
+                "non-monotonic probe_y at s={s}: {y} <= {prev_y}"
+            );
+            prev_y = y;
+        }
+
+        // Short scrollable document (< 1 viewport) still sweeps smoothly 0 -> vp.
+        assert_eq!(super::compute_outline_probe_offset(0.0, 300.0, vp), 0.0);
+        assert!((super::compute_outline_probe_offset(150.0, 300.0, vp) - 350.0).abs() < 0.01);
+        assert_eq!(super::compute_outline_probe_offset(300.0, 300.0, vp), vp);
+    }
+
+    #[gpui::test]
+    fn outline_active_source_line_tracks_reading_zone_and_short_eof_section(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::buffer::LineSource as _;
+        let mut lines = vec![
+            "# Short Intro".to_string(),
+            "Two lines".to_string(),
+            "## Second".to_string(),
+        ];
+        for i in 0..90 {
+            lines.push(format!("Middle line {i}"));
+        }
+        let target_mid_line = SourceLine::new(lines.len());
+        lines.push("## Mid Section".to_string());
+        for i in 0..80 {
+            lines.push(format!("Section line {i}"));
+        }
+        let short_eof_line = SourceLine::new(lines.len());
+        lines.push("## Short EOF".to_string());
+        lines.push("Final single line.".to_string());
+        let text = lines.join("\n");
+
+        let editor = cx.new(|cx| Editor::new_with_buffer(TextBuffer::from_str(&text, None), cx));
+        editor.update(cx, |ed, _| {
+            ed.viewport_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(700.0)));
+            ed.measure_all_pending_for_test();
+            let index = ed.buffer.source_snapshot().structure_index();
+
+            // At scroll=0, even though "## Second" is only 2 lines below, "# Short Intro" wins.
+            assert_eq!(
+                ed.outline_active_source_line()
+                    .and_then(|line| index.heading_at_or_before(line)),
+                Some(SourceLine::new(0))
+            );
+
+            // When "## Mid Section" enters the upper 28% reading zone (~150px from viewport top),
+            // highlight switches to "## Mid Section" before it even reaches the top edge.
+            let mid_top = ed.line_scroll_y_range(target_mid_line).0;
+            let max = ed.get_max_scroll_top();
+            ed.scroll.physics.set_direct(mid_top - px(120.0), max);
+            assert_eq!(
+                ed.outline_active_source_line()
+                    .and_then(|line| index.heading_at_or_before(line)),
+                Some(target_mid_line)
+            );
+
+            // At max_scroll (EOF), "## Short EOF" at the bottom still highlights cleanly.
+            ed.scroll.physics.set_direct(max, max);
+            assert_eq!(
+                ed.outline_active_source_line()
+                    .and_then(|line| index.heading_at_or_before(line)),
+                Some(short_eof_line)
             );
         });
     }

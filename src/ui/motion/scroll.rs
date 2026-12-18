@@ -723,6 +723,32 @@ impl SmoothScrollController {
         }
     }
 
+    /// Programmatically smooth-scrolls a `ScrollHandle`-backed view to `target`.
+    pub fn scroll_to_offset<E: 'static>(
+        entity: &mut E,
+        target: Pixels,
+        cx: &mut Context<E>,
+        access: impl Fn(&mut E) -> (&mut Self, ScrollHandle) + Copy + 'static,
+    ) {
+        let should_animate = {
+            let (ctrl, handle) = access(entity);
+            let max_scroll = ctrl.max_scroll_for(&handle);
+            if max_scroll <= px(0.0) {
+                return;
+            }
+            ctrl.sync_from_handle(&handle);
+            ctrl.physics.set_target_scroll_top(target, max_scroll);
+            if !ctrl.physics.is_animating() {
+                ctrl.apply_to_handle(&handle);
+                return;
+            }
+            true
+        };
+        if should_animate {
+            Self::schedule_fallback(entity, cx, access, |_, _| {});
+        }
+    }
+
     /// Resumes or promotes an active scroll animation to VSync during `render`.
     pub fn continue_on_window<E: 'static>(
         entity: &mut E,

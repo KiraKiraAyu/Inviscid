@@ -94,6 +94,11 @@ impl OutlinePanel {
         self.active_line
     }
 
+    pub fn scroll_offset_y(&self) -> Pixels {
+        let base_handle = self.scroll_handle.0.borrow().base_handle.clone();
+        -base_handle.offset().y
+    }
+
     pub fn is_loading(&self) -> bool {
         self.loading_state == LoadingIndicatorState::Visible
     }
@@ -132,6 +137,7 @@ impl OutlinePanel {
         self.document = None;
         self.row_cache.borrow_mut().clear();
         self.active_line = None;
+        self.reset_scroll_position();
         self.begin_deferred_loading(cx);
         cx.notify();
     }
@@ -146,8 +152,60 @@ impl OutlinePanel {
         self.document = None;
         self.row_cache.borrow_mut().clear();
         self.active_line = None;
+        self.reset_scroll_position();
         self.clear_loading();
         cx.notify();
+    }
+
+    pub(crate) fn reset_scroll_position(&mut self) {
+        self.outline_scroll.reset();
+        self.scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(Point::default());
+    }
+
+    fn ensure_ordinal_visible(&mut self, ordinal: usize, cx: &mut Context<Self>) {
+        let base_handle = self.scroll_handle.0.borrow().base_handle.clone();
+        let viewport_h = base_handle.bounds().size.height;
+        let max_scroll = base_handle.max_offset().y;
+        let content_h = dock_panel::ROW_HEIGHT * (self.heading_count() as f32);
+        let expected_max_scroll = (content_h - viewport_h).max(px(0.0));
+        if viewport_h <= px(0.0)
+            || expected_max_scroll <= px(0.0)
+            || (max_scroll - expected_max_scroll).abs() > px(1.0)
+        {
+            self.scroll_handle
+                .scroll_to_item(ordinal, ScrollStrategy::Nearest);
+            return;
+        }
+        let item_top = dock_panel::ROW_HEIGHT * (ordinal as f32);
+        let item_bottom = item_top + dock_panel::ROW_HEIGHT;
+        let current_target = if self.outline_scroll.physics.is_animating() {
+            self.outline_scroll.physics.target_scroll_top
+        } else {
+            (-base_handle.offset().y).clamp(px(0.0), max_scroll)
+        };
+        let margin =
+            dock_panel::ROW_HEIGHT.min((viewport_h - dock_panel::ROW_HEIGHT).max(px(0.0)) / 2.0);
+        if item_top < current_target {
+            let target = (item_top - margin).clamp(px(0.0), max_scroll);
+            crate::ui::SmoothScrollController::scroll_to_offset(
+                self,
+                target,
+                cx,
+                Self::scroll_access,
+            );
+        } else if item_bottom > current_target + viewport_h {
+            let target = (item_bottom + margin - viewport_h).clamp(px(0.0), max_scroll);
+            crate::ui::SmoothScrollController::scroll_to_offset(
+                self,
+                target,
+                cx,
+                Self::scroll_access,
+            );
+        }
     }
 
     pub fn set_document(
@@ -166,9 +224,12 @@ impl OutlinePanel {
         active_line: Option<SourceLine>,
         cx: &mut Context<Self>,
     ) {
+        let had_document = self.document.is_some();
+        let prev_active = self.active_line;
         let index = source.structure_index();
         let heading_count = index.heading_count();
-        let active_heading = active_line.and_then(|line| index.heading_at_or_before(line));
+        let active_entry = active_line.and_then(|line| index.heading_entry_at_or_before(line));
+        let active_heading = active_entry.map(|(_, line)| line);
         self.document = Some(VirtualOutline {
             source,
             index,
@@ -181,14 +242,27 @@ impl OutlinePanel {
         } else {
             self.clear_loading();
         }
+        if let Some((ordinal, _)) = active_entry
+            && (!had_document || prev_active != active_heading)
+        {
+            self.ensure_ordinal_visible(ordinal, cx);
+        }
         cx.notify();
     }
 
     pub fn set_active_line(&mut self, line: Option<SourceLine>, cx: &mut Context<Self>) {
-        let active_heading =
-            line.and_then(|line| self.document.as_ref()?.index.heading_at_or_before(line));
+        let active_entry = line.and_then(|line| {
+            self.document
+                .as_ref()?
+                .index
+                .heading_entry_at_or_before(line)
+        });
+        let active_heading = active_entry.map(|(_, line)| line);
         if self.active_line != active_heading {
             self.active_line = active_heading;
+            if let Some((ordinal, _)) = active_entry {
+                self.ensure_ordinal_visible(ordinal, cx);
+            }
             cx.notify();
         }
     }

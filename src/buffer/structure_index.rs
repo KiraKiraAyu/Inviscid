@@ -529,7 +529,10 @@ impl StructureIndex {
         self.active_tree().summary().parser.0[BlockState::Outside as usize].headings
     }
 
-    pub(crate) fn heading_at_or_before(&self, line: SourceLine) -> Option<SourceLine> {
+    pub(crate) fn heading_entry_at_or_before(
+        &self,
+        line: SourceLine,
+    ) -> Option<(usize, SourceLine)> {
         if self.len() == 0 {
             return None;
         }
@@ -540,7 +543,13 @@ impl StructureIndex {
         if count_through_line == 0 {
             return None;
         }
-        Some(self.seek_counter(PrefixCounter::Heading, count_through_line - 1))
+        let ordinal = count_through_line - 1;
+        Some((ordinal, self.seek_counter(PrefixCounter::Heading, ordinal)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn heading_at_or_before(&self, line: SourceLine) -> Option<SourceLine> {
+        self.heading_entry_at_or_before(line).map(|(_, line)| line)
     }
 
     pub(crate) fn heading_entries_in_range(&self, range: Range<usize>) -> Vec<(SourceLine, usize)> {
