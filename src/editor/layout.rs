@@ -1225,17 +1225,43 @@ impl Editor {
         self.measure_pending_range(cache, range);
     }
 
+    pub(super) fn measure_line_window(&self, cache: &mut DocumentLayoutCache, line: SourceLine) {
+        if cache.metrics.unmeasured_count() == 0 || cache.metrics.is_empty() {
+            return;
+        }
+        let idx = line.index().min(cache.metrics.len() - 1);
+        let est_line_h = f32::from((self.font_size * self.line_height).round()).max(16.0);
+        let est_visible = (f32::from(self.viewport_height()) / est_line_h).ceil() as usize;
+        let start = idx.saturating_sub(LAYOUT_OVERSCAN_LINES);
+        let end = idx
+            .saturating_add(est_visible)
+            .saturating_add(LAYOUT_OVERSCAN_LINES)
+            .min(cache.metrics.len());
+        self.measure_pending_range(cache, start..end);
+    }
+
     pub(crate) fn prepare_viewport_layout(&mut self) {
+        self.prepare_viewport_layout_with_sync(true);
+    }
+
+    pub(super) fn prepare_viewport_layout_with_sync(&mut self, sync_target: bool) {
         self.ensure_layout_cache();
         {
             let mut cache = self.layout_cache.borrow_mut();
             if cache.metrics.unmeasured_count() > 0 {
-                self.measure_viewport(Arc::make_mut(&mut cache));
+                let cache_mut = Arc::make_mut(&mut cache);
+                self.measure_viewport(cache_mut);
+                if let Some(line) = self.scroll.pending_target.map(|target| target.line) {
+                    self.measure_line_window(cache_mut, line);
+                }
             }
         }
         self.apply_layout_scroll_adjustment();
         self.rebase_scroll();
         let max_scroll = self.get_max_scroll_top();
+        if sync_target {
+            self.sync_pending_scroll_target();
+        }
         self.scroll.clamp_to_bounds(max_scroll);
     }
 

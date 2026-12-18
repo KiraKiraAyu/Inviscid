@@ -84,6 +84,7 @@ impl PanelLayoutValues {
 enum OutlineActiveLineSource {
     Cursor,
     Viewport,
+    Pinned(SourceLine),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -571,7 +572,10 @@ impl Workspace {
                     }
                 }
                 crate::editor::EditorEvent::ScrollChanged => {
-                    if this.active_editor() == Some(&tab_editor) && this.outline_visible {
+                    if this.active_editor() == Some(&tab_editor)
+                        && this.outline_visible
+                        && !tab_editor.read(cx).is_programmatic_viewport_scroll()
+                    {
                         this.outline_active_line_source = OutlineActiveLineSource::Viewport;
                         let visible_line = {
                             let editor = tab_editor.read(cx);
@@ -1766,6 +1770,7 @@ impl Workspace {
             OutlineActiveLineSource::Viewport => editor
                 .first_visible_source_line()
                 .or_else(|| Some(editor.cursor_pos().line)),
+            OutlineActiveLineSource::Pinned(line) => Some(line),
         }
     }
 
@@ -1808,7 +1813,6 @@ impl Workspace {
                 source: crate::buffer::SourceSnapshot,
                 is_loading: bool,
                 active: Option<SourceLine>,
-                focus: Option<FocusHandle>,
             },
         }
 
@@ -1833,7 +1837,6 @@ impl Workspace {
                     source: editor.buffer().source_snapshot(),
                     is_loading,
                     active,
-                    focus: Some(editor.focus_handle(cx)),
                 }
             }
         };
@@ -1848,11 +1851,10 @@ impl Workspace {
                 source,
                 is_loading,
                 active,
-                focus,
             } => {
                 self.outline_displayed = Some(key);
                 self.outline_panel.update(cx, |panel, cx| {
-                    panel.set_snapshot(source, is_loading, active, focus, cx)
+                    panel.set_snapshot(source, is_loading, active, cx)
                 });
             }
         }
@@ -1860,12 +1862,9 @@ impl Workspace {
 
     pub fn jump_to_outline(&mut self, line: SourceLine, cx: &mut Context<Self>) {
         if let Some(editor) = self.active_editor().cloned() {
-            self.outline_active_line_source = OutlineActiveLineSource::Cursor;
+            self.outline_active_line_source = OutlineActiveLineSource::Pinned(line);
             editor.update(cx, |editor, cx| {
-                editor.buffer_mut().set_cursor(Position::new(line, 0));
-                editor.scroll_to_cursor();
-                editor.start_scroll_animation_if_needed(cx);
-                editor.reset_cursor_blink(cx);
+                editor.scroll_to_line_top(line, cx);
             });
             self.sync_outline_panel(cx);
         }

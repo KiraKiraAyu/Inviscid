@@ -47,6 +47,7 @@ impl Editor {
     }
 
     pub(super) fn set_scroll_document_y(&mut self, position: f64) {
+        self.scroll.cancel_programmatic_target();
         self.ensure_layout_cache();
         let old_origin = self.scroll_origin_y();
         let max = self
@@ -86,6 +87,66 @@ impl Editor {
             top,
             top + layout.metrics.height(line.index()).unwrap_or(px(24.0)),
         )
+    }
+
+    pub(super) fn desired_scroll_top_for_line(
+        &self,
+        line: SourceLine,
+        top_inset: Pixels,
+        max_scroll: Pixels,
+    ) -> Pixels {
+        let (line_top, _) = self.line_scroll_y_range(line);
+        let min_scroll = self.scroll.min_scroll_top;
+        (line_top - top_inset).clamp(min_scroll, max_scroll.max(min_scroll))
+    }
+
+    pub(super) fn sync_pending_scroll_target(&mut self) {
+        let Some(target) = self.scroll.pending_target else {
+            return;
+        };
+        let max_scroll = self.get_max_scroll_top();
+        let desired = self.desired_scroll_top_for_line(target.line, target.top_inset, max_scroll);
+        if self.scroll.is_animating() {
+            if (desired - self.scroll.target_scroll_top).abs() > px(1.0) {
+                self.scroll
+                    .physics
+                    .adjust_target_in_flight(desired, max_scroll);
+            }
+        } else if (desired - self.scroll.current_scroll_top).abs() > px(0.5) {
+            self.scroll
+                .physics
+                .set_target_scroll_top(desired, max_scroll);
+        } else {
+            self.scroll.pending_target = None;
+        }
+    }
+
+    /// Smoothly scrolls the viewport so `line` aligns to the top of the viewport without
+    /// moving the editor cursor or stealing focus.
+    pub fn scroll_to_line_top(&mut self, line: SourceLine, cx: &mut gpui::Context<Self>) {
+        if self.buffer.is_empty() || self.buffer.line_count() == 0 {
+            return;
+        }
+        let target_line = SourceLine::new(line.index().min(self.buffer.line_count() - 1));
+        let top_inset = super::line_metrics::DOCUMENT_TOP_PADDING;
+        self.scroll.pending_target = Some(super::PendingScrollTarget {
+            line: target_line,
+            top_inset,
+        });
+        self.scroll.is_programmatic_viewport_scroll = true;
+        self.prepare_viewport_layout_with_sync(false);
+        let max_scroll = self.get_max_scroll_top();
+        let desired = self.desired_scroll_top_for_line(target_line, top_inset, max_scroll);
+        self.scroll
+            .physics
+            .set_target_scroll_top(desired, max_scroll);
+        if !self.scroll.is_animating()
+            && (desired - self.scroll.current_scroll_top).abs() <= px(0.5)
+        {
+            self.scroll.pending_target = None;
+        }
+        self.start_scroll_animation_if_needed(cx);
+        cx.notify();
     }
 }
 

@@ -416,6 +416,30 @@ impl SmoothScrollPhysics {
         self.start_or_retarget(clamped, max_scroll, base_duration, same_direction);
     }
 
+    /// Updates the destination of an in-flight programmatic animation without restarting its timer
+    /// when enough curve progress remains, preserving continuity as lazy layout measurements settle.
+    pub fn adjust_target_in_flight(&mut self, target: Pixels, max_scroll: Pixels) {
+        let max_clamped = max_scroll.max(self.min_scroll_top);
+        let clamped = target.clamp(self.min_scroll_top, max_clamped);
+        self.max_scroll_top = Some(max_clamped);
+        if self.anim_start_time.is_some() && !self.anim_duration.is_zero() {
+            let u = (self.last_step_elapsed.as_secs_f32() / self.anim_duration.as_secs_f32())
+                .clamp(0.0, 1.0);
+            let p = self.anim_curve.evaluate(u);
+            let same_direction = f32::from(self.target_scroll_top - self.current_scroll_top)
+                * f32::from(clamped - self.current_scroll_top)
+                > 0.0;
+            if p < 0.85 && same_direction {
+                let ratio = p / (1.0 - p);
+                self.anim_start_scroll_top =
+                    self.current_scroll_top - (clamped - self.current_scroll_top) * ratio;
+                self.target_scroll_top = clamped;
+                return;
+            }
+        }
+        self.set_target_scroll_top(clamped, max_scroll);
+    }
+
     /// Steps interpolation with custom elapsed duration (for testing & determinism).
     pub fn step_interpolation_with_elapsed(&mut self, elapsed: Duration) -> bool {
         if self.anim_start_time.is_none() {
@@ -1229,5 +1253,30 @@ mod tests {
             assert_eq!(host.ctrl.target_scroll_top, px(100.0));
             assert!(host.ctrl.is_animating());
         });
+    }
+
+    #[test]
+    fn adjust_target_in_flight_preserves_progress_without_restarting_timer() {
+        let mut physics = SmoothScrollPhysics::new();
+        physics.set_target_scroll_top(px(1000.0), px(5000.0));
+        let half = physics.anim_duration / 2;
+        assert!(physics.step_interpolation_with_elapsed(half));
+        let mid_scroll = physics.current_scroll_top;
+        assert!(mid_scroll > px(400.0) && mid_scroll < px(600.0));
+
+        let original_start = physics.anim_start_time;
+        let original_duration = physics.anim_duration;
+        physics.adjust_target_in_flight(px(1200.0), px(5000.0));
+        assert_eq!(physics.anim_start_time, original_start);
+        assert_eq!(physics.anim_duration, original_duration);
+        assert_eq!(physics.target_scroll_top, px(1200.0));
+
+        // Next evaluation at the exact same elapsed time must stay continuous.
+        assert!(physics.step_interpolation_with_elapsed(half));
+        assert!((f32::from(physics.current_scroll_top) - f32::from(mid_scroll)).abs() < 0.05);
+
+        // Reaching full duration lands cleanly on the adjusted target.
+        assert!(!physics.step_interpolation_with_elapsed(original_duration));
+        assert_eq!(physics.current_scroll_top, px(1200.0));
     }
 }

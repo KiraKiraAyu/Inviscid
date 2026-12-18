@@ -9308,3 +9308,83 @@ fn live_preview_save_auto_commits_pending_fence_trigger(cx: &mut gpui::TestAppCo
     assert_eq!(on_disk, "before\n\n```rust\n\n```\n\nafter");
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[gpui::test]
+fn test_scroll_to_line_top_converges_across_unmeasured_lazy_lines(cx: &mut gpui::TestAppContext) {
+    // Build a long document with tall intermediate blocks between top and target heading so
+    // initial estimated layout differs significantly from measured heights along the flight path.
+    let mut lines = vec!["# Top".to_string(), "intro".to_string()];
+    for i in 0..300 {
+        if i % 10 == 0 {
+            lines.push("word ".repeat(60));
+        } else {
+            lines.push(format!("line {i}"));
+        }
+    }
+    let target_line = SourceLine::new(lines.len());
+    lines.push("## Target Heading".to_string());
+    for i in 0..60 {
+        lines.push(format!("after target {i}"));
+    }
+    let text = lines.join("\n");
+
+    let (editor, cx) = cx.add_window_view(|_window, cx| {
+        super::Editor::new_with_buffer(crate::buffer::TextBuffer::from_str(&text, None), cx)
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+
+    let initial_cursor = editor.read_with(cx, |ed, _| ed.cursor_pos());
+    editor.update(cx, |ed, cx| {
+        assert!(ed.layout_snapshot().metrics.unmeasured_count() > 100);
+        ed.scroll_to_line_top(target_line, cx);
+        assert!(ed.scroll.is_animating());
+        assert!(ed.is_programmatic_viewport_scroll());
+    });
+
+    // Step through intermediate points of the animation while drawing so lazy lines in view
+    // get measured mid-flight and `sync_pending_scroll_target` keeps the target locked.
+    for frac in [0.25_f32, 0.5, 0.75, 1.0] {
+        let elapsed = editor.read_with(cx, |ed, _| ed.scroll.anim_duration.mul_f32(frac));
+        editor.update(cx, |ed, cx| {
+            ed.scroll.step_interpolation_with_elapsed(elapsed);
+            ed.prepare_viewport_layout();
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    // Settle any final micro-retarget if a late measurement occurred on arrival.
+    for _ in 0..3 {
+        let animating = editor.read_with(cx, |ed, _| ed.scroll.is_animating());
+        if !animating {
+            break;
+        }
+        let dur = editor.read_with(cx, |ed, _| ed.scroll.anim_duration);
+        editor.update(cx, |ed, cx| {
+            ed.scroll.step_interpolation_with_elapsed(dur);
+            ed.prepare_viewport_layout();
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    editor.read_with(cx, |ed, _| {
+        assert!(!ed.scroll.is_animating());
+        assert_eq!(ed.cursor_pos(), initial_cursor);
+        let (line_top, _) = ed.line_scroll_y_range(target_line);
+        let expected = line_top - super::line_metrics::DOCUMENT_TOP_PADDING;
+        assert!(
+            (ed.scroll.current_scroll_top - expected).abs() <= px(0.5),
+            "expected scroll_top {:?} aligned to target line top {:?}, got {:?}",
+            expected,
+            line_top,
+            ed.scroll.current_scroll_top
+        );
+    });
+}

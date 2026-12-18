@@ -102,12 +102,39 @@ fn outline_tracks_active_document_and_jumps_to_heading() {
         );
     });
 
+    // Scroll back to top first, then jump to heading 2 via outline.
+    let back_to_top = ScrollEvent {
+        delta: ScrollDelta::Pixels(gpui::Point::new(px(0.0), second_heading_y)),
+        ..Default::default()
+    };
+    editor.update(cx, |editor, cx| {
+        editor.handle_scroll_wheel(&back_to_top, cx)
+    });
+    cx.run_until_parked();
+
     workspace.update(cx, |workspace, cx| {
         workspace.jump_to_outline(SourceLine::new(2), cx);
     });
+    let anim_duration = editor.read_with(cx, |ed, _| ed.scroll_state().anim_duration);
+    editor.update(cx, |ed, cx| {
+        assert!(
+            !ed.scroll_state_mut()
+                .step_interpolation_with_elapsed(anim_duration)
+        );
+        cx.emit(inviscid::editor::EditorEvent::ScrollChanged);
+    });
+    cx.run_until_parked();
     workspace.read_with(cx, |workspace, cx| {
         let editor = workspace.active_editor().unwrap().read(cx);
-        assert_eq!(editor.cursor_pos(), Position::new(SourceLine::new(2), 0));
+        assert_eq!(editor.cursor_pos(), Position::new(SourceLine::new(0), 0));
+        let expected_top = (second_heading_y - px(24.0)).max(px(0.0));
+        assert!(
+            (f32::from(editor.scroll_state().current_scroll_top) - f32::from(expected_top)).abs()
+                < 1.0,
+            "expected scroll_top near {:?}, got {:?}",
+            expected_top,
+            editor.scroll_state().current_scroll_top
+        );
         assert_eq!(
             workspace.outline_panel().read(cx).active_line(),
             Some(SourceLine::new(2))
@@ -177,7 +204,6 @@ fn outline_highlight_follows_viewport_line() {
                 "## Third".to_string(),
             ],
             Some(SourceLine::new(0)),
-            None,
             cx,
         );
         assert_eq!(outline.active_line(), Some(SourceLine::new(0)));
@@ -185,4 +211,140 @@ fn outline_highlight_follows_viewport_line() {
         outline.set_active_line(Some(SourceLine::new(4)), cx);
         assert_eq!(outline.active_line(), Some(SourceLine::new(4)));
     });
+}
+
+#[test]
+fn outline_jump_blurs_editor_smooth_scrolls_to_top_and_keeps_highlight() {
+    let mut cx = TestAppContext::single();
+    let config = AppConfig::default().with_theme("Dracula");
+    let theme_manager = ThemeManager::from_config(&config);
+    cx.update(|cx| {
+        cx.set_global(theme_manager);
+        cx.set_global(config);
+    });
+
+    let mut content = String::from("# Top\n\nIntro paragraph.\n\n");
+    for i in 0..80 {
+        content.push_str(&format!(
+            "Paragraph line {i} with enough words to fill space.\n"
+        ));
+    }
+    content.push_str("## Target Section\n\n");
+    for i in 0..80 {
+        content.push_str(&format!("Trailing line {i}.\n"));
+    }
+    content.push_str("## Bottom Section\n\nFinal line.\n");
+
+    let path = std::env::temp_dir().join(format!(
+        "inviscid_outline_blur_jump_test_{}.md",
+        std::process::id()
+    ));
+    fs::write(&path, &content).unwrap();
+
+    let (workspace, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(path.clone()), cx));
+    cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.toggle_outline_panel(window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let editor = workspace.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+    let editor_focus = editor.read_with(cx, |ed, cx| gpui::Focusable::focus_handle(ed, cx));
+    let outline = workspace.read_with(cx, |ws, _| ws.outline_panel().clone());
+    let outline_focus = outline.read_with(cx, |panel, cx| gpui::Focusable::focus_handle(panel, cx));
+
+    // Focus the editor and verify cursor is active.
+    cx.update(|window, cx| {
+        window.focus(&editor_focus, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(editor_focus.is_focused(window));
+        assert!(editor.read(cx).cursor_opacity() > 0.0);
+    });
+
+    // Simulate clicking an outline entry: outline gains focus (editor blurs + cursor hides)
+    // and workspace smoothly scrolls viewport to the target heading without moving cursor.
+    let target_line = outline.read_with(cx, |panel, _| panel.entries()[1].source_line);
+    cx.update(|window, cx| {
+        window.focus(&outline_focus, cx);
+        workspace.update(cx, |workspace, cx| {
+            workspace.jump_to_outline(target_line, cx);
+        });
+    });
+
+    // Immediately after triggering jump: editor has lost focus, cursor is hidden & unmoved,
+    // smooth scroll animation has started, and outline highlight is pinned on target_line.
+    cx.update(|window, cx| {
+        assert!(!editor_focus.is_focused(window));
+        assert!(outline_focus.is_focused(window));
+        let ed = editor.read(cx);
+        assert_eq!(ed.cursor_opacity(), 0.0);
+        assert!(!ed.has_blink_task());
+        assert_eq!(ed.cursor_pos(), Position::new(SourceLine::new(0), 0));
+        assert!(ed.scroll_state().is_animating());
+        assert_eq!(outline.read(cx).active_line(), Some(target_line));
+    });
+
+    // Mid-flight during smooth scroll: highlight must remain pinned on target_line
+    // even as `ScrollChanged` fires and `prepaint` measures intermediate lines.
+    let anim_duration = editor.read_with(cx, |ed, _| ed.scroll_state().anim_duration);
+    editor.update(cx, |ed, cx| {
+        assert!(
+            ed.scroll_state_mut()
+                .step_interpolation_with_elapsed(anim_duration / 2)
+        );
+        cx.emit(inviscid::editor::EditorEvent::ScrollChanged);
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
+        assert_eq!(ws.outline_panel().read(cx).active_line(), Some(target_line));
+    });
+
+    // After smooth scroll finishes: target heading is aligned near viewport top (24px inset).
+    editor.update(cx, |ed, cx| {
+        assert!(
+            !ed.scroll_state_mut()
+                .step_interpolation_with_elapsed(anim_duration)
+        );
+        cx.emit(inviscid::editor::EditorEvent::ScrollChanged);
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    editor.read_with(cx, |ed, _| {
+        assert!(!ed.scroll_state().is_animating());
+        let (line_top, _) = ed.get_line_y_range(target_line);
+        let expected_top = line_top - px(24.0);
+        assert!(
+            (f32::from(ed.scroll_state().current_scroll_top) - f32::from(expected_top)).abs() < 1.0,
+            "expected heading top {:?} aligned to scroll_top, got {:?}",
+            expected_top,
+            ed.scroll_state().current_scroll_top
+        );
+    });
+    workspace.read_with(cx, |ws, cx| {
+        assert_eq!(ws.outline_panel().read(cx).active_line(), Some(target_line));
+    });
+
+    // Manual wheel scroll back up releases pinned highlight and tracks viewport again.
+    let wheel_up = ScrollEvent {
+        delta: ScrollDelta::Pixels(gpui::Point::new(px(0.0), px(10_000.0))),
+        ..Default::default()
+    };
+    editor.update(cx, |ed, cx| ed.handle_scroll_wheel(&wheel_up, cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
+        assert_eq!(
+            ws.outline_panel().read(cx).active_line(),
+            Some(SourceLine::new(0))
+        );
+    });
+
+    let _ = fs::remove_file(path);
 }

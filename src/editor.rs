@@ -69,6 +69,12 @@ pub fn is_whitelisted_extension(path: &Path) -> bool {
         .any(|&allowed| ext.eq_ignore_ascii_case(allowed))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PendingScrollTarget {
+    pub(crate) line: crate::buffer::SourceLine,
+    pub(crate) top_inset: Pixels,
+}
+
 #[derive(Clone, Debug)]
 pub struct ScrollState {
     // When present, physics offsets are relative to this source row's top.
@@ -79,6 +85,8 @@ pub struct ScrollState {
     pub scrollbar_drag_start_y: Option<Pixels>,
     pub scrollbar_drag_start_scroll: Option<Pixels>,
     pub last_scroll_action: std::time::Instant,
+    pub(crate) pending_target: Option<PendingScrollTarget>,
+    pub(crate) is_programmatic_viewport_scroll: bool,
 }
 
 impl std::ops::Deref for ScrollState {
@@ -113,22 +121,33 @@ impl ScrollState {
             scrollbar_drag_start_y: None,
             scrollbar_drag_start_scroll: None,
             last_scroll_action: std::time::Instant::now(),
+            pending_target: None,
+            is_programmatic_viewport_scroll: false,
         }
+    }
+
+    #[inline]
+    pub(crate) fn cancel_programmatic_target(&mut self) {
+        self.pending_target = None;
+        self.is_programmatic_viewport_scroll = false;
     }
 
     /// Direct 1:1 displacement for precision touchpads and scrollbar thumb dragging.
     pub fn scroll_direct(&mut self, delta_y: Pixels, max_scroll: Pixels) {
+        self.cancel_programmatic_target();
         self.physics.scroll_direct(delta_y, max_scroll);
         self.last_scroll_action = std::time::Instant::now();
     }
 
     /// Mouse wheel impulse displacement with cubic ease-out interpolation.
     pub fn scroll_by_wheel(&mut self, delta_y: Pixels, max_scroll: Pixels) {
+        self.cancel_programmatic_target();
         self.physics.scroll_by_wheel(delta_y, max_scroll);
         self.last_scroll_action = std::time::Instant::now();
     }
 
     pub fn set_target_scroll_top(&mut self, target: Pixels, max_scroll: Pixels) {
+        self.cancel_programmatic_target();
         self.physics.set_target_scroll_top(target, max_scroll);
         self.last_scroll_action = std::time::Instant::now();
     }
@@ -487,6 +506,11 @@ impl Editor {
     #[inline]
     pub fn has_scroll_task(&self) -> bool {
         self.scroll_task.is_some() || self.scroll_frame_scheduled
+    }
+
+    #[inline]
+    pub fn is_programmatic_viewport_scroll(&self) -> bool {
+        self.scroll.is_programmatic_viewport_scroll
     }
 
     pub(crate) fn schedule_auto_save_if_needed(&mut self, cx: &mut Context<Self>) {
@@ -970,7 +994,11 @@ impl Editor {
             return false;
         }
         let previous = self.scroll.current_scroll_top;
-        let still_animating = self.scroll.step_interpolation();
+        let mut still_animating = self.scroll.step_interpolation();
+        if self.scroll.pending_target.is_some() {
+            self.prepare_viewport_layout();
+            still_animating = self.scroll.is_animating();
+        }
         if self.scroll.current_scroll_top != previous {
             cx.emit(EditorEvent::ScrollChanged);
         }

@@ -780,6 +780,7 @@ impl Editor {
 
         if (new_top - self.scroll.target_scroll_top).abs() > px(0.1) {
             let max = self.get_max_scroll_top();
+            self.scroll.cancel_programmatic_target();
             self.scroll.set_direct(new_top, max);
             self.scroll.last_scroll_action = std::time::Instant::now();
             true
@@ -1225,6 +1226,7 @@ impl Editor {
         let geom = self.scrollbar_thumb_geometry(track_h, metrics);
         let rel_y = pos.y - vp.origin.y;
         if rel_y >= geom.thumb_y && rel_y <= geom.thumb_y + geom.thumb_h {
+            self.scroll.cancel_programmatic_target();
             self.scroll.is_scrollbar_dragging = true;
             self.scroll.scrollbar_drag_start_y = Some(pos.y);
             self.scroll.scrollbar_drag_start_scroll = Some(self.scroll.target_scroll_top);

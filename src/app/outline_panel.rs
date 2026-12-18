@@ -49,7 +49,6 @@ pub struct OutlinePanel {
     loading_state: LoadingIndicatorState,
     loading_delay_task: Option<Task<()>>,
     active_line: Option<SourceLine>,
-    editor_focus_handle: Option<FocusHandle>,
     scroll_handle: UniformListScrollHandle,
     outline_scroll: crate::ui::SmoothScrollController,
 }
@@ -69,7 +68,6 @@ impl OutlinePanel {
             loading_state: LoadingIndicatorState::Idle,
             loading_delay_task: None,
             active_line: None,
-            editor_focus_handle: None,
             scroll_handle: UniformListScrollHandle::default(),
             outline_scroll: crate::ui::SmoothScrollController::vertical(),
         }
@@ -128,14 +126,12 @@ impl OutlinePanel {
         if self.document.is_none()
             && self.loading_state != LoadingIndicatorState::Idle
             && self.active_line.is_none()
-            && self.editor_focus_handle.is_none()
         {
             return;
         }
         self.document = None;
         self.row_cache.borrow_mut().clear();
         self.active_line = None;
-        self.editor_focus_handle = None;
         self.begin_deferred_loading(cx);
         cx.notify();
     }
@@ -144,14 +140,12 @@ impl OutlinePanel {
         if self.document.is_none()
             && self.loading_state == LoadingIndicatorState::Idle
             && self.active_line.is_none()
-            && self.editor_focus_handle.is_none()
         {
             return;
         }
         self.document = None;
         self.row_cache.borrow_mut().clear();
         self.active_line = None;
-        self.editor_focus_handle = None;
         self.clear_loading();
         cx.notify();
     }
@@ -160,16 +154,9 @@ impl OutlinePanel {
         &mut self,
         lines: &[String],
         active_line: Option<SourceLine>,
-        editor_focus_handle: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
-        self.set_snapshot(
-            lines.source_snapshot(),
-            false,
-            active_line,
-            editor_focus_handle,
-            cx,
-        );
+        self.set_snapshot(lines.source_snapshot(), false, active_line, cx);
     }
 
     pub(crate) fn set_snapshot(
@@ -177,7 +164,6 @@ impl OutlinePanel {
         source: SourceSnapshot,
         is_document_loading: bool,
         active_line: Option<SourceLine>,
-        editor_focus_handle: Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
         let index = source.structure_index();
@@ -190,7 +176,6 @@ impl OutlinePanel {
         });
         self.row_cache.borrow_mut().clear();
         self.active_line = active_heading;
-        self.editor_focus_handle = editor_focus_handle;
         if heading_count == 0 && is_document_loading {
             self.begin_deferred_loading(cx);
         } else {
@@ -280,7 +265,6 @@ impl OutlinePanel {
                     };
                     let theme = cx.global::<ThemeManager>().theme();
                     let this = panel.read(cx);
-                    let editor_focus_handle = this.editor_focus_handle.clone();
                     let active_line = this.active_line;
                     this.rows_for_range(range)
                         .into_iter()
@@ -289,7 +273,6 @@ impl OutlinePanel {
                                 active_line.is_some_and(|line| line == entry.source_line);
                             let indent = px(10.0 + (entry.level.saturating_sub(1) as f32 * 14.0));
                             let panel_click = panel.downgrade();
-                            let editor_focus_handle = editor_focus_handle.clone();
                             let label = if entry.title.is_empty() {
                                 cx.t(TextKey::OutlineUntitledHeading).to_string()
                             } else {
@@ -298,11 +281,9 @@ impl OutlinePanel {
                             dock_panel::row(indent, theme)
                                 .id(("outline_entry", index))
                                 .on_click(move |_, window, cx| {
-                                    if let Some(focus_handle) = &editor_focus_handle {
-                                        window.focus(focus_handle, cx);
-                                    }
                                     if let Some(panel) = panel_click.upgrade() {
                                         panel.update(cx, |this, cx| {
+                                            window.focus(&this.focus_handle, cx);
                                             this.select(entry.source_line, cx);
                                         });
                                     }
@@ -363,6 +344,12 @@ impl Render for OutlinePanel {
             .id("outline_panel")
             .key_context(crate::ui::key_context::WORKSPACE)
             .track_focus(&self.focus_handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                }),
+            )
             .size_full()
             .p(dock_panel::PANEL_PADDING)
             .bg(theme.bg_app)
