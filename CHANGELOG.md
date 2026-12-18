@@ -5,6 +5,28 @@ All notable changes to Inviscid will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-18
+
+### Added
+
+- Added editor width presets (`Narrow`, `Standard`, `Wide`, `Full`) and browser-style document zoom (`Zoom In`, `Zoom Out`, `Reset Zoom`).
+- Added reading-zone scroll-spy and smooth sidebar auto-scrolling in the Outline panel to keep the active heading visible.
+- Mapped `cmd`, `bat`, and `dos` code fence language hints to `batch`, and skipped syntax grammar downloads for plain-text and `mermaid` fences.
+
+### Changed
+
+- Upgraded GPUI to 0.3.0 and migrated the application, editor, UI components, and test suite.
+- Unified Live Preview editing, navigation, and separator-preserving block degradation behind `EditCommand`, `NavCommand`, and `LiveBuffer`. Fixed some strange bugs related to some editing actions.
+
+### Fixed
+
+- Synced Windows uninstall `DisplayVersion` registry metadata during in-place self-updates. Resolved the issue where the version number remains unchanged on Windows after an application update.
+- Deferred syntax grammar download notifications until HTTP `200 OK` and cached remote `404` responses to avoid repeated lookups.
+- Isolated pending block triggers and enforced CommonMark code fence matching rules.
+- Fixed issues where the scroll position would be incorrect when clicking an element in the outline, and where the mapping between the viewport and the highlighted element in the outline felt counterintuitive; additionally, the editor will now lose focus when an element in the outline is clicked.
+- Stopped auto-focusing the editor when opening files, activating windows, or restoring workspaces.
+- Cleared project panel selection and closed its context menu on entry activation.
+
 ## [0.1.2] - 2026-12-10
 
 ### Added
