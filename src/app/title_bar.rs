@@ -460,7 +460,8 @@ impl Render for TitleBar {
                                         );
                                         workspace.update(cx, |ws, cx| {
                                             ws.restore_from_state(ws_state, cx);
-                                            ws.focus_active_editor(window, cx);
+                                            let focus_handle = ws.focus_handle(cx);
+                                            window.focus(&focus_handle, cx);
                                         });
                                     },
                                     cx,

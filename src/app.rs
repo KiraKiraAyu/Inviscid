@@ -309,6 +309,12 @@ impl InviscidWindow {
     }
 }
 
+impl Focusable for InviscidWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
 impl Render for InviscidWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.attach_window_observers(window, cx);

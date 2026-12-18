@@ -549,6 +549,16 @@ pub fn keep_local_changes(app: &mut InviscidWindow, cx: &mut Context<InviscidWin
     cx.notify();
 }
 
+pub(crate) fn focus_and_activate_window(
+    app: &Entity<InviscidWindow>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let focus_handle = app.focus_handle(cx);
+    window.focus(&focus_handle, cx);
+    window.activate_window();
+}
+
 pub fn new_window(cx: &mut App) {
     let (display_id, window_bounds) = cx
         .try_global::<AppConfig>()
@@ -560,9 +570,7 @@ pub fn new_window(cx: &mut App) {
         main_window_options(display_id, window_bounds),
         |window, cx| {
             let app = cx.new(InviscidWindow::new);
-            let focus_handle = app.read(cx).workspace().read(cx).active_focus_handle(cx);
-            window.focus(&focus_handle, cx);
-            window.activate_window();
+            focus_and_activate_window(&app, window, cx);
             app
         },
     )
@@ -586,9 +594,7 @@ pub fn open_workspace_in_new_window(state: crate::config::WorkspaceState, cx: &m
                 cx.global::<AppConfig>()
                     .persist_session_async(cx.background_executor());
             }
-            let focus_handle = workspace.read(cx).active_focus_handle(cx);
-            window.focus(&focus_handle, cx);
-            window.activate_window();
+            focus_and_activate_window(&app, window, cx);
             app
         },
     )

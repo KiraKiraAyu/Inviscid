@@ -187,9 +187,7 @@ fn open_initial_window_task(cx: &mut App) -> Task<anyhow::Result<WindowHandle<In
         commands::main_window_options(display_id, window_bounds),
         |window, cx| {
             let app = cx.new(|cx| InviscidWindow::open_initial(None, cx));
-            let focus_handle = app.read(cx).workspace().read(cx).active_focus_handle(cx);
-            window.focus(&focus_handle, cx);
-            window.activate_window();
+            commands::focus_and_activate_window(&app, window, cx);
             cx.activate(true);
             app
         },
@@ -222,9 +220,7 @@ fn open_path_in_new_window_task(
         commands::main_window_options(display_id, window_bounds),
         |window, cx| {
             let app = cx.new(|cx| InviscidWindow::new_with_file(path, cx));
-            let focus_handle = app.read(cx).workspace().read(cx).active_focus_handle(cx);
-            window.focus(&focus_handle, cx);
-            window.activate_window();
+            commands::focus_and_activate_window(&app, window, cx);
             cx.activate(true);
             app
         },
@@ -327,9 +323,7 @@ fn open_external_path(
                 .and_then(|app| app.workspace().read(cx).root_dir().map(Path::to_path_buf))
                 .is_some_and(|root| paths_equal(&root, &path));
             if matches_root {
-                let _ = handle.update(cx, |app, window, cx| {
-                    let focus_handle = app.workspace().read(cx).active_focus_handle(cx);
-                    window.focus(&focus_handle, cx);
+                let _ = handle.update(cx, |_app, window, _cx| {
                     window.activate_window();
                 });
                 cx.activate(true);
@@ -505,7 +499,7 @@ mod tests {
     use super::*;
     use crate::config::WorkspaceState;
     use crate::theme::ThemeManager;
-    use gpui::TestAppContext;
+    use gpui::{Focusable, TestAppContext};
 
     fn init_test_globals(cx: &mut TestAppContext, last_workspace: Option<WorkspaceState>) {
         cx.update(|cx| {
@@ -644,6 +638,13 @@ mod tests {
                 .map(|entry| entry.path.clone())
                 .collect();
             assert_eq!(panel_paths, vec![external_file]);
+            windows[0]
+                .update(cx, |app, window, cx| {
+                    assert!(app.focus_handle(cx).is_focused(window));
+                    let editor = app.workspace().read(cx).active_editor().unwrap().clone();
+                    assert!(!editor.focus_handle(cx).is_focused(window));
+                })
+                .unwrap();
         });
     }
 
@@ -890,6 +891,13 @@ mod tests {
                 ws.active_editor().and_then(|e| e.read(cx).file_path()),
                 Some(saved_file.as_path())
             );
+            windows[0]
+                .update(cx, |app, window, cx| {
+                    assert!(app.focus_handle(cx).is_focused(window));
+                    let editor = app.workspace().read(cx).active_editor().unwrap().clone();
+                    assert!(!editor.focus_handle(cx).is_focused(window));
+                })
+                .unwrap();
         });
     }
 

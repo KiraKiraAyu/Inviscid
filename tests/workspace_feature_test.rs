@@ -812,7 +812,8 @@ fn test_restore_recent_workspace_closes_dropdown_menu() {
     );
 
     // 2. Select recent workspace item through TitleBar dropdown handler:
-    // closes titlebar menu, restores workspace state, and focuses active editor
+    // closes titlebar menu, restores workspace state, and moves focus off the old editor
+    // without focusing the newly opened editor.
     cx.update(|window, cx| {
         let titlebar = app.read(cx).titlebar().clone();
         let ws = app.read(cx).workspace().clone();
@@ -822,7 +823,8 @@ fn test_restore_recent_workspace_closes_dropdown_menu() {
         });
         ws.update(cx, |ws, cx| {
             ws.restore_from_state(&target_state, cx);
-            ws.focus_active_editor(window, cx);
+            let focus_handle = ws.focus_handle(cx);
+            window.focus(&focus_handle, cx);
         });
     });
     cx.run_until_parked();
@@ -834,12 +836,15 @@ fn test_restore_recent_workspace_closes_dropdown_menu() {
         "Active menu should be closed after selecting a recent workspace"
     );
 
-    // Verify workspace state was restored
-    cx.update(|_window, cx| {
+    // Verify workspace state was restored and editor is not auto-focused
+    cx.update(|window, cx| {
         let ws = app.read(cx).workspace().read(cx);
         assert_eq!(ws.root_dir(), Some(temp_dir.as_path()));
         assert_eq!(ws.tab_count(), 1);
         assert_eq!(ws.active_file_path(cx), Some(doc_path.as_path()));
+        assert!(ws.focus_handle(cx).is_focused(window));
+        let editor = ws.active_editor().unwrap().clone();
+        assert!(!editor.focus_handle(cx).is_focused(window));
     });
 
     let _ = fs::remove_dir_all(&temp_dir);
@@ -998,10 +1003,13 @@ fn test_recent_workspace_open_in_new_window_button() {
         new_handle
             .downcast::<InviscidWindow>()
             .expect("new window should be InviscidWindow")
-            .update(cx, |new_app, _win, cx| {
+            .update(cx, |new_app, new_win, cx| {
+                assert!(new_app.focus_handle(cx).is_focused(new_win));
                 let ws = new_app.workspace().read(cx);
                 assert_eq!(ws.root_dir(), Some(ws2_dir.as_path()));
                 assert_eq!(ws.active_file_path(cx), Some(ws2_doc.as_path()));
+                let editor = ws.active_editor().unwrap().clone();
+                assert!(!editor.focus_handle(cx).is_focused(new_win));
             })
             .unwrap();
         new_win_id
