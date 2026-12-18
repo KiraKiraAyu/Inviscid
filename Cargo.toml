@@ -9,6 +9,8 @@ license = "GPL-3.0"
 default = []
 # Allows distribution/package-manager builds to disable in-place self-updates at compile time.
 disable-self-update = []
+# Enables isolated config/state loading via INVISCID_BENCH_PROFILE for foreground benchmarks.
+foreground-benchmark = []
 
 [lib]
 name = "inviscid"

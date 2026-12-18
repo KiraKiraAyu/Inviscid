@@ -3597,7 +3597,7 @@ fn test_editor_smooth_scrolling_physics() {
 
             // 2. Mouse Wheel Notch (ScrollDelta::Lines):
             // Single notch downwards (Windows standard 3 lines = 100px) advances target by 100px (from 45 to 145)
-            let wheel_event = gpui::ScrollWheelEvent {
+            let wheel_event = gpui::ScrollEvent {
                 delta: gpui::ScrollDelta::Lines(gpui::Point::new(0.0, -3.0)),
                 ..Default::default()
             };
@@ -3635,7 +3635,7 @@ fn test_editor_smooth_scrolling_physics() {
             assert!(editor.scroll_state().is_animating());
             assert!(editor.has_scroll_task());
 
-            let touchpad_event = gpui::ScrollWheelEvent {
+            let touchpad_event = gpui::ScrollEvent {
                 delta: gpui::ScrollDelta::Pixels(gpui::Point::new(px(0.0), px(-20.0))),
                 ..Default::default()
             };
@@ -3718,13 +3718,13 @@ fn test_tab_bar_scroll_to_tab_and_zero_bounds_wheel_events() {
             tb.scroll_to_tab(0, cx);
 
             // handle_scroll_wheel must survive degenerate (unmeasured, zero) max_scroll bounds.
-            let wheel_lines = gpui::ScrollWheelEvent {
+            let wheel_lines = gpui::ScrollEvent {
                 delta: gpui::ScrollDelta::Lines(gpui::Point::new(0.0, -3.0)),
                 ..Default::default()
             };
             tb.handle_scroll_wheel(&wheel_lines, cx);
 
-            let wheel_pixels = gpui::ScrollWheelEvent {
+            let wheel_pixels = gpui::ScrollEvent {
                 delta: gpui::ScrollDelta::Pixels(gpui::Point::new(px(-20.0), px(0.0))),
                 ..Default::default()
             };
