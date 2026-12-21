@@ -1057,10 +1057,31 @@ impl Editor {
                     this.handle_mouse_move(event, window, cx);
                 }),
             )
+            .on_modifiers_changed(cx.listener(
+                |this, event: &ModifiersChangedEvent, window, cx| {
+                    if this.is_dragging || this.scroll.is_scrollbar_dragging || cx.has_active_drag()
+                    {
+                        return;
+                    }
+                    if let Some(mouse_pos) = this.last_mouse_pos {
+                        this.update_hovered_link(mouse_pos, &event.modifiers, window, cx);
+                    }
+                },
+            ))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered && this.scroll.is_scrollbar_hovered {
-                    this.scroll.is_scrollbar_hovered = false;
-                    cx.notify();
+                if !*hovered {
+                    let mut changed = false;
+                    if this.scroll.is_scrollbar_hovered {
+                        this.scroll.is_scrollbar_hovered = false;
+                        changed = true;
+                    }
+                    this.last_mouse_pos = None;
+                    if this.hovered_link.take().is_some() {
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
                 }
             }))
             .on_mouse_up(
@@ -1262,9 +1283,9 @@ impl Editor {
             return;
         }
 
-        // Ctrl+Click (or Cmd+Click) on a hyperlink routes fragments and relative files inside the
-        // app while keeping external URLs behind `platform::is_safe_browser_url`.
-        if (event.modifiers.control || event.modifiers.platform)
+        // Ctrl+Click (or Cmd+Click on macOS) on a hyperlink routes fragments and relative files
+        // inside the app while keeping external URLs behind `platform::is_safe_browser_url`.
+        if Self::is_link_activation_modifier(&event.modifiers)
             && let Some(link) = self.get_link_at_point(event.position, window)
         {
             match crate::markdown::classify_link_target(&link.url) {
@@ -1315,6 +1336,33 @@ impl Editor {
         cx.notify();
     }
 
+    #[inline]
+    fn is_link_activation_modifier(modifiers: &Modifiers) -> bool {
+        if cfg!(target_os = "macos") {
+            modifiers.platform || modifiers.control
+        } else {
+            modifiers.control
+        }
+    }
+
+    fn update_hovered_link(
+        &mut self,
+        mouse_pos: Point<Pixels>,
+        modifiers: &Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new_hovered = if Self::is_link_activation_modifier(modifiers) {
+            self.get_link_at_point(mouse_pos, window)
+        } else {
+            None
+        };
+        if self.hovered_link != new_hovered {
+            self.hovered_link = new_hovered;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn handle_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -1326,6 +1374,7 @@ impl Editor {
             return;
         }
         let mouse_pos = event.position;
+        self.last_mouse_pos = Some(mouse_pos);
 
         // Track scrollbar hover.
         let over_scrollbar = self.is_point_over_scrollbar(mouse_pos);
@@ -1334,12 +1383,8 @@ impl Editor {
             cx.notify();
         }
 
-        // Track link hover for PointingHand cursor and hover highlight.
-        let new_hovered = self.get_link_at_point(mouse_pos, window);
-        if self.hovered_link != new_hovered {
-            self.hovered_link = new_hovered;
-            cx.notify();
-        }
+        // Only activate link hover (PointingHand cursor and underline) while Ctrl/Cmd is held.
+        self.update_hovered_link(mouse_pos, &event.modifiers, window, cx);
     }
 
     pub(crate) fn handle_mouse_up(&mut self, cx: &mut Context<Self>) {
