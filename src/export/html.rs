@@ -920,7 +920,7 @@ mod tests {
 
         assert!(html.contains("<title>Sample &lt;Doc&gt;</title>"));
         assert!(html.contains("<h1 id=\"title-one\">Title &lt;One&gt;</h1>"));
-        assert!(html.contains("<h1 id=\"title-one-2\">Title &lt;One&gt;</h1>"));
+        assert!(html.contains("<h1 id=\"title-one-1\">Title &lt;One&gt;</h1>"));
         assert!(html.contains("<strong>bold</strong>"));
         assert!(html.contains("<em>italic</em>"));
         assert!(html.contains("<del>strike</del>"));

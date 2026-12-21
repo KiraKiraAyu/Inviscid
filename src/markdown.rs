@@ -1,6 +1,7 @@
 pub(crate) mod editing;
 pub(crate) mod indent;
 pub(crate) mod inline;
+pub(crate) mod link;
 pub(crate) mod outline;
 pub(crate) mod prefix;
 pub(crate) mod projection;
@@ -21,6 +22,8 @@ pub use editing::{
 pub(crate) use indent::*;
 pub use inline::parse_inline_spans;
 pub(crate) use inline::*;
+pub use link::{LinkTarget, classify_link_target};
+pub(crate) use link::*;
 pub(crate) use outline::*;
 pub use outline::{OutlineItem, collect_outline};
 pub(crate) use prefix::*;

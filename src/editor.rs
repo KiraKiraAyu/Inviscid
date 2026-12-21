@@ -303,6 +303,7 @@ pub enum EditorEvent {
     CursorMoved,
     ScrollChanged,
     OpenContainingFolderAsWorkspace(PathBuf),
+    OpenLinkTarget(crate::markdown::LinkTarget),
 }
 
 struct SaveSnapshot {
@@ -465,6 +466,11 @@ impl Editor {
     #[inline]
     pub fn is_dirty(&self) -> bool {
         self.buffer.is_dirty()
+    }
+
+    #[inline]
+    pub(crate) fn has_load_error(&self) -> bool {
+        self.load_error.is_some()
     }
 
     #[inline]

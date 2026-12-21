@@ -505,6 +505,15 @@ impl Workspace {
         workspace_root_dir: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> (Entity<Editor>, Subscription, Option<Task<()>>) {
+        Self::init_editor_with_fragment(path, workspace_root_dir, None, cx)
+    }
+
+    fn init_editor_with_fragment(
+        path: Option<PathBuf>,
+        workspace_root_dir: Option<PathBuf>,
+        pending_fragment: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Editor>, Subscription, Option<Task<()>>) {
         let editor = cx.new(|cx| {
             let mut ed = match path.as_ref() {
                 Some(p) => Editor::new_loading(p.clone(), cx),
@@ -588,15 +597,31 @@ impl Workspace {
                 crate::editor::EditorEvent::OpenContainingFolderAsWorkspace(path) => {
                     this.open_containing_folder_as_workspace(path, cx);
                 }
+                crate::editor::EditorEvent::OpenLinkTarget(target) => {
+                    if this.active_editor() == Some(&tab_editor) {
+                        this.open_link_target(target.clone(), cx);
+                    }
+                }
             },
         );
-        let task = path.map(|path| Self::spawn_file_load(path, editor.downgrade(), cx));
+        let task = path.map(|path| {
+            Self::spawn_file_load_with_fragment(path, editor.downgrade(), pending_fragment, cx)
+        });
         (editor, subscription, task)
     }
 
     fn spawn_file_load(
         path: PathBuf,
         editor: WeakEntity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        Self::spawn_file_load_with_fragment(path, editor, None, cx)
+    }
+
+    fn spawn_file_load_with_fragment(
+        path: PathBuf,
+        editor: WeakEntity<Editor>,
+        mut pending_fragment: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         let requested_path = path.clone();
@@ -611,6 +636,7 @@ impl Workspace {
                 let Some(result) = session.take() else {
                     continue;
                 };
+                let mut deferred_fragment_jump: Option<(Entity<Editor>, String)> = None;
                 let keep_running = this
                     .update(cx, |workspace, cx| {
                         let Some(editor) = editor.upgrade() else {
@@ -645,9 +671,23 @@ impl Workspace {
                         {
                             workspace.sync_tab_bar(cx);
                         }
+                        if was_loading
+                            && !is_loading
+                            && let Some(fragment) = pending_fragment.take()
+                            && !editor.read(cx).has_load_error()
+                        {
+                            deferred_fragment_jump = Some((editor.clone(), fragment));
+                        }
                         true
                     })
                     .unwrap_or(false);
+                if let Some((target_editor, fragment)) = deferred_fragment_jump {
+                    let _ = this.update(cx, |workspace, cx| {
+                        if !target_editor.read(cx).has_load_error() {
+                            workspace.jump_to_fragment_in_editor(&target_editor, &fragment, cx);
+                        }
+                    });
+                }
                 if !keep_running {
                     break;
                 }
@@ -1220,6 +1260,15 @@ impl Workspace {
     }
 
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_file_with_fragment(path, None, cx);
+    }
+
+    fn open_file_with_fragment(
+        &mut self,
+        path: PathBuf,
+        fragment: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let path = if path.is_dir() {
             if self.collocated_mode {
                 let Some(index_path) = crate::fs::find_collocated_index_file(&path) else {
@@ -1234,9 +1283,22 @@ impl Workspace {
         };
 
         for (i, tab) in self.tabs.iter().enumerate() {
-            if tab.editor.read(cx).file_path() == Some(&path) {
+            if tab.kind == TabKind::Editor
+                && tab
+                    .editor
+                    .read(cx)
+                    .file_path()
+                    .is_some_and(|p| crate::app::open_urls::paths_equal(p, &path))
+            {
+                let target_editor = tab.editor.clone();
                 self.switch_tab(i, cx);
                 self.defer_reveal_path(path, cx);
+                if let Some(frag) = fragment.as_deref()
+                    && !target_editor.read(cx).is_loading()
+                    && !target_editor.read(cx).has_load_error()
+                {
+                    self.jump_to_fragment_in_editor(&target_editor, frag, cx);
+                }
                 return;
             }
         }
@@ -1251,14 +1313,23 @@ impl Workspace {
                 active_editor.update(cx, |editor, _| {
                     editor.begin_loading(path.clone());
                 });
-                let task = Self::spawn_file_load(path.clone(), active_editor.downgrade(), cx);
+                let task = Self::spawn_file_load_with_fragment(
+                    path.clone(),
+                    active_editor.downgrade(),
+                    fragment,
+                    cx,
+                );
                 self.tabs[self.active_tab_idx]._load_task = Some(task);
                 self.sync_active_editor_state(cx);
             }
         } else {
             let find_bar = self.transfer_find_bar(cx);
-            let (editor, subscription, load_task) =
-                Self::init_editor(Some(path.clone()), self.root_dir.clone(), cx);
+            let (editor, subscription, load_task) = Self::init_editor_with_fragment(
+                Some(path.clone()),
+                self.root_dir.clone(),
+                fragment,
+                cx,
+            );
             self.tabs.push(TabItem {
                 _load_task: load_task,
                 editor,
@@ -1272,6 +1343,88 @@ impl Workspace {
         }
 
         self.defer_reveal_path(path, cx);
+    }
+
+    pub(crate) fn open_link_target(
+        &mut self,
+        target: crate::markdown::LinkTarget,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::i18n::{ActiveLocale, TextKey};
+        match target {
+            crate::markdown::LinkTarget::Fragment(fragment) => {
+                if let Some(editor) = self.active_editor().cloned() {
+                    self.jump_to_fragment_in_editor(&editor, &fragment, cx);
+                }
+            }
+            crate::markdown::LinkTarget::RelativeFile { path, fragment } => {
+                let Some(active_editor) = self.active_editor().cloned() else {
+                    return;
+                };
+                let Some(current_doc) = active_editor.read(cx).file_path_buf() else {
+                    crate::notifications::warn("editor", cx.t(TextKey::ToastRelativeLinkUnsaved));
+                    return;
+                };
+                let Some(resolved) =
+                    crate::markdown::resolve_relative_link_path(&path, &current_doc)
+                else {
+                    crate::notifications::warn(
+                        "editor",
+                        cx.tf(TextKey::ToastLinkTargetNotFound, &[("path", path.as_str())]),
+                    );
+                    return;
+                };
+                let target_path = if resolved.is_file() {
+                    resolved
+                } else if resolved.is_dir()
+                    && self.collocated_mode
+                    && let Some(index_path) = crate::fs::find_collocated_index_file(&resolved)
+                {
+                    index_path
+                } else {
+                    crate::notifications::warn(
+                        "editor",
+                        cx.tf(TextKey::ToastLinkTargetNotFound, &[("path", path.as_str())]),
+                    );
+                    return;
+                };
+
+                if crate::app::open_urls::paths_equal(&current_doc, &target_path) {
+                    if let Some(frag) = fragment.as_deref() {
+                        self.jump_to_fragment_in_editor(&active_editor, frag, cx);
+                    }
+                    return;
+                }
+
+                self.open_file_with_fragment(target_path, fragment, cx);
+            }
+            crate::markdown::LinkTarget::ExternalUrl(url)
+            | crate::markdown::LinkTarget::UnsafeOrUnsupportedScheme(url) => {
+                crate::platform::open_url_in_browser(&url);
+            }
+        }
+    }
+
+    fn jump_to_fragment_in_editor(
+        &mut self,
+        editor: &Entity<Editor>,
+        fragment: &str,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::i18n::{ActiveLocale, TextKey};
+        let target_line =
+            crate::markdown::find_heading_line_by_fragment(editor.read(cx).buffer(), fragment);
+        let Some(line) = target_line else {
+            crate::notifications::warn("editor", cx.t(TextKey::ToastHeadingNotFound));
+            return;
+        };
+        if self.active_editor() == Some(editor) {
+            self.jump_to_outline(line, cx);
+        } else {
+            editor.update(cx, |ed, cx| {
+                ed.scroll_to_line_top(line, cx);
+            });
+        }
     }
 
     fn defer_reveal_path(&self, path: PathBuf, cx: &mut Context<Self>) {
@@ -3793,5 +3946,199 @@ mod tests {
         });
         assert_eq!(editor_bounds.left(), px(0.0));
         assert_eq!(editor_bounds.right(), win_width);
+    }
+
+    #[gpui::test]
+    fn test_open_link_target_in_document_fragments_and_warnings(cx: &mut TestAppContext) {
+        use crate::markdown::LinkTarget;
+        use super::OutlineActiveLineSource;
+        init_globals(cx);
+
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("guide.md");
+        let mut lines = vec![
+            "## 目录".to_string(),
+            "- [摘要](#摘要)".to_string(),
+            "- [Setup 2](#setup-1)".to_string(),
+        ];
+        for i in 0..40 {
+            lines.push(format!("Paragraph line {i}"));
+        }
+        lines.push("## 摘要".to_string());
+        lines.push("Summary body".to_string());
+        lines.push("## Setup".to_string());
+        lines.push("First setup".to_string());
+        lines.push("## Setup".to_string());
+        lines.push("Second setup".to_string());
+        std::fs::write(&doc, lines.join("\n")).unwrap();
+
+        let (ws, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(doc.clone()), cx));
+        cx.run_until_parked();
+
+        // Hide outline sidebar to verify navigation does not depend on it.
+        ws.update(cx, |ws, cx| {
+            ws.outline_visible = false;
+            ws.open_link_target(LinkTarget::Fragment("摘要".to_string()), cx);
+        });
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Pinned(SourceLine::new(43))
+            );
+        });
+
+        // Percent-encoded CJK fragment
+        ws.update(cx, |ws, cx| {
+            ws.open_link_target(LinkTarget::Fragment("%E6%91%98%E8%A6%81".to_string()), cx);
+        });
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Pinned(SourceLine::new(43))
+            );
+        });
+
+        // GitHub-style duplicate heading numbering (-1 for second occurrence) + case-insensitive match
+        ws.update(cx, |ws, cx| {
+            ws.open_link_target(LinkTarget::Fragment("Setup-1".to_string()), cx);
+        });
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Pinned(SourceLine::new(47))
+            );
+        });
+
+        // Empty `#` and missing target emit warnings without throwing away current pinned line.
+        // Note: identical consecutive warnings coalesce via `repeat_count` inside the 5s window.
+        let warn_total = || -> u32 {
+            crate::notifications::global_store()
+                .snapshot()
+                .iter()
+                .filter(|m| {
+                    m.level == crate::notifications::MessageLevel::Warn
+                        && m.message.as_ref() == "Heading not found"
+                })
+                .map(|m| m.repeat_count)
+                .sum()
+        };
+        let before_empty = warn_total();
+        ws.update(cx, |ws, cx| {
+            ws.open_link_target(LinkTarget::Fragment(String::new()), cx);
+        });
+        assert_eq!(warn_total(), before_empty + 1);
+
+        let before_missing = warn_total();
+        ws.update(cx, |ws, cx| {
+            ws.open_link_target(LinkTarget::Fragment("does-not-exist".to_string()), cx);
+        });
+        assert_eq!(warn_total(), before_missing + 1);
+    }
+
+    #[gpui::test]
+    fn test_open_link_target_relative_files_and_fragments(cx: &mut TestAppContext) {
+        use crate::markdown::LinkTarget;
+        use super::OutlineActiveLineSource;
+        init_globals(cx);
+
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub dir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let doc_a = dir.path().join("index.md");
+        let doc_b = sub.join("other note.md");
+        std::fs::write(&doc_a, "# Home\n\n## Details\n\nBody").unwrap();
+        std::fs::write(&doc_b, "# Other\n\nfiller\n\n## Target\n\nDone").unwrap();
+
+        let (ws, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(doc_a.clone()), cx));
+        cx.run_until_parked();
+
+        // Same-file relative path with fragment jumps in place without opening a duplicate tab.
+        ws.update(cx, |ws, cx| {
+            ws.open_link_target(
+                LinkTarget::RelativeFile {
+                    path: "./index.md".to_string(),
+                    fragment: Some("details".to_string()),
+                },
+                cx,
+            );
+        });
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.tab_count(), 1);
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Pinned(SourceLine::new(2))
+            );
+        });
+
+        // Missing relative file warns and does not open a broken tab.
+        let before_missing = crate::notifications::global_store()
+            .snapshot()
+            .last()
+            .map_or(0, |m| m.id);
+        ws.update(cx, |ws, cx| {
+            ws.open_link_target(
+                LinkTarget::RelativeFile {
+                    path: "./missing.md".to_string(),
+                    fragment: None,
+                },
+                cx,
+            );
+        });
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(ws.tab_count(), 1);
+        });
+        assert!(
+            crate::notifications::global_store()
+                .snapshot()
+                .iter()
+                .any(|m| m.id > before_missing && m.level == crate::notifications::MessageLevel::Warn)
+        );
+
+        // Percent-encoded relative path with fragment opens the target tab and jumps after load.
+        ws.update(cx, |ws, cx| {
+            ws.open_link_target(
+                LinkTarget::RelativeFile {
+                    path: "sub%20dir/other%20note.md".to_string(),
+                    fragment: Some("target".to_string()),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.tab_count(), 2);
+            let active = ws.active_editor().unwrap();
+            assert_eq!(active.read(cx).file_path(), Some(doc_b.as_path()));
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Pinned(SourceLine::new(4))
+            );
+        });
+
+        // Re-clicking relative link to an already open tab reuses it and jumps immediately.
+        ws.update(cx, |ws, cx| {
+            ws.switch_tab(0, cx);
+            ws.open_link_target(
+                LinkTarget::RelativeFile {
+                    path: "sub dir/other note.md".to_string(),
+                    fragment: Some("other".to_string()),
+                },
+                cx,
+            );
+        });
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(ws.tab_count(), 2);
+            assert_eq!(
+                ws.active_editor().unwrap().read(cx).file_path(),
+                Some(doc_b.as_path())
+            );
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Pinned(SourceLine::new(0))
+            );
+        });
     }
 }

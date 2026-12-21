@@ -67,13 +67,7 @@ pub(crate) fn collect_outline_from_source(
             continue;
         };
         let base_anchor = slugify(&title);
-        let count = anchor_counts.entry(base_anchor.clone()).or_insert(0);
-        *count += 1;
-        let anchor = if *count == 1 {
-            base_anchor
-        } else {
-            format!("{base_anchor}-{}", *count)
-        };
+        let anchor = next_unique_anchor(&mut anchor_counts, base_anchor);
         items.push(OutlineItem {
             level,
             title,
@@ -97,13 +91,7 @@ pub(crate) fn collect_indexed_headings<'a>(
 
         let title = clean_heading_title(&visible_heading_text(&parsed.spans));
         let base_anchor = slugify(&title);
-        let count = anchor_counts.entry(base_anchor.clone()).or_insert(0);
-        *count += 1;
-        let anchor = if *count == 1 {
-            base_anchor
-        } else {
-            format!("{base_anchor}-{}", *count)
-        };
+        let anchor = next_unique_anchor(&mut anchor_counts, base_anchor);
 
         Some(OutlineItem {
             level,
@@ -113,6 +101,43 @@ pub(crate) fn collect_indexed_headings<'a>(
         })
     })
     .collect()
+}
+
+/// Assigns GitHub-style unique heading anchors: `slug`, `slug-1`, `slug-2`, ...
+fn next_unique_anchor(anchor_counts: &mut HashMap<String, usize>, base_anchor: String) -> String {
+    let count = anchor_counts.entry(base_anchor.clone()).or_insert(0);
+    let anchor = if *count == 0 {
+        base_anchor
+    } else {
+        format!("{base_anchor}-{}", *count)
+    };
+    *count += 1;
+    anchor
+}
+
+/// Finds the source line of a heading matching a raw fragment (without leading `#`).
+///
+/// The fragment is percent-decoded once as UTF-8. Empty fragments return `None`.
+/// Matches exact anchor first, then falls back to a lowercased comparison.
+pub(crate) fn find_heading_line_by_fragment(
+    source: &(impl LineSource + ?Sized),
+    raw_fragment: &str,
+) -> Option<SourceLine> {
+    let decoded = crate::http::percent_decode_utf8(raw_fragment)?;
+    if decoded.is_empty() {
+        return None;
+    }
+
+    let items = collect_outline_from_source(source);
+    if let Some(item) = items.iter().find(|item| item.anchor == decoded) {
+        return Some(item.source_line);
+    }
+
+    let lower = decoded.to_lowercase();
+    items
+        .iter()
+        .find(|item| item.anchor == lower)
+        .map(|item| item.source_line)
 }
 
 fn clean_heading_title(title: &str) -> String {
@@ -232,5 +257,52 @@ mod tests {
             super::collect_outline_from_source(&buffer),
             super::collect_indexed_headings(parsed.iter().enumerate())
         );
+    }
+
+    #[test]
+    fn find_heading_line_by_fragment_supports_cjk_encoded_case_and_duplicates() {
+        let md = [
+            "## 摘要",
+            "## 补充方法S3 过程pH关联与局部敏感性分析",
+            "## Setup",
+            "## Setup",
+            "## Setup",
+        ]
+        .join("\n");
+        let buffer = crate::buffer::TextBuffer::from_str(&md, None);
+
+        assert_eq!(
+            super::find_heading_line_by_fragment(&buffer, "摘要"),
+            Some(crate::buffer::SourceLine::new(0))
+        );
+        assert_eq!(
+            super::find_heading_line_by_fragment(&buffer, "%E6%91%98%E8%A6%81"),
+            Some(crate::buffer::SourceLine::new(0))
+        );
+        assert_eq!(
+            super::find_heading_line_by_fragment(
+                &buffer,
+                "补充方法S3-过程pH关联与局部敏感性分析"
+            ),
+            Some(crate::buffer::SourceLine::new(1))
+        );
+        assert_eq!(
+            super::find_heading_line_by_fragment(&buffer, "setup"),
+            Some(crate::buffer::SourceLine::new(2))
+        );
+        assert_eq!(
+            super::find_heading_line_by_fragment(&buffer, "setup-1"),
+            Some(crate::buffer::SourceLine::new(3))
+        );
+        assert_eq!(
+            super::find_heading_line_by_fragment(&buffer, "Setup-2"),
+            Some(crate::buffer::SourceLine::new(4))
+        );
+        assert_eq!(super::find_heading_line_by_fragment(&buffer, ""), None);
+        assert_eq!(
+            super::find_heading_line_by_fragment(&buffer, "missing"),
+            None
+        );
+        assert_eq!(super::find_heading_line_by_fragment(&buffer, "%FF"), None);
     }
 }

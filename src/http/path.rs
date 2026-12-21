@@ -4,23 +4,33 @@ use std::path::{Path, PathBuf};
 use super::cache::{read_cache, record_image_size};
 use super::dimensions::extract_image_dimensions;
 
-/// Decodes RFC 3986 percent-encoded characters (e.g. `%20` -> `' '`, `%2B` -> `'+'`).
-pub fn percent_decode(input: &str) -> String {
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h1), Some(h2)) = (hex_digit(bytes[i + 1]), hex_digit(bytes[i + 2])) {
-                decoded.push((h1 << 4) | h2);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h1), Some(h2)) = (hex_digit(bytes[i + 1]), hex_digit(bytes[i + 2]))
+        {
+            decoded.push((h1 << 4) | h2);
+            i += 3;
+            continue;
         }
         decoded.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&decoded).into_owned()
+    decoded
+}
+
+/// Decodes RFC 3986 percent-encoded characters (e.g. `%20` -> `' '`, `%2B` -> `'+'`).
+pub fn percent_decode(input: &str) -> String {
+    String::from_utf8_lossy(&percent_decode_bytes(input)).into_owned()
+}
+
+/// Decodes RFC 3986 percent-encoded characters, returning `None` if the result is not valid UTF-8.
+pub fn percent_decode_utf8(input: &str) -> Option<String> {
+    String::from_utf8(percent_decode_bytes(input)).ok()
 }
 
 fn hex_digit(b: u8) -> Option<u8> {

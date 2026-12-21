@@ -38,7 +38,7 @@ fn collect_outline_extracts_headings_and_unique_anchors() {
                 level: 2,
                 title: "Setup".to_string(),
                 source_line: SourceLine::new(6),
-                anchor: "setup-2".to_string(),
+                anchor: "setup-1".to_string(),
             },
         ]
     );
@@ -61,7 +61,7 @@ fn collect_outline_keeps_empty_heading_for_navigation() {
                 level: 2,
                 title: String::new(),
                 source_line: SourceLine::new(1),
-                anchor: "heading-2".to_string(),
+                anchor: "heading-1".to_string(),
             },
         ]
     );

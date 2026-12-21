@@ -1262,11 +1262,26 @@ impl Editor {
             return;
         }
 
-        // Ctrl+Click (or Cmd+Click) on a hyperlink opens the URL in the system browser
+        // Ctrl+Click (or Cmd+Click) on a hyperlink routes fragments and relative files inside the
+        // app while keeping external URLs behind `platform::is_safe_browser_url`.
         if (event.modifiers.control || event.modifiers.platform)
             && let Some(link) = self.get_link_at_point(event.position, window)
         {
-            self.open_url(&link.url);
+            match crate::markdown::classify_link_target(&link.url) {
+                Some(
+                    target @ (crate::markdown::LinkTarget::Fragment(_)
+                    | crate::markdown::LinkTarget::RelativeFile { .. }),
+                ) => {
+                    cx.emit(EditorEvent::OpenLinkTarget(target));
+                }
+                Some(
+                    crate::markdown::LinkTarget::ExternalUrl(_)
+                    | crate::markdown::LinkTarget::UnsafeOrUnsupportedScheme(_),
+                ) => {
+                    self.open_url(&link.url);
+                }
+                None => {}
+            }
             self.stop_drag(cx);
             return;
         }

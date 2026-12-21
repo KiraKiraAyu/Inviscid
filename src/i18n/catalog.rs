@@ -461,6 +461,9 @@ define_messages! {
     ToastGrammarDownloading => "toast_grammar_downloading",
     ToastGrammarIncompatible => "toast_grammar_incompatible",
     ToastGrammarDownloadFailed => "toast_grammar_download_failed",
+    ToastHeadingNotFound => "toast_heading_not_found",
+    ToastLinkTargetNotFound => "toast_link_target_not_found",
+    ToastRelativeLinkUnsaved => "toast_relative_link_unsaved",
 }
 
 /// Flat, O(1)-indexed catalog of localized UI strings for a single locale.
