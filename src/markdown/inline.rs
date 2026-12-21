@@ -623,33 +623,98 @@ impl DelimiterStyle {
     }
 }
 
-fn is_commonmark_whitespace(ch: Option<char>) -> bool {
-    match ch {
-        None => true,
-        Some(c) => c.is_whitespace(),
-    }
-}
-
-fn is_commonmark_punctuation(ch: Option<char>) -> bool {
-    let Some(c) = ch else {
-        return false;
+fn compute_delimiter_flanking(
+    chars: &[char],
+    run_start: usize,
+    run_end: usize,
+    ch: char,
+) -> (bool, bool) {
+    use super::unicode::{
+        is_cjk_ambiguous_punct_svs, is_cjk_char, is_commonmark_punctuation,
+        is_commonmark_whitespace, is_ideographic_vs, is_non_emoji_svs,
     };
-    if c.is_ascii_punctuation() {
-        return true;
+
+    let before = (run_start > 0).then(|| chars[run_start - 1]);
+    let after = (run_end < chars.len()).then(|| chars[run_end]);
+    let before_ws = is_commonmark_whitespace(before);
+    let after_ws = is_commonmark_whitespace(after);
+
+    let before_char = before.filter(|_| !before_ws);
+    let after_char = after.filter(|_| !after_ws);
+    let after_punct = is_commonmark_punctuation(after_char);
+
+    // Fast path when either side is whitespace: CJK checks cannot affect flankingness.
+    if before_ws || after_ws {
+        let before_punct_seq = match before_char {
+            Some(c) if is_non_emoji_svs(c) => {
+                let base = (run_start > 1).then(|| chars[run_start - 2]);
+                is_commonmark_punctuation(base)
+            }
+            Some(c) => is_commonmark_punctuation(Some(c)),
+            None => false,
+        };
+        let left_flanking = !after_ws && (!after_punct || before_ws || before_punct_seq);
+        let right_flanking = !before_ws && (!before_punct_seq || after_ws || after_punct);
+        return match ch {
+            '_' => (
+                left_flanking && (!right_flanking || before_punct_seq),
+                right_flanking && (!left_flanking || after_punct),
+            ),
+            _ => (left_flanking, right_flanking),
+        };
     }
-    matches!(
-        c,
-        '\u{00A1}'..='\u{00BF}'
-            | '\u{2000}'..='\u{206F}'
-            | '\u{2E00}'..='\u{2E7F}'
-            | '\u{3000}'..='\u{303F}'
-            | '\u{FE10}'..='\u{FE1F}'
-            | '\u{FE30}'..='\u{FE6F}'
-            | '\u{FF01}'..='\u{FF0F}'
-            | '\u{FF1A}'..='\u{FF20}'
-            | '\u{FF3B}'..='\u{FF40}'
-            | '\u{FF5B}'..='\u{FF65}'
-    )
+
+    // Inspect preceding character (or base + non-emoji SVS sequence).
+    let (before_punct_seq, before_cjk_seq, before_ivs) = match before_char {
+        Some(c) if is_ideographic_vs(c) => (false, false, true),
+        Some(c) if is_non_emoji_svs(c) => {
+            if let Some(base) = (run_start > 1).then(|| chars[run_start - 2]) {
+                let is_punct = is_commonmark_punctuation(Some(base));
+                let is_cjk =
+                    ch != '_' && (is_cjk_char(base) || is_cjk_ambiguous_punct_svs(base, c));
+                (is_punct, is_cjk, false)
+            } else {
+                (false, false, false)
+            }
+        }
+        Some(c) => (
+            is_commonmark_punctuation(Some(c)),
+            ch != '_' && is_cjk_char(c),
+            false,
+        ),
+        None => unreachable!("before_ws is false"),
+    };
+
+    if ch == '_' {
+        // Per tats-u/markdown-cjk-friendly, `_` opening/closing does not depend on CJK status;
+        // only SVS punctuation sequences change Rules 2 and 6.
+        let left_flanking = !after_punct || before_punct_seq;
+        let right_flanking = !before_punct_seq || after_punct;
+        return (
+            left_flanking && (!right_flanking || before_punct_seq),
+            right_flanking && (!left_flanking || after_punct),
+        );
+    }
+
+    // For `*` and `~~`, check CJK status on the following character (including fullwidth
+    // ambiguous quotation marks `‘’“”` + U+FE01).
+    let after_cjk = match after_char {
+        Some(c) => {
+            is_cjk_char(c)
+                || (after_punct
+                    && run_end + 1 < chars.len()
+                    && is_cjk_ambiguous_punct_svs(c, chars[run_end + 1]))
+        }
+        None => unreachable!("after_ws is false"),
+    };
+
+    // CJK-friendly flanking (simplified from tats-u/markdown-cjk-friendly):
+    //   left  = !after_ws  && (!after_punct      || after_cjk || before_ws || before_punct_seq || before_cjk_seq || before_ivs)
+    //   right = !before_ws && (!before_punct_seq || before_cjk_seq || after_ws || after_punct || after_cjk)
+    let left_flanking =
+        !after_punct || after_cjk || before_punct_seq || before_cjk_seq || before_ivs;
+    let right_flanking = !before_punct_seq || before_cjk_seq || after_punct || after_cjk;
+    (left_flanking, right_flanking)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1404,30 +1469,16 @@ fn parse_inline_chars_internal(
             }
         }
 
-        // CommonMark 6.2 & GFM 6.5 delimiter runs: `*`, `_`, and `~~`
+        // CommonMark 6.2 & GFM 6.5 delimiter runs with CJK-friendly flanking: `*`, `_`, and `~~`
         if chars[i] == '*' || chars[i] == '_' || chars[i] == '~' {
             let ch = chars[i];
             let run_len = chars[i..].iter().take_while(|&&c| c == ch).count();
             let run_end = i + run_len;
 
-            let before = (i > 0).then(|| chars[i - 1]);
-            let after = (run_end < len).then(|| chars[run_end]);
-            let before_ws = is_commonmark_whitespace(before);
-            let after_ws = is_commonmark_whitespace(after);
-            let before_punct = is_commonmark_punctuation(before);
-            let after_punct = is_commonmark_punctuation(after);
-
-            let left_flanking = !after_ws && (!after_punct || before_ws || before_punct);
-            let right_flanking = !before_ws && (!before_punct || after_ws || after_punct);
-
-            let (can_open, can_close) = match ch {
-                '*' => (left_flanking, right_flanking),
-                '_' => (
-                    left_flanking && (!right_flanking || before_punct),
-                    right_flanking && (!left_flanking || after_punct),
-                ),
-                '~' if run_len == 2 => (left_flanking, right_flanking),
-                _ => (false, false),
+            let (can_open, can_close) = if ch == '~' && run_len != 2 {
+                (false, false)
+            } else {
+                compute_delimiter_flanking(chars, i, run_end, ch)
             };
 
             if can_open || can_close {

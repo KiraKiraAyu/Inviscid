@@ -5,6 +5,20 @@ All notable changes to Inviscid will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Supported CJK-friendly emphasis (`*`, `**`) and GFM strikethrough (`~~`) flanking rules per `tats-u/markdown-cjk-friendly`, allowing markers directly adjacent to CJK punctuation (such as `「」`, `（）`, `“”`) and CJK characters to open and close without requiring extra spaces (while preserving standard CommonMark behavior for `_`/`__` and non-CJK text).
+- Added a zero-dependency Unicode 18.0.0 character classification module (`src/markdown/unicode.rs`) for exact CommonMark 0.31.2 whitespace (`Zs` + `TAB`/`LF`/`FF`/`CR`) and punctuation/symbol (`P`/`S`) matching, CJK character detection (East Asian Width `W`/`F`/`H` excluding default emoji presentation, plus `Hangul`), and IVS/SVS variation sequence handling.
+
+### Fixed
+
+- Fixed click-to-caret and link hover offsets inside Markdown table cells containing inline styles (bold, italic, inline code, strikethrough, links) by reusing the painted cell geometry and shared per-row metrics instead of separate fallback calculations.
+- Fixed inline math positioning, baseline alignment, and row-height calculation inside tables and wrapped paragraphs so tall formulas expand only the visual row that contains them and stay aligned with surrounding text without overlapping adjacent rows.
+- Fixed soft-wrap boundary attribution so carets, IME candidate windows, clicks at the start of a wrapped row, and vertical arrow navigation (`ArrowDown` / `ArrowUp`) consistently place boundary positions at the start of the next visual row rather than the end of the previous row (preventing vertical navigation from getting stuck on column 0).
+- Fixed unpainted fallback inconsistencies in navigation and IME bounds, including missing math metrics in table fallbacks, uniform-row-height assumptions in prose/table fallbacks, hardcoded fallback row heights, and missing cross-row IME width guards for wrapped prose.
+
 ## [0.1.3] - 2026-12-18
 
 ### Added

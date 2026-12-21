@@ -9,6 +9,7 @@ pub(crate) mod scanner;
 pub(crate) mod structure;
 pub(crate) mod table;
 pub(crate) mod types;
+pub(crate) mod unicode;
 
 #[cfg(test)]
 mod tests;

@@ -2556,6 +2556,139 @@ fn commonmark_emphasis_flanking_intraword_and_delimiter_stack_rules() {
 }
 
 #[test]
+fn cjk_friendly_emphasis_and_strikethrough_rules() {
+    let visible = |spans: &[InlineSpan]| -> String {
+        spans
+            .iter()
+            .filter(|s| !s.is_marker())
+            .map(|s| s.text.as_str())
+            .collect()
+    };
+
+    // Bold and italic around CJK punctuation adjacent to CJK or Latin text.
+    for (input, target, expected_visible) in [
+        ("呵呵**「哈哈」**", "「哈哈」", "呵呵「哈哈」"),
+        ("呵呵**「哈哈」**呵呵", "「哈哈」", "呵呵「哈哈」呵呵"),
+        ("a**「哈哈」**b", "「哈哈」", "a「哈哈」b"),
+        ("呵呵**（哈哈）**呵呵", "（哈哈）", "呵呵（哈哈）呵呵"),
+        ("呵呵**“哈哈”**呵呵", "“哈哈”", "呵呵“哈哈”呵呵"),
+        ("呵呵*「哈哈」*呵呵", "「哈哈」", "呵呵「哈哈」呵呵"),
+        // Non-CJK punctuation followed/preceded by CJK character.
+        ("呵呵**\"哈哈\"**呵呵", "\"哈哈\"", "呵呵\"哈哈\"呵呵"),
+        // Fullwidth standardized variation sequences (U+201C/U+201D + U+FE01).
+        (
+            "a**\u{201C}\u{FE01}b\u{201D}\u{FE01}**c",
+            "\u{201C}\u{FE01}b\u{201D}\u{FE01}",
+            "a\u{201C}\u{FE01}b\u{201D}\u{FE01}c",
+        ),
+        // Ideographic Variation Selector before opening delimiter followed by non-CJK punct.
+        ("漢\u{E0100}**\"x\"**", "\"x\"", "漢\u{E0100}\"x\""),
+        // Hangul N-width jamo (U+1160..=U+11FF) treated as CJK.
+        ("ᅡ**「b」**ᅡ", "「b」", "ᅡ「b」ᅡ"),
+        // Non-emoji general-use variation selector on CJK base.
+        ("漢\u{FE00}**\"x\"**", "\"x\"", "漢\u{FE00}\"x\""),
+    ] {
+        let spans = parse_inline_spans(input, 0);
+        assert_eq!(visible(&spans), expected_visible, "visible text for {input:?}");
+        let expect_bold = input.contains("**");
+        assert!(
+            spans.iter().any(|s| {
+                !s.is_marker()
+                    && s.text == target
+                    && s.is_bold == expect_bold
+                    && s.is_italic == !expect_bold
+            }),
+            "expected emphasis on {target:?} for {input:?}, got {spans:?}"
+        );
+    }
+
+    // GFM strikethrough `~~` shares CJK-friendly flanking.
+    let strike = parse_inline_spans("呵呵~~「哈哈」~~呵呵", 0);
+    assert_eq!(visible(&strike), "呵呵「哈哈」呵呵");
+    assert!(
+        strike
+            .iter()
+            .any(|s| !s.is_marker() && s.text == "「哈哈」" && s.is_strikethrough)
+    );
+
+    // CommonMark behavior preserved for non-CJK punctuation next to non-CJK letters.
+    for literal in [
+        "a**\"b\"**c",
+        "a**\u{201C}b\u{201D}**c",
+        // U+FE00 is the non-fullwidth form, not a CJK ambiguous punctuation sequence.
+        "a**\u{201C}\u{FE00}b\u{201D}\u{FE00}**c",
+        // Default Emoji_Presentation characters are non-CJK Unicode symbols (`So`).
+        "a**😀**c",
+        // Underscore emphasis does not open next to CJK punctuation preceded by CJK text.
+        "呵呵__「哈哈」__",
+        "呵呵_「哈哈」_",
+    ] {
+        let spans = parse_inline_spans(literal, 0);
+        assert_eq!(visible(&spans), literal, "should stay literal: {literal:?}");
+        assert!(
+            spans
+                .iter()
+                .all(|s| !s.is_bold && !s.is_italic && !s.is_marker()),
+            "should not emphasize {literal:?}, got {spans:?}"
+        );
+    }
+
+    // Unicode punctuation sequence (base punct + non-emoji SVS) still opens `_` emphasis.
+    let svs_underscore = parse_inline_spans("a\u{201C}\u{FE00}_b_", 0);
+    assert_eq!(visible(&svs_underscore), "a\u{201C}\u{FE00}b");
+    assert!(
+        svs_underscore
+            .iter()
+            .any(|s| !s.is_marker() && s.text == "b" && s.is_italic)
+    );
+
+    // Rule of 3 still blocks unmatched mixed runs (`*` + `**`) when both sides can open and close.
+    let rule_of_3 = parse_inline_spans("呵呵*「哈哈」**", 0);
+    assert_eq!(visible(&rule_of_3), "呵呵*「哈哈」**");
+    assert!(rule_of_3.iter().all(|s| !s.is_bold && !s.is_italic));
+
+    // Exact Unicode 18 punctuation/symbol (`P`/`S`) and whitespace (`Zs` + TAB/LF/FF/CR).
+    use super::unicode::{
+        is_cjk_ambiguous_punct_svs, is_cjk_char, is_commonmark_punctuation,
+        is_commonmark_whitespace, is_ideographic_vs, is_non_emoji_svs,
+    };
+    for s in ['€', '≈', '→', '★', '😀', '「', '」'] {
+        assert!(is_commonmark_punctuation(Some(s)), "expected punct/symbol for {s:?}");
+    }
+    for non_p in ['呵', '々', '〇', '\u{3000}', 'a'] {
+        assert!(
+            !is_commonmark_punctuation(Some(non_p)),
+            "did not expect punct/symbol for {non_p:?}"
+        );
+    }
+    for ws in [None, Some(' '), Some('\t'), Some('\n'), Some('\x0C'), Some('\r'), Some('\u{00A0}'), Some('\u{3000}')] {
+        assert!(is_commonmark_whitespace(ws), "expected whitespace for {ws:?}");
+    }
+    for non_ws in ['\x0B', '\u{0085}', '\u{2028}', '\u{2029}', 'a'] {
+        assert!(
+            !is_commonmark_whitespace(Some(non_ws)),
+            "did not expect whitespace for {non_ws:?}"
+        );
+    }
+    for cjk in ['呵', '「', '」', '〰', '〽', '🈂', '🈷', '㊗', '㊙', '가', 'ᅡ'] {
+        assert!(is_cjk_char(cjk), "expected CJK for {cjk:?}");
+    }
+    for non_cjk in ['a', '😀', '⌚', '✅', '\u{FE0F}'] {
+        assert!(!is_cjk_char(non_cjk), "did not expect CJK for {non_cjk:?}");
+    }
+    assert!(is_ideographic_vs('\u{E0100}'));
+    assert!(!is_ideographic_vs('\u{FE00}'));
+    assert!(is_non_emoji_svs('\u{FE00}') && is_non_emoji_svs('\u{FE0E}'));
+    assert!(!is_non_emoji_svs('\u{FE0F}'));
+    assert!(is_cjk_ambiguous_punct_svs('\u{201C}', '\u{FE01}'));
+    assert!(!is_cjk_ambiguous_punct_svs('\u{201C}', '\u{FE00}'));
+    // Emoji presentation selector U+FE0F does not form a non-emoji SVS CJK sequence.
+    assert!(!is_commonmark_punctuation(Some('\u{FE0F}')));
+    let emoji_vs = parse_inline_spans("字\u{FE0F}**\"x\"**", 0);
+    assert_eq!(visible(&emoji_vs), "字\u{FE0F}**\"x\"**");
+}
+
+#[test]
 fn test_flow_segmentation_covers_all_inline_and_list_image_cases() {
     use crate::markdown::{InlineFlowSegment, segment_spans_for_flow};
 
