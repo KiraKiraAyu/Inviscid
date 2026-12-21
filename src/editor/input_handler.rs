@@ -199,6 +199,29 @@ impl EntityInputHandler for Editor {
                 .map(|marked| self.buffer.utf16_offset_to_pos(marked.end))
                 .filter(|pos| pos.line == start_pos.line)
                 .unwrap_or(start_pos);
+            let range_ime_bounds = |pos_for_col: &mut dyn FnMut(usize) -> (Point<Pixels>, Pixels)| {
+                let (start_cursor_pos, _) = pos_for_col(start_pos.col);
+                let width = if !range_utf16.is_empty() {
+                    let end_pos = self.buffer.utf16_offset_to_pos(range_utf16.end);
+                    if end_pos.line == start_pos.line && end_pos.col >= start_pos.col {
+                        let (end_cursor_pos, _) = pos_for_col(end_pos.col);
+                        if (end_cursor_pos.y - start_cursor_pos.y).abs() < px(1.0) {
+                            (end_cursor_pos.x - start_cursor_pos.x).abs().max(px(1.5))
+                        } else {
+                            px(1.5)
+                        }
+                    } else {
+                        px(1.5)
+                    }
+                } else {
+                    px(1.5)
+                };
+                let (anchor, anchor_row_h) = pos_for_col(anchor_pos.col);
+                Bounds {
+                    origin: anchor,
+                    size: size(width, anchor_row_h),
+                }
+            };
 
             if self.render_mode == RenderMode::LivePreview
                 && let crate::markdown::BlockKind::Table {
@@ -229,6 +252,7 @@ impl EntityInputHandler for Editor {
                     line_height,
                     text_align,
                     wrapped_line,
+                    row_metrics,
                     disc_active,
                     disc_col,
                     sel_disc,
@@ -239,6 +263,7 @@ impl EntityInputHandler for Editor {
                         painted.line_height,
                         painted.text_align,
                         painted.wrapped_line,
+                        painted.row_metrics,
                         painted.is_disclosure_cell,
                         painted.disclosure_col,
                         painted.is_selection_disclosure,
@@ -254,15 +279,12 @@ impl EntityInputHandler for Editor {
                             self.font_size,
                             self.line_height,
                         );
-                    let fallback_align = match alignments
-                        .get(cell_idx)
-                        .copied()
-                        .unwrap_or(crate::markdown::TableAlignment::None)
-                    {
-                        crate::markdown::TableAlignment::Center => TextAlign::Center,
-                        crate::markdown::TableAlignment::Right => TextAlign::Right,
-                        _ => TextAlign::Left,
-                    };
+                    let fallback_align = crate::editor::shaping::table_alignment_to_text_align(
+                        alignments
+                            .get(cell_idx)
+                            .copied()
+                            .unwrap_or(crate::markdown::TableAlignment::None),
+                    );
                     let (cell_bounds, text_align, line_height) = if element_bounds
                         == self.viewport_bounds
                         && let Some(hint) = self
@@ -273,17 +295,35 @@ impl EntityInputHandler for Editor {
                         hint
                     } else {
                         let row_bounds = self.line_screen_bounds(start_pos.line, element_bounds);
-                        let col_w = row_bounds.size.width / (cells.len() as f32);
-                        let pad_x = px(12.0);
-                        let pad_y = px(6.0);
-                        let cell_x = row_bounds.origin.x + col_w * (cell_idx as f32) + pad_x;
-                        let cell_w = (col_w - pad_x * 2.0).max(px(1.0));
-                        let cell_h =
-                            (row_bounds.size.height - pad_y * 2.0).max(fallback_line_height);
+                        let cell_boxes = crate::editor::shaping::compute_table_cell_boxes(
+                            row_bounds.size.width,
+                            cells.len(),
+                        );
+                        let cell_box = cell_boxes[cell_idx];
+                        let is_last_row =
+                            crate::markdown::table::is_last_table_row(&self.buffer, start_pos.line);
+                        let quote_top = parsed
+                            .quote
+                            .filter(|q| q.is_start)
+                            .map_or(px(0.0), |_| crate::editor::shaping::QUOTE_EDGE_PADDING);
+                        let quote_bottom = parsed
+                            .quote
+                            .filter(|q| q.is_end)
+                            .map_or(px(0.0), |_| crate::editor::shaping::QUOTE_EDGE_PADDING);
+                        let (top_pad, cell_h) = crate::editor::shaping::table_row_content_rect(
+                            row_bounds.size.height,
+                            *is_header,
+                            is_last_row,
+                            quote_top,
+                            quote_bottom,
+                            self.font_size,
+                            fallback_line_height,
+                        );
+                        let cell_x = row_bounds.origin.x + cell_box.inner_x;
                         (
                             Bounds::new(
-                                point(cell_x, row_bounds.origin.y + pad_y),
-                                size(cell_w, cell_h),
+                                point(cell_x, row_bounds.origin.y + top_pad),
+                                size(cell_box.inner_width, cell_h),
                             ),
                             fallback_align,
                             fallback_line_height,
@@ -300,36 +340,41 @@ impl EntityInputHandler for Editor {
                     )
                     .with_selection_disclosure(sel_disc)
                     .with_ime_preedit(self.ime_preedit_on_line(start_pos.line));
-                    let wrapped = crate::editor::shaping::shape_spans_with_atoms(
+                    let hovered_link_range = self
+                        .hovered_link
+                        .as_ref()
+                        .filter(|hl| hl.line == start_pos.line)
+                        .map(|hl| hl.col_range);
+                    let shaped = crate::editor::shaping::shape_table_cell_metrics(
                         &cell.spans,
                         scx,
-                        None,
+                        hovered_link_range,
                         font_size,
-                        Some(cell_bounds.size.width),
+                        line_height,
+                        cell_bounds.size.width,
+                        cell_bounds.origin.y,
+                        cell_bounds.size.height,
+                        Some(start_pos.line),
+                        Some(cell_idx),
+                        self.buffer.revision(),
+                        Some(&self.shaped_rows),
                         window.text_system(),
                         &window.text_style(),
-                    )
-                    .and_then(|mut lines| lines.pop())
-                    .map(std::sync::Arc::new);
-                    let visual_lines = wrapped
-                        .as_ref()
-                        .map_or(1, |wl| wl.wrap_boundaries.len() + 1);
-                    let total_text_h = line_height * (visual_lines as f32);
-                    let origin_y = cell_bounds.origin.y
-                        + (cell_bounds.size.height - total_text_h).max(px(0.0)) / 2.0;
+                    );
                     (
                         cell_bounds,
-                        point(cell_bounds.origin.x, origin_y),
+                        point(cell_bounds.origin.x, shaped.origin_y),
                         line_height,
                         text_align,
-                        wrapped,
+                        shaped.wrapped_line,
+                        shaped.row_metrics,
                         is_disclosure_cell,
                         disc_col,
                         sel_disc,
                     )
                 };
 
-                let pos_for_col = |col: usize| {
+                let mut pos_for_col = |col: usize| {
                     if let Some(wl) = wrapped_line.as_ref() {
                         let target_byte =
                             crate::editor::shaping::raw_col_to_visible_byte_with_selection(
@@ -343,51 +388,34 @@ impl EntityInputHandler for Editor {
                         crate::editor::shaping::aligned_position_in_wrapped_line(
                             wl,
                             target_byte,
-                            line_height,
+                            &row_metrics,
                             origin,
                             text_bounds.size.width,
                             text_align,
                         )
-                        .unwrap_or(origin)
+                        .unwrap_or((origin, line_height))
                     } else {
-                        point(
-                            crate::editor::shaping::align_quad_origin_x(
-                                origin.x,
-                                text_bounds.size.width,
-                                px(0.0),
-                                text_align,
+                        (
+                            point(
+                                crate::editor::shaping::align_quad_origin_x(
+                                    origin.x,
+                                    text_bounds.size.width,
+                                    px(0.0),
+                                    text_align,
+                                ),
+                                origin.y,
                             ),
-                            origin.y,
+                            line_height,
                         )
                     }
                 };
-                let start_cursor_pos = pos_for_col(start_pos.col);
-                let width = if !range_utf16.is_empty() {
-                    let end_pos = self.buffer.utf16_offset_to_pos(range_utf16.end);
-                    if end_pos.line == start_pos.line && end_pos.col >= start_pos.col {
-                        let end_cursor_pos = pos_for_col(end_pos.col);
-                        if (end_cursor_pos.y - start_cursor_pos.y).abs() < px(1.0) {
-                            (end_cursor_pos.x - start_cursor_pos.x).abs().max(px(1.5))
-                        } else {
-                            px(1.5)
-                        }
-                    } else {
-                        px(1.5)
-                    }
-                } else {
-                    px(1.5)
-                };
-                let anchor = pos_for_col(anchor_pos.col);
-                return Some(Bounds {
-                    origin: anchor,
-                    size: size(width, line_height),
-                });
+                return Some(range_ime_bounds(&mut pos_for_col));
             }
 
             if element_bounds == self.viewport_bounds
                 && let Some(painted) = self.painted_line_geometry(start_pos.line, is_active_caret)
             {
-                let pos_for_col = |col: usize| {
+                let mut pos_for_col = |col: usize| {
                     let target_byte =
                         crate::editor::shaping::raw_col_to_visible_byte_with_selection(
                             col,
@@ -397,33 +425,24 @@ impl EntityInputHandler for Editor {
                             painted.is_source,
                             painted.is_selection_disclosure,
                         );
-                    painted
+                    let local_pos = painted
                         .wrapped_line
-                        .as_ref()
-                        .and_then(|wl| wl.position_for_index(target_byte, painted.line_height))
-                        .unwrap_or_default()
+                        .as_deref()
+                        .and_then(|wl| painted.row_metrics.position_for_index(wl, target_byte))
+                        .unwrap_or_default();
+                    let row_h = painted
+                        .row_metrics
+                        .row_for_byte(target_byte)
+                        .map_or(painted.line_height, |r| r.height);
+                    (
+                        point(
+                            painted.text_bounds.origin.x + local_pos.x,
+                            painted.text_bounds.origin.y + local_pos.y,
+                        ),
+                        row_h,
+                    )
                 };
-                let start_cursor_pos = pos_for_col(start_pos.col);
-                let width = if !range_utf16.is_empty() {
-                    let end_pos = self.buffer.utf16_offset_to_pos(range_utf16.end);
-                    if end_pos.line == start_pos.line && end_pos.col >= start_pos.col {
-                        (pos_for_col(end_pos.col).x - start_cursor_pos.x)
-                            .abs()
-                            .max(px(1.5))
-                    } else {
-                        px(1.5)
-                    }
-                } else {
-                    px(1.5)
-                };
-                let anchor = pos_for_col(anchor_pos.col);
-                return Some(Bounds {
-                    origin: point(
-                        painted.text_bounds.origin.x + anchor.x,
-                        painted.text_bounds.origin.y + anchor.y,
-                    ),
-                    size: size(width, painted.line_height),
-                });
+                return Some(range_ime_bounds(&mut pos_for_col));
             }
 
             let line_bounds = self.line_screen_bounds(start_pos.line, element_bounds);
@@ -437,53 +456,25 @@ impl EntityInputHandler for Editor {
             let font_size = spec.font_size;
             let line_height = spec.line_height;
 
-            let start_cursor_pos = crate::editor::shaping::calculate_pos_from_col(
-                start_pos.col,
-                parsed,
-                font_size,
-                line_height,
-                wrap_width,
-                scx,
-                window,
-            );
-
-            let width = if !range_utf16.is_empty() {
-                let end_pos = self.buffer.utf16_offset_to_pos(range_utf16.end);
-                if end_pos.line == start_pos.line && end_pos.col >= start_pos.col {
-                    let end_cursor_pos = crate::editor::shaping::calculate_pos_from_col(
-                        end_pos.col,
-                        parsed,
-                        font_size,
-                        line_height,
-                        wrap_width,
-                        scx,
-                        window,
-                    );
-                    (end_cursor_pos.x - start_cursor_pos.x).abs().max(px(1.5))
-                } else {
-                    px(1.5)
-                }
-            } else {
-                px(1.5)
+            let mut pos_for_col = |col: usize| {
+                let (pos, row_h) = crate::editor::shaping::calculate_pos_and_row_height_from_col(
+                    col,
+                    parsed,
+                    font_size,
+                    line_height,
+                    wrap_width,
+                    scx,
+                    window,
+                );
+                (
+                    point(
+                        line_bounds.origin.x + pos.x,
+                        line_bounds.origin.y + pos.y + spec.top_offset,
+                    ),
+                    row_h,
+                )
             };
-
-            let anchor = crate::editor::shaping::calculate_pos_from_col(
-                anchor_pos.col,
-                parsed,
-                font_size,
-                line_height,
-                wrap_width,
-                scx,
-                window,
-            );
-
-            return Some(Bounds {
-                origin: point(
-                    line_bounds.origin.x + anchor.x,
-                    line_bounds.origin.y + anchor.y + spec.top_offset,
-                ),
-                size: size(width, line_height),
-            });
+            return Some(range_ime_bounds(&mut pos_for_col));
         }
 
         None

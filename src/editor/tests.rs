@@ -6382,6 +6382,7 @@ fn test_painted_line_geometry_cache_ignores_zero_height_and_checks_disclosure() 
             text_bounds: Bounds::new(point(px(10.0), px(10.0)), size(px(200.0), px(0.0))),
             line_height: px(24.0),
             wrapped_line: None,
+            row_metrics: crate::editor::shaping::WrappedRowMetrics::empty(px(24.0)),
             is_source: false,
             is_active_caret: false,
             disclosure_col: 0,
@@ -6397,6 +6398,7 @@ fn test_painted_line_geometry_cache_ignores_zero_height_and_checks_disclosure() 
             text_bounds: Bounds::new(point(px(10.0), px(34.0)), size(px(200.0), px(24.0))),
             line_height: px(24.0),
             wrapped_line: None,
+            row_metrics: crate::editor::shaping::WrappedRowMetrics::empty(px(24.0)),
             is_source: false,
             is_active_caret: true,
             disclosure_col: 5,
@@ -6418,6 +6420,7 @@ fn test_painted_line_geometry_cache_ignores_zero_height_and_checks_disclosure() 
             text_bounds: Bounds::new(point(px(10.0), px(60.0)), size(px(200.0), px(24.0))),
             line_height: px(24.0),
             wrapped_line: None,
+            row_metrics: crate::editor::shaping::WrappedRowMetrics::empty(px(24.0)),
             is_source: true,
             is_active_caret: true,
             disclosure_col: 2,
@@ -7008,6 +7011,13 @@ fn table_cell_selection_and_highlight_quads_clip_to_cell_col_range(cx: &mut gpui
             })
             .collect();
 
+        let metrics: Vec<_> = wrapped_cells
+            .iter()
+            .map(|wl| {
+                super::shaping::WrappedRowMetrics::compute(wl, line_height, &[], font_size, false)
+            })
+            .collect();
+
         // Selection spanning from inside cell 0 ("pha") into cell 1 ("beta"), skipping cell 2.
         let sel = Selection {
             anchor: Position::new(SourceLine::new(0), cells[0].col_range.0 + 2),
@@ -7026,10 +7036,10 @@ fn table_cell_selection_and_highlight_quads_clip_to_cell_col_range(cx: &mut gpui
             false,
             false,
             &wrapped_cells[0],
+            &metrics[0],
             origin,
             TextAlign::Left,
             align_bounds_width,
-            line_height,
         );
         assert_eq!(q0.len(), 1);
         assert!(q0[0].origin.x > origin.x);
@@ -7047,10 +7057,10 @@ fn table_cell_selection_and_highlight_quads_clip_to_cell_col_range(cx: &mut gpui
             false,
             false,
             &wrapped_cells[1],
+            &metrics[1],
             origin,
             TextAlign::Left,
             align_bounds_width,
-            line_height,
         );
         assert_eq!(q1.len(), 1);
         assert!((f32::from(q1[0].origin.x) - f32::from(origin.x)).abs() < 0.5);
@@ -7068,10 +7078,10 @@ fn table_cell_selection_and_highlight_quads_clip_to_cell_col_range(cx: &mut gpui
             false,
             false,
             &wrapped_cells[2],
+            &metrics[2],
             origin,
             TextAlign::Left,
             align_bounds_width,
-            line_height,
         );
         assert!(q2.is_empty());
 
@@ -7098,10 +7108,10 @@ fn table_cell_selection_and_highlight_quads_clip_to_cell_col_range(cx: &mut gpui
             false,
             false,
             &wrapped_cells[0],
+            &metrics[0],
             origin,
             TextAlign::Left,
             align_bounds_width,
-            line_height,
             &DEFAULT_THEME,
         );
         assert_eq!(h0.len(), 1);
@@ -7118,10 +7128,10 @@ fn table_cell_selection_and_highlight_quads_clip_to_cell_col_range(cx: &mut gpui
             false,
             false,
             &wrapped_cells[1],
+            &metrics[1],
             origin,
             TextAlign::Left,
             align_bounds_width,
-            line_height,
             &DEFAULT_THEME,
         );
         assert_eq!(h1.len(), 2);
@@ -7140,10 +7150,10 @@ fn table_cell_selection_and_highlight_quads_clip_to_cell_col_range(cx: &mut gpui
             false,
             false,
             &wrapped_cells[2],
+            &metrics[2],
             origin,
             TextAlign::Left,
             align_bounds_width,
-            line_height,
             &DEFAULT_THEME,
         );
         assert!(h2.is_empty());
@@ -8483,14 +8493,21 @@ fn inline_math_atoms_wrap_atomically_and_render_at_consistent_scale(cx: &mut gpu
 
             let font_size = px(ed.font_size);
             let line_height = painted.line_height;
+            let row_metrics = crate::editor::shaping::WrappedRowMetrics::compute(
+                wrapped,
+                line_height,
+                &math_runs,
+                font_size,
+                false,
+            );
             let paints = math_paints_for_row(
                 &math_runs,
                 wrapped,
+                &row_metrics,
                 painted.text_bounds.origin,
-                px(0.0),
                 painted.text_bounds.size.width,
+                gpui::TextAlign::Left,
                 font_size,
-                line_height,
                 gpui::black(),
                 false,
             );
@@ -8569,14 +8586,21 @@ fn inline_math_atoms_wrap_atomically_and_render_at_consistent_scale(cx: &mut gpu
                     < 0.05
             );
 
+            let tight_metrics = crate::editor::shaping::WrappedRowMetrics::compute(
+                tight_wrapped,
+                line_height,
+                &math_runs,
+                font_size,
+                false,
+            );
             let tight_paints = math_paints_for_row(
                 &math_runs,
                 tight_wrapped,
+                &tight_metrics,
                 point(px(0.0), px(0.0)),
-                px(0.0),
                 tight_wrap,
+                gpui::TextAlign::Left,
                 font_size,
-                line_height,
                 gpui::black(),
                 false,
             );
@@ -8586,6 +8610,535 @@ fn inline_math_atoms_wrap_atomically_and_render_at_consistent_scale(cx: &mut gpu
                 tight_paints[1].bounds.size,
                 math_render_size(&math_runs[1].0.rendered, font_size)
             );
+        });
+    });
+}
+
+#[gpui::test]
+fn table_inline_styles_click_and_link_hit_testing_match_painted_geometry(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::buffer::{Position, TextBuffer};
+    use crate::config::AppConfig;
+    use crate::editor::Editor;
+    use crate::editor::shaping::{
+        TableLayoutInfo, calculate_table_cell_col_from_point, raw_col_to_visible_byte_with_selection,
+    };
+    use crate::markdown::BlockKind;
+    use crate::theme::{DEFAULT_THEME, ThemeManager};
+    use gpui::{point, px, size};
+
+    let config = AppConfig::default();
+    let theme_manager = ThemeManager::from_config(&config);
+    cx.update(|cx| {
+        cx.set_global(theme_manager);
+        cx.set_global(config);
+    });
+
+    let doc = concat!(
+        "Intro\n",
+        "| 左列 | 中列 | 右列 |\n",
+        "| :--- | :---: | ---: |\n",
+        "| **bold** plain | 前缀 **加粗内容** 与 *斜体内容* 和 `code` 以及 [链接文字](https://example.org) 用来触发多行换行对齐验证 | **right** end |\n",
+    );
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(doc, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(0), 0));
+        window.focus(&ed.focus_handle, cx);
+        ed
+    });
+    cx.simulate_resize(size(px(720.0), px(500.0)));
+    cx.run_until_parked();
+
+    let row3 = SourceLine::new(3);
+    let cells = editor.read_with(cx, |ed, _| {
+        let layout = ed.layout_snapshot();
+        let parsed = layout.parsed_lines.row(row3.index()).unwrap();
+        match &parsed.kind {
+            BlockKind::Table { cells, .. } => cells.clone(),
+            other => panic!("expected table row, got {other:?}"),
+        }
+    });
+
+    // Helper: click screen coordinate of a known raw column inside a painted cell and assert exact round-trip.
+    let assert_click_col = |ed: &Editor,
+                            window: &mut gpui::Window,
+                            cell_idx: usize,
+                            is_disclosure_cell: bool,
+                            raw_col: usize| {
+        let cell = &cells[cell_idx];
+        let painted = ed
+            .painted_cell_geometry(row3, cell_idx, is_disclosure_cell)
+            .expect("painted cell geometry");
+        let wl = painted.wrapped_line.as_deref().expect("wrapped cell line");
+        let vis_byte = raw_col_to_visible_byte_with_selection(
+            raw_col,
+            &cell.spans,
+            painted.is_disclosure_cell,
+            painted.disclosure_col,
+            false,
+            painted.is_selection_disclosure,
+        );
+        let (pt, row_h) = painted
+            .row_metrics
+            .aligned_position_for_index(
+                wl,
+                vis_byte,
+                painted.origin,
+                painted.text_bounds.size.width,
+                painted.text_align,
+            )
+            .expect("aligned position for byte");
+        let click = point(pt.x + px(0.5), pt.y + row_h * 0.5);
+        let hit = ed.find_pos_for_mouse_point(click, window);
+        assert_eq!(
+            hit,
+            Position::new(row3, raw_col),
+            "cell {cell_idx} (disclosure={is_disclosure_cell}) click at {click:?} missed col {raw_col}"
+        );
+    };
+
+    // 1. Inactive row: markers (`**`, `*`, `` ` ``, `[...]`) are collapsed on screen.
+    //    Clicking glyphs in cell 0 (`plain`), wrapped centered cell 1, and right-aligned cell 2
+    //    must match the collapsed painted layout instead of expanding `col_range.0`.
+    let c0_plain_o = cells[0].col_range.0 + "**bold** pl".chars().count();
+    let c1_after_bold = cells[1].col_range.0 + "前缀 **加粗内容** 与 *斜".chars().count();
+    let c1_link_mid = cells[1].col_range.0
+        + "前缀 **加粗内容** 与 *斜体内容* 和 `code` 以及 [链"
+            .chars()
+            .count();
+    let c2_end_n = cells[2].col_range.0 + "**right** en".chars().count();
+
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            assert_click_col(ed, window, 0, false, c0_plain_o);
+            assert_click_col(ed, window, 1, false, c1_after_bold);
+            assert_click_col(ed, window, 1, false, c1_link_mid);
+            assert_click_col(ed, window, 2, false, c2_end_n);
+
+            // Hovering the centered wrapped link hits; hovering flush-left empty margin does not.
+            let c1 = ed
+                .painted_cell_geometry(row3, 1, false)
+                .expect("cell 1 painted");
+            let wl1 = c1.wrapped_line.as_deref().unwrap();
+            assert!(
+                c1.row_metrics.row_count() >= 2,
+                "cell 1 must wrap across multiple rows to test per-row alignment"
+            );
+            let link_byte = raw_col_to_visible_byte_with_selection(
+                c1_link_mid,
+                &cells[1].spans,
+                false,
+                0,
+                false,
+                false,
+            );
+            let (link_pt, link_row_h) = c1
+                .row_metrics
+                .aligned_position_for_index(
+                    wl1,
+                    link_byte,
+                    c1.origin,
+                    c1.text_bounds.size.width,
+                    c1.text_align,
+                )
+                .unwrap();
+            let hovered = ed
+                .get_link_at_point(point(link_pt.x + px(2.0), link_pt.y + link_row_h * 0.5), window)
+                .expect("link in wrapped centered table cell must hover");
+            assert_eq!(hovered.url, "https://example.org");
+            let link_row = c1.row_metrics.row_for_byte(link_byte).unwrap();
+            let link_row_ox = c1.row_metrics.row_origin_x(
+                c1.origin.x,
+                c1.text_bounds.size.width,
+                link_row,
+                c1.text_align,
+            );
+            if link_row_ox > c1.origin.x + px(6.0) {
+                assert!(
+                    ed.get_link_at_point(
+                        point(c1.origin.x + px(1.0), link_pt.y + link_row_h * 0.5),
+                        window
+                    )
+                    .is_none(),
+                    "empty left gutter of centered wrapped row must not trigger link hover"
+                );
+            }
+
+            // Fallback helper honors `is_disclosure_line = false` (does not expand `**bold**`).
+            let vp = ed.viewport_bounds_val();
+            let row_bounds = ed.line_screen_bounds(row3, vp);
+            let c0 = ed.painted_cell_geometry(row3, 0, false).unwrap();
+            let wl0 = c0.wrapped_line.as_deref().unwrap();
+            let vis_plain_o = raw_col_to_visible_byte_with_selection(
+                c0_plain_o,
+                &cells[0].spans,
+                false,
+                0,
+                false,
+                false,
+            );
+            let (plain_pt, plain_row_h) = c0
+                .row_metrics
+                .aligned_position_for_index(
+                    wl0,
+                    vis_plain_o,
+                    c0.origin,
+                    c0.text_bounds.size.width,
+                    c0.text_align,
+                )
+                .unwrap();
+            let table_info = TableLayoutInfo {
+                row_w: row_bounds.size.width,
+                row_h: row_bounds.size.height,
+                cells: &cells,
+                alignments: &[
+                    crate::markdown::TableAlignment::Left,
+                    crate::markdown::TableAlignment::Center,
+                    crate::markdown::TableAlignment::Right,
+                ],
+                is_header: false,
+                is_last_row: true,
+                quote_top_padding: px(0.0),
+                quote_bottom_padding: px(0.0),
+                base_font_size: ed.font_size,
+                line_height: ed.line_height,
+                is_disclosure_line: false,
+                disclosure_col: 0,
+                is_selection_disclosure: false,
+                ime_preedit_cols: None,
+                hovered_link_range: None,
+            };
+            let rel_click = point(
+                plain_pt.x + px(0.5) - row_bounds.origin.x,
+                plain_pt.y + plain_row_h * 0.5 - row_bounds.origin.y,
+            );
+            assert_eq!(
+                calculate_table_cell_col_from_point(rel_click, table_info, &DEFAULT_THEME, window),
+                c0_plain_o
+            );
+        });
+    });
+
+    // 2. Active row with cursor inside cell 0's `plain` (so `**bold**` stays collapsed)
+    //    AND cursor inside cell 1's `**加粗内容**` (so only that group is disclosed).
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            ed.buffer_mut()
+                .set_cursor(Position::new(row3, c0_plain_o));
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        editor.update(cx, |ed, _| {
+            let c0_bold_l = cells[0].col_range.0 + "**bo".chars().count();
+            assert_click_col(ed, window, 0, true, c0_bold_l);
+            // Keyboard nav X matches painted cell X.
+            let c0 = ed.painted_cell_geometry(row3, 0, true).unwrap();
+            let vp = ed.viewport_bounds_val();
+            let container_x = vp.origin.x + (vp.size.width - ed.content_width(vp.size.width)).max(px(0.0)) / 2.0;
+            let expected_x = c0
+                .row_metrics
+                .aligned_position_for_index(
+                    c0.wrapped_line.as_deref().unwrap(),
+                    raw_col_to_visible_byte_with_selection(c0_plain_o, &cells[0].spans, true, c0_plain_o, false, false),
+                    c0.origin,
+                    c0.text_bounds.size.width,
+                    c0.text_align,
+                )
+                .unwrap()
+                .0
+                .x
+                - container_x;
+            assert!((f32::from(ed.get_pixel_x_for_col(Position::new(row3, c0_plain_o), window)) - f32::from(expected_x)).abs() < 0.5);
+        });
+    });
+
+    let c1_in_bold = cells[1].col_range.0 + "前缀 **加".chars().count();
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            ed.buffer_mut()
+                .set_cursor(Position::new(row3, c1_in_bold));
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        editor.update(cx, |ed, _| {
+            assert_click_col(ed, window, 1, true, c1_after_bold);
+            assert_click_col(ed, window, 1, true, c1_link_mid);
+        });
+    });
+}
+
+#[gpui::test]
+fn table_inline_math_aligns_per_row_and_matches_baseline_without_overlap(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::buffer::{Position, TextBuffer};
+    use crate::config::AppConfig;
+    use crate::editor::Editor;
+    use crate::editor::shaping::{
+        collect_math_runs, math_paints_for_row, table_cell_font_metrics_for,
+    };
+    use crate::markdown::BlockKind;
+    use crate::theme::ThemeManager;
+    use gpui::{px, size};
+
+    let config = AppConfig::default();
+    let theme_manager = ThemeManager::from_config(&config);
+    cx.update(|cx| {
+        cx.set_global(theme_manager);
+        cx.set_global(config);
+    });
+
+    let doc = concat!(
+        "Top\n",
+        "| 左列 | 中列 | 右列 |\n",
+        "| :--- | :---: | ---: |\n",
+        "| 值 $x^2$ 与 $x_i$ 及 $\\frac{1}{2}$ | 这里有一段比较长的居中文本用来触发自动换行并在后续行展示公式 $\\frac{a+b}{c+d}$ 与 $p = 0.4$ 结尾。 | 结果 $\\frac{\\sum_{i=1}^n x_i^2}{\\prod_{j=1}^m y_j}$ |\n",
+    );
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(doc, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(0), 0));
+        window.focus(&ed.focus_handle, cx);
+        ed
+    });
+    cx.simulate_resize(size(px(720.0), px(500.0)));
+    cx.run_until_parked();
+
+    let row3 = SourceLine::new(3);
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            let layout = ed.layout_snapshot();
+            let parsed = layout.parsed_lines.row(row3.index()).unwrap();
+            let BlockKind::Table { cells, .. } = &parsed.kind else {
+                panic!("expected table row");
+            };
+            let (cell_font_size, base_cell_lh) =
+                table_cell_font_metrics_for(false, ed.font_size, ed.line_height);
+
+            for (c_idx, cell) in cells.iter().enumerate() {
+                let painted = ed
+                    .painted_cell_geometry(row3, c_idx, false)
+                    .expect("painted table cell");
+                let wl = painted.wrapped_line.as_deref().unwrap();
+                let math_runs = collect_math_runs(&cell.spans, false, 0, false, false);
+                assert!(!math_runs.is_empty());
+
+                // Visual rows never overlap vertically.
+                let rows = painted.row_metrics.rows();
+                for pair in rows.windows(2) {
+                    assert!(
+                        f32::from(pair[0].y_offset + pair[0].height - pair[1].y_offset).abs() < 0.01
+                    );
+                }
+
+                let paints = math_paints_for_row(
+                    &math_runs,
+                    wl,
+                    &painted.row_metrics,
+                    painted.origin,
+                    painted.text_bounds.size.width,
+                    painted.text_align,
+                    cell_font_size,
+                    gpui::black(),
+                    false,
+                );
+                assert_eq!(paints.len(), math_runs.len());
+
+                for ((math, range), paint) in math_runs.iter().zip(paints.iter()) {
+                    let row = painted.row_metrics.row_for_byte(range.start).unwrap();
+                    let scale = f32::from(cell_font_size) * crate::math::MATH_SCALE / 1000.0;
+                    let math_ascent = px(math.rendered.ascent_milli_em as f32 * scale)
+                        .min(paint.bounds.size.height);
+                    let expected_baseline =
+                        painted.origin.y + row.y_offset + row.baseline_offset_y;
+                    let actual_baseline = paint.bounds.origin.y + math_ascent;
+                    assert!(
+                        (f32::from(actual_baseline) - f32::from(expected_baseline)).abs() < 0.05,
+                        "cell {c_idx} formula `{}` baseline mismatch: got {actual_baseline:?}, expected {expected_baseline:?}",
+                        math.tex
+                    );
+                    assert!(
+                        paint.bounds.origin.y >= painted.origin.y + row.y_offset - px(0.05)
+                            && paint.bounds.bottom()
+                                <= painted.origin.y + row.y_offset + row.height + px(0.05),
+                        "cell {c_idx} formula `{}` overflows its visual row",
+                        math.tex
+                    );
+
+                    // Verify per-row horizontal alignment matches the visual row, not unwrapped width.
+                    let expected_row_ox = painted.row_metrics.row_origin_x(
+                        painted.origin.x,
+                        painted.text_bounds.size.width,
+                        row,
+                        painted.text_align,
+                    );
+                    let expected_x =
+                        expected_row_ox + wl.unwrapped_layout.x_for_index(range.start) - row.x_start;
+                    assert!(
+                        (f32::from(paint.bounds.origin.x) - f32::from(expected_x)).abs() < 0.05,
+                        "cell {c_idx} formula `{}` x mismatch: got {:?}, expected {expected_x:?}",
+                        math.tex,
+                        paint.bounds.origin.x
+                    );
+                }
+
+                if c_idx == 1 {
+                    assert!(rows.len() >= 2, "centered formula cell must wrap");
+                    let formula_rows: Vec<_> = math_runs
+                        .iter()
+                        .map(|(_, r)| painted.row_metrics.row_for_byte(r.start).unwrap().row_idx)
+                        .collect();
+                    // Any wrapped row without math must keep base_cell_lh (no bloated uniform expansion).
+                    for row in rows {
+                        if !formula_rows.contains(&row.row_idx) {
+                            assert_eq!(row.height, base_cell_lh);
+                        }
+                    }
+                    // Centered wrapped row starts strictly right of cell left edge when narrower than cell.
+                    let wrapped_formula_row = painted
+                        .row_metrics
+                        .row_for_byte(math_runs[0].1.start)
+                        .unwrap();
+                    if wrapped_formula_row.width < painted.text_bounds.size.width - px(4.0) {
+                        assert!(
+                            paints[0].bounds.origin.x
+                                > painted.origin.x
+                                    + wl.unwrapped_layout.x_for_index(math_runs[0].1.start)
+                                    - wrapped_formula_row.x_start
+                        );
+                    }
+                    // Clicking right half of a formula returns `group_range.1`.
+                    let first_paint = &paints[0];
+                    let right_half = gpui::point(
+                        first_paint.bounds.right() - px(1.0),
+                        first_paint.bounds.origin.y + first_paint.bounds.size.height * 0.5,
+                    );
+                    let hit = ed.find_pos_for_mouse_point(right_half, window);
+                    let math_span = cell
+                        .spans
+                        .iter()
+                        .find(|s| s.math.as_ref().is_some_and(|m| m.tex == math_runs[0].0.tex))
+                        .unwrap();
+                    assert_eq!(hit, Position::new(row3, math_span.group_range.1));
+                }
+            }
+
+            // Unpainted fallback navigation on the centered wrapped formula cell must match
+            // painted results (same `math_runs`, `WrappedRowMetrics`, and per-row alignment).
+            let c1_pos = Position::new(row3, cells[1].col_range.1);
+            let painted_goal_x = ed.get_pixel_x_for_col(c1_pos, window);
+            let painted_v_info = ed.get_visual_line_info(c1_pos, window);
+            let painted_col = ed.get_col_for_pixel_coords(row3, painted_goal_x, painted_v_info.0, window);
+            ed.painted_lines.borrow_mut().clear();
+            let fallback_goal_x = ed.get_pixel_x_for_col(c1_pos, window);
+            let fallback_v_info = ed.get_visual_line_info(c1_pos, window);
+            let fallback_col = ed.get_col_for_pixel_coords(row3, fallback_goal_x, fallback_v_info.0, window);
+            assert_eq!(fallback_v_info, painted_v_info);
+            assert!(
+                (f32::from(fallback_goal_x) - f32::from(painted_goal_x)).abs() < 1.5,
+                "fallback goal_x {fallback_goal_x:?} drifted from painted {painted_goal_x:?}"
+            );
+            assert_eq!(fallback_col, painted_col);
+        });
+    });
+}
+
+#[gpui::test]
+fn wrapped_paragraph_tall_inline_math_expands_only_formula_row(cx: &mut gpui::TestAppContext) {
+    use crate::buffer::{Position, TextBuffer};
+    use crate::config::AppConfig;
+    use crate::editor::Editor;
+    use crate::editor::shaping::{collect_math_runs, math_paints_for_row};
+    use crate::markdown::MarkdownScanner;
+    use crate::theme::ThemeManager;
+    use gpui::{px, size};
+
+    let config = AppConfig::default();
+    let theme_manager = ThemeManager::from_config(&config);
+    cx.update(|cx| {
+        cx.set_global(theme_manager);
+        cx.set_global(config);
+    });
+
+    let paragraph = r"Prefix text that wraps across several lines before showing the tall formula $\frac{\sum_{i=1}^n x_i^2}{\prod_{j=1}^m y_j}$ followed by more plain trailing words to keep wrapping on subsequent visual rows.";
+    let doc = format!("{paragraph}\n\nAfter\n");
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(2), 0));
+        window.focus(&ed.focus_handle, cx);
+        ed
+    });
+    cx.simulate_resize(size(px(360.0), px(500.0)));
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, _| {
+            let line = SourceLine::new(0);
+            let painted = ed
+                .painted_line_geometry(line, false)
+                .expect("painted paragraph geometry");
+            let wl = painted.wrapped_line.as_deref().unwrap();
+            let parsed = MarkdownScanner::scan_source(&[paragraph.to_string()]);
+            let math_runs = collect_math_runs(&parsed[0].spans, false, 0, false, false);
+            assert_eq!(math_runs.len(), 1);
+            let rows = painted.row_metrics.rows();
+            assert!(rows.len() >= 3, "expected at least 3 wrapped rows");
+            let formula_row_idx = painted
+                .row_metrics
+                .row_for_byte(math_runs[0].1.start)
+                .unwrap()
+                .row_idx;
+            assert!(rows[formula_row_idx].height > painted.line_height);
+            for row in rows {
+                if row.row_idx != formula_row_idx {
+                    assert_eq!(
+                        row.height, painted.line_height,
+                        "non-formula row {} must not inherit tall formula height",
+                        row.row_idx
+                    );
+                }
+            }
+            let paints = math_paints_for_row(
+                &math_runs,
+                wl,
+                &painted.row_metrics,
+                painted.text_bounds.origin,
+                painted.text_bounds.size.width,
+                gpui::TextAlign::Left,
+                px(ed.font_size),
+                gpui::black(),
+                false,
+            );
+            let row = &rows[formula_row_idx];
+            assert!(
+                paints[0].bounds.origin.y >= painted.text_bounds.origin.y + row.y_offset - px(0.05)
+                    && paints[0].bounds.bottom()
+                        <= painted.text_bounds.origin.y + row.y_offset + row.height + px(0.05)
+            );
+
+            // Unpainted fallback navigation on the row below the tall formula must still hit
+            // that visual row rather than using uniform `line_height * visual_line_idx`.
+            let after_row_idx = (formula_row_idx + 1).min(rows.len() - 1);
+            let after_row = &rows[after_row_idx];
+            let target_x = painted.text_bounds.origin.x + px(24.0);
+            let expected_col = ed.find_pos_for_mouse_point(
+                gpui::point(
+                    target_x,
+                    painted.text_bounds.origin.y + after_row.y_offset + after_row.height * 0.5,
+                ),
+                window,
+            );
+            ed.painted_lines.borrow_mut().clear();
+            let fallback_col = ed.get_col_for_pixel_coords(
+                line,
+                px(24.0),
+                after_row_idx,
+                window,
+            );
+            assert_eq!(fallback_col, expected_col.col);
         });
     });
 }
@@ -9386,5 +9939,334 @@ fn test_scroll_to_line_top_converges_across_unmeasured_lazy_lines(cx: &mut gpui:
             line_top,
             ed.scroll.current_scroll_top
         );
+    });
+}
+
+#[gpui::test]
+fn soft_wrap_boundary_positions_caret_ime_and_navigation_on_next_row(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::buffer::{Position, TextBuffer};
+    use crate::config::AppConfig;
+    use crate::editor::Editor;
+    use crate::editor::shaping::collect_math_runs;
+    use crate::markdown::{BlockKind, MarkdownScanner};
+    use crate::theme::ThemeManager;
+    use gpui::{EntityInputHandler, TextAlign, point, px, size};
+
+    let config = AppConfig::default();
+    let theme_manager = ThemeManager::from_config(&config);
+    cx.update(|cx| {
+        cx.set_global(theme_manager);
+        cx.set_global(config);
+    });
+
+    // Case A: plain soft-wrapped prose — caret, IME (cached & unpainted), click, and
+    // ArrowDown/ArrowUp at goal_x = 0 must all attribute the wrap boundary to row 1.
+    let prose = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+    let doc = format!("{prose}\nAfter\n");
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&doc, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(0), 0));
+        window.focus(&ed.focus_handle, cx);
+        ed
+    });
+    cx.simulate_resize(size(px(300.0), px(500.0)));
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        editor.update(cx, |ed, cx| {
+            let line = SourceLine::new(0);
+            let painted = ed
+                .painted_line_geometry(line, true)
+                .expect("painted prose geometry");
+            let wl = painted.wrapped_line.as_deref().unwrap();
+            assert!(
+                wl.wrap_boundaries.len() >= 2,
+                "expected at least 3 visual rows, got {}",
+                wl.wrap_boundaries.len() + 1
+            );
+            let b0 = wl.wrap_boundaries[0];
+            let boundary_byte = wl.unwrapped_layout.runs[b0.run_ix].glyphs[b0.glyph_ix].index;
+            let boundary_col = prose[..boundary_byte].chars().count();
+            let boundary_pos = Position::new(line, boundary_col);
+            let rows = painted.row_metrics.rows();
+            assert_eq!(rows[1].byte_start, boundary_byte);
+            assert_eq!(
+                painted.row_metrics.row_for_byte(boundary_byte).unwrap().row_idx,
+                1
+            );
+
+            let (caret_pt, caret_h) = painted
+                .row_metrics
+                .aligned_position_for_index(
+                    wl,
+                    boundary_byte,
+                    painted.text_bounds.origin,
+                    painted.text_bounds.size.width,
+                    TextAlign::Left,
+                )
+                .unwrap();
+            assert_eq!(caret_pt.x, painted.text_bounds.origin.x);
+            assert_eq!(caret_pt.y, painted.text_bounds.origin.y + rows[1].y_offset);
+            assert_eq!(caret_h, rows[1].height);
+
+            // Clicking the start of row 1 hits boundary_col and stays on row 1.
+            let click_row1_start = point(
+                painted.text_bounds.origin.x + px(0.5),
+                painted.text_bounds.origin.y + rows[1].y_offset + rows[1].height * 0.5,
+            );
+            assert_eq!(ed.find_pos_for_mouse_point(click_row1_start, window), boundary_pos);
+
+            // Cached navigation and IME bounds at the exact soft-wrap boundary.
+            ed.buffer_mut().set_cursor(boundary_pos);
+            let cached_v_info = ed.get_visual_line_info(boundary_pos, window);
+            assert_eq!(cached_v_info, (1, rows.len()));
+            let cached_x = ed.get_pixel_x_for_col(boundary_pos, window);
+            let expected_row1_x = ed.get_pixel_x_for_col(Position::new(line, 0), window);
+            assert!(
+                (f32::from(cached_x) - f32::from(expected_row1_x)).abs() < 0.5,
+                "boundary x {cached_x:?} should match row start {expected_row1_x:?}"
+            );
+            let cached_ime = ed
+                .bounds_for_range(0..0, ed.viewport_bounds, window, cx)
+                .unwrap();
+            assert_eq!(cached_ime.origin.x, caret_pt.x);
+            assert_eq!(cached_ime.origin.y, caret_pt.y);
+            assert_eq!(cached_ime.size.height, rows[1].height);
+
+            // Cross-row IME width guard on cached prose (spanning row 0 -> row 1).
+            let cross_row_cached = ed
+                .bounds_for_range(
+                    (boundary_col - 2)..(boundary_col + 2),
+                    ed.viewport_bounds,
+                    window,
+                    cx,
+                )
+                .unwrap();
+            assert_eq!(cross_row_cached.size.width, px(1.5));
+            assert_eq!(cross_row_cached.size.height, rows[0].height);
+
+            // Unpainted fallback matches cached row ownership and cross-row width guard.
+            ed.painted_lines.borrow_mut().clear();
+            let fallback_v_info = ed.get_visual_line_info(boundary_pos, window);
+            assert_eq!(fallback_v_info, cached_v_info);
+            let fallback_ime = ed
+                .bounds_for_range(0..0, ed.viewport_bounds, window, cx)
+                .unwrap();
+            assert!((f32::from(fallback_ime.origin.y) - f32::from(caret_pt.y)).abs() < 0.5);
+            assert_eq!(fallback_ime.size.height, rows[1].height);
+            let cross_row_fallback = ed
+                .bounds_for_range(
+                    (boundary_col - 2)..(boundary_col + 2),
+                    ed.viewport_bounds,
+                    window,
+                    cx,
+                )
+                .unwrap();
+            assert_eq!(cross_row_fallback.size.width, px(1.5));
+            assert_eq!(cross_row_fallback.size.height, rows[0].height);
+
+            // ArrowDown from col 0 must advance to row 1 (boundary_col) and then to row 2
+            // instead of getting trapped on row 0; ArrowUp from boundary_col returns to row 0.
+            ed.buffer_mut().set_cursor(Position::new(line, 0));
+            ed.pixel_column_goal = None;
+            ed.move_down(false, window);
+            let after_down1 = ed.cursor_pos();
+            assert_eq!(after_down1, boundary_pos);
+            assert_eq!(ed.get_visual_line_info(after_down1, window).0, 1);
+            ed.move_down(false, window);
+            let after_down2 = ed.cursor_pos();
+            assert_eq!(ed.get_visual_line_info(after_down2, window).0, 2);
+
+            ed.buffer_mut().set_cursor(boundary_pos);
+            ed.pixel_column_goal = None;
+            ed.move_up(false, window);
+            assert_eq!(ed.get_visual_line_info(ed.cursor_pos(), window).0, 0);
+        });
+    });
+
+    // Case B: prose where a tall inline formula sits right at a soft-wrap boundary.
+    // Caret placed right before the formula must land on the formula's taller row (row 1),
+    // and unpainted prose IME bounds on a taller non-disclosed formula row must use that row's height.
+    let math_line =
+        r"Prefix words before inline formula $\frac{\sum_{i=1}^n x_i^2}{\prod_{j=1}^m y_j}$ tail";
+    let math_doc = format!("{math_line}\n\nAfter\n");
+    let (math_ed, cx_math) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&math_doc, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(2), 0));
+        window.focus(&ed.focus_handle, cx);
+        ed
+    });
+    cx_math.simulate_resize(size(px(900.0), px(500.0)));
+    cx_math.run_until_parked();
+
+    let (formula_start_x, formula_end_x) = cx_math.update(|_, cx| {
+        math_ed.read_with(cx, |ed, _| {
+            let painted = ed
+                .painted_line_geometry(SourceLine::new(0), false)
+                .expect("unwrapped math line");
+            let wl = painted.wrapped_line.as_deref().unwrap();
+            let parsed = MarkdownScanner::scan_source(&[math_line.to_string()]);
+            let math_runs = collect_math_runs(&parsed[0].spans, false, 0, false, false);
+            assert_eq!(math_runs.len(), 1);
+            let range = &math_runs[0].1;
+            (
+                wl.unwrapped_layout.x_for_index(range.start),
+                wl.unwrapped_layout.x_for_index(range.end),
+            )
+        })
+    });
+    let desired_avail = formula_start_x + (formula_end_x - formula_start_x) * 0.5;
+    let mut win_w = px(900.0);
+    for _ in 0..4 {
+        let actual_avail = cx_math.update(|_, cx| {
+            math_ed.read_with(cx, |ed, _| {
+                ed.painted_line_geometry(SourceLine::new(0), false)
+                    .expect("math line geometry")
+                    .text_bounds
+                    .size
+                    .width
+            })
+        });
+        let delta = desired_avail - actual_avail;
+        if delta.abs() < px(1.0) {
+            break;
+        }
+        win_w = (win_w + delta).max(px(200.0));
+        cx_math.simulate_resize(size(win_w, px(500.0)));
+        cx_math.run_until_parked();
+    }
+
+    cx_math.update(|window, cx| {
+        math_ed.update(cx, |ed, cx| {
+            let line = SourceLine::new(0);
+            let painted = ed
+                .painted_line_geometry(line, false)
+                .expect("wrapped math line");
+            let wl = painted.wrapped_line.as_deref().unwrap();
+            let parsed = MarkdownScanner::scan_source(&[math_line.to_string()]);
+            let math_runs = collect_math_runs(&parsed[0].spans, false, 0, false, false);
+            let formula_byte = math_runs[0].1.start;
+            assert!(!wl.wrap_boundaries.is_empty(), "expected formula line to wrap");
+            let b0 = wl.wrap_boundaries[0];
+            let wrap_byte = wl.unwrapped_layout.runs[b0.run_ix].glyphs[b0.glyph_ix].index;
+            assert_eq!(
+                wrap_byte, formula_byte,
+                "expected soft-wrap boundary directly before the inline formula"
+            );
+            let rows = painted.row_metrics.rows();
+            assert!(rows[1].height > painted.line_height);
+            assert_eq!(
+                painted.row_metrics.row_for_byte(formula_byte).unwrap().row_idx,
+                1
+            );
+            let (caret_pt, caret_h) = painted
+                .row_metrics
+                .aligned_position_for_index(
+                    wl,
+                    formula_byte,
+                    painted.text_bounds.origin,
+                    painted.text_bounds.size.width,
+                    TextAlign::Left,
+                )
+                .unwrap();
+            assert_eq!(caret_pt.y, painted.text_bounds.origin.y + rows[1].y_offset);
+            assert_eq!(caret_h, rows[1].height);
+
+            // Unpainted prose IME fallback must use the formula row's taller height (not base line_height).
+            let end_col = math_line.chars().count();
+            ed.buffer_mut().set_cursor(Position::new(line, end_col));
+            let painted_end_ime = ed
+                .bounds_for_range(0..0, ed.viewport_bounds, window, cx)
+                .unwrap();
+            assert!(painted_end_ime.size.height > painted.line_height);
+            ed.painted_lines.borrow_mut().clear();
+            let fallback_ime = ed
+                .bounds_for_range(0..0, ed.viewport_bounds, window, cx)
+                .unwrap();
+            assert_eq!(fallback_ime.size.height, painted_end_ime.size.height);
+            assert!(
+                (f32::from(fallback_ime.origin.y) - f32::from(painted_end_ime.origin.y)).abs()
+                    < 0.5
+            );
+        });
+    });
+
+    // Case C: table cell soft-wrap boundary aligns caret, IME, and navigation on row 1.
+    let table_doc = "| L | Center Cell | R |\n| :--- | :---: | ---: |\n| a | one two three four five six seven eight nine | b |\n\nAfter\n";
+    let (table_ed, cx_table) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(table_doc, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(4), 0));
+        window.focus(&ed.focus_handle, cx);
+        ed
+    });
+    cx_table.simulate_resize(size(px(360.0), px(500.0)));
+    cx_table.run_until_parked();
+
+    cx_table.update(|window, cx| {
+        table_ed.update(cx, |ed, cx| {
+            let row2 = SourceLine::new(2);
+            let layout = ed.layout_snapshot();
+            let parsed = layout.parsed_lines.row(row2.index()).unwrap();
+            let BlockKind::Table { cells, .. } = &parsed.kind else {
+                panic!("expected table row");
+            };
+            let cell = &cells[1];
+            let cell_text = ed
+                .buffer()
+                .line_text(row2)
+                .unwrap()
+                .chars()
+                .skip(cell.col_range.0)
+                .take(cell.col_range.1 - cell.col_range.0)
+                .collect::<String>();
+            let painted = ed
+                .painted_cell_geometry(row2, 1, false)
+                .expect("painted table cell");
+            let wl = painted.wrapped_line.as_deref().unwrap();
+            assert!(!wl.wrap_boundaries.is_empty(), "table cell must wrap");
+            let b0 = wl.wrap_boundaries[0];
+            let wrap_byte = wl.unwrapped_layout.runs[b0.run_ix].glyphs[b0.glyph_ix].index;
+            let boundary_col = cell.col_range.0 + cell_text[..wrap_byte].chars().count();
+            let boundary_pos = Position::new(row2, boundary_col);
+            let rows = painted.row_metrics.rows();
+            assert_eq!(rows[1].byte_start, wrap_byte);
+
+            let (caret_pt, caret_h) = painted
+                .row_metrics
+                .aligned_position_for_index(
+                    wl,
+                    wrap_byte,
+                    painted.origin,
+                    painted.text_bounds.size.width,
+                    painted.text_align,
+                )
+                .unwrap();
+            assert_eq!(caret_pt.y, painted.origin.y + rows[1].y_offset);
+            assert_eq!(caret_h, rows[1].height);
+
+            ed.buffer_mut().set_cursor(boundary_pos);
+            let cached_v_info = ed.get_visual_line_info(boundary_pos, window);
+            assert_eq!(cached_v_info.0, 1);
+            let cached_x = ed.get_pixel_x_for_col(boundary_pos, window);
+            let cached_ime = ed
+                .bounds_for_range(0..0, ed.viewport_bounds, window, cx)
+                .unwrap();
+            assert_eq!(cached_ime.origin.y, caret_pt.y);
+            assert_eq!(cached_ime.size.height, rows[1].height);
+
+            ed.painted_lines.borrow_mut().clear();
+            assert_eq!(ed.get_visual_line_info(boundary_pos, window), cached_v_info);
+            let fallback_x = ed.get_pixel_x_for_col(boundary_pos, window);
+            assert!((f32::from(fallback_x) - f32::from(cached_x)).abs() < 1.5);
+            let fallback_ime = ed
+                .bounds_for_range(0..0, ed.viewport_bounds, window, cx)
+                .unwrap();
+            assert!((f32::from(fallback_ime.origin.y) - f32::from(caret_pt.y)).abs() < 0.5);
+        });
     });
 }

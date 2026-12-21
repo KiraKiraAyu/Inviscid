@@ -14,9 +14,11 @@ use crate::theme::{ActiveTheme, Theme};
 use super::super::{LineHighlight, LineRenderContext};
 use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached};
 use super::calculate_caret_size;
-use super::hit_test::table_align_offset;
+use super::row_metrics::{
+    WrappedRowMetrics, align_quad_origin_x, collect_math_runs, spans_have_non_math_content,
+};
 use super::runs::{LineShapingContext, raw_col_to_visible_byte_with_selection};
-use super::wrap::{calculate_visual_lines_for_spans, math_render_size, math_vertical_offset};
+use super::wrap::{calculate_visual_lines_for_spans, table_alignment_to_text_align};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RangeTail {
@@ -25,89 +27,50 @@ enum RangeTail {
     Continues,
 }
 
-pub(crate) fn align_quad_origin_x(
-    origin_x: Pixels,
-    align_bounds_width: Pixels,
-    row_width: Pixels,
-    align: TextAlign,
-) -> Pixels {
-    origin_x
-        + match align {
-            TextAlign::Left => px(0.0),
-            TextAlign::Center => ((align_bounds_width - row_width) / 2.0).max(px(0.0)),
-            TextAlign::Right => (align_bounds_width - row_width).max(px(0.0)),
-        }
-}
-
 pub(crate) fn aligned_position_in_wrapped_line(
     wrapped_line: &WrappedLine,
     target_byte: usize,
-    line_height: Pixels,
+    row_metrics: &WrappedRowMetrics,
     origin: Point<Pixels>,
     bounds_width: Pixels,
     text_align: TextAlign,
-) -> Option<Point<Pixels>> {
-    let pos = wrapped_line.position_for_index(target_byte, line_height)?;
-    let row_idx = ((f32::from(pos.y) / f32::from(line_height)).floor().max(0.0) as usize)
-        .min(wrapped_line.wrap_boundaries.len());
-    let layout = &wrapped_line.unwrapped_layout;
-    let row_start = if row_idx == 0 {
-        0
-    } else {
-        let b = wrapped_line.wrap_boundaries[row_idx - 1];
-        layout.runs[b.run_ix].glyphs[b.glyph_ix].index
-    };
-    let row_end = match wrapped_line.wrap_boundaries.get(row_idx) {
-        Some(b) => layout.runs[b.run_ix].glyphs[b.glyph_ix].index,
-        None => layout.len,
-    };
-    let row_w = layout.x_for_index(row_end) - layout.x_for_index(row_start);
-    let row_origin_x = align_quad_origin_x(origin.x, bounds_width, row_w, text_align);
-    Some(point(row_origin_x + pos.x, origin.y + pos.y))
+) -> Option<(Point<Pixels>, Pixels)> {
+    row_metrics.aligned_position_for_index(wrapped_line, target_byte, origin, bounds_width, text_align)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn push_visual_row_quads(
     wrapped_line: &WrappedLine,
+    row_metrics: &WrappedRowMetrics,
     range: Range<usize>,
     tail: RangeTail,
     origin: Point<Pixels>,
     align: TextAlign,
     align_bounds_width: Pixels,
-    line_height: Pixels,
     mut push: impl FnMut(Bounds<Pixels>),
 ) {
     let layout = &wrapped_line.unwrapped_layout;
-    let row_count = wrapped_line.wrap_boundaries.len() + 1;
-    let mut row_start = 0;
-    for row in 0..row_count {
-        let row_end = match wrapped_line.wrap_boundaries.get(row) {
-            Some(b) => layout.runs[b.run_ix].glyphs[b.glyph_ix].index,
-            None => layout.len,
-        };
-
-        if range.start < row_end && range.end >= row_start {
-            let seg_start = range.start.max(row_start);
-            let seg_end = range.end.min(row_end);
-            let row_x = layout.x_for_index(row_start);
-            let row_width = layout.x_for_index(row_end) - row_x;
-            let row_origin_x = align_quad_origin_x(origin.x, align_bounds_width, row_width, align);
-            let x1 = layout.x_for_index(seg_start) - row_x;
-            let x2 = if seg_end == row_end && tail != RangeTail::Clipped {
-                (layout.x_for_index(seg_end) - row_x + px(8.0)).max(x1 + px(4.0))
+    for row in row_metrics.rows() {
+        if range.start < row.byte_end && range.end >= row.byte_start {
+            let seg_start = range.start.max(row.byte_start);
+            let seg_end = range.end.min(row.byte_end);
+            let row_origin_x =
+                row_metrics.row_origin_x(origin.x, align_bounds_width, row, align);
+            let x1 = layout.x_for_index(seg_start) - row.x_start;
+            let x2 = if seg_end == row.byte_end && tail != RangeTail::Clipped {
+                (layout.x_for_index(seg_end) - row.x_start + px(8.0)).max(x1 + px(4.0))
             } else {
-                layout.x_for_index(seg_end) - row_x
+                layout.x_for_index(seg_end) - row.x_start
             };
 
             if x2 > x1 || tail == RangeTail::Continues {
-                let y = origin.y + (row as f32) * line_height;
+                let y = origin.y + row.y_offset;
                 push(Bounds::from_corners(
                     point(row_origin_x + x1, y),
-                    point(row_origin_x + x2.max(x1 + px(2.0)), y + line_height),
+                    point(row_origin_x + x2.max(x1 + px(2.0)), y + row.height),
                 ));
             }
         }
-        row_start = row_end;
     }
 }
 
@@ -134,10 +97,10 @@ pub(crate) fn compute_selection_quads(
     is_source: bool,
     is_selection_disclosure: bool,
     wrapped_line: &WrappedLine,
+    row_metrics: &WrappedRowMetrics,
     origin: Point<Pixels>,
     align: TextAlign,
     align_bounds_width: Pixels,
-    line_height: Pixels,
 ) -> Vec<Bounds<Pixels>> {
     let mut quads = Vec::new();
     if selection.is_empty() {
@@ -193,12 +156,12 @@ pub(crate) fn compute_selection_quads(
 
     push_visual_row_quads(
         wrapped_line,
+        row_metrics,
         to_visible(start_raw_col)..to_visible(end_raw_col),
         tail,
         origin,
         align,
         align_bounds_width,
-        line_height,
         |quad| quads.push(quad),
     );
     quads
@@ -215,10 +178,10 @@ pub(crate) fn compute_highlight_quads(
     is_source: bool,
     is_selection_disclosure: bool,
     wrapped_line: &WrappedLine,
+    row_metrics: &WrappedRowMetrics,
     origin: Point<Pixels>,
     align: TextAlign,
     align_bounds_width: Pixels,
-    line_height: Pixels,
     theme: &Theme,
 ) -> Vec<(Bounds<Pixels>, Hsla)> {
     let mut quads = Vec::new();
@@ -249,12 +212,12 @@ pub(crate) fn compute_highlight_quads(
         };
         push_visual_row_quads(
             wrapped_line,
+            row_metrics,
             to_visible(range.start)..to_visible(range.end),
             tail,
             origin,
             align,
             align_bounds_width,
-            line_height,
             |quad| quads.push((quad, color)),
         );
     }
@@ -268,6 +231,7 @@ enum ShapedTextPrepaintState {
     },
     Shaped {
         wrapped_line: Arc<WrappedLine>,
+        row_heights: Vec<Pixels>,
         origin: Point<Pixels>,
         text_align: TextAlign,
         clip_bounds: Option<Bounds<Pixels>>,
@@ -298,6 +262,7 @@ fn paint_shaped_text(
         }
         ShapedTextPrepaintState::Shaped {
             wrapped_line,
+            row_heights,
             origin,
             text_align,
             clip_bounds,
@@ -314,15 +279,24 @@ fn paint_shaped_text(
             for sel_quad in selection_quads {
                 window.paint_quad(fill(sel_quad, selection_color));
             }
-            let _ = wrapped_line.paint_background(
+            let _ = wrapped_line.paint_background_with_row_heights(
                 origin,
                 line_height,
+                &row_heights,
                 text_align,
                 clip_bounds,
                 window,
                 cx,
             );
-            let _ = wrapped_line.paint(origin, line_height, text_align, clip_bounds, window, cx);
+            let _ = wrapped_line.paint_with_row_heights(
+                origin,
+                line_height,
+                &row_heights,
+                text_align,
+                clip_bounds,
+                window,
+                cx,
+            );
             for math in math_paints {
                 let _ = window.paint_svg(
                     math.bounds,
@@ -347,69 +321,33 @@ pub(crate) struct MathPaint {
     color: Hsla,
 }
 
-pub(crate) fn collect_math_runs(
-    spans: &[InlineSpan],
-    is_active_line: bool,
-    cursor_col: usize,
-    is_source: bool,
-    is_selection_disclosure: bool,
-) -> Vec<(MathSpan, Range<usize>)> {
-    let mut math_runs = Vec::new();
-    let mut visible_byte = 0;
-
-    for span in spans {
-        if !span.is_visible_for_selection(
-            is_active_line,
-            cursor_col,
-            is_source,
-            is_selection_disclosure,
-        ) {
-            continue;
-        }
-        let rendered_text = span.rendered_text(is_active_line, cursor_col, is_source);
-        if let Some(math) = &span.math
-            && !span.math_is_disclosed(is_active_line, cursor_col, is_source)
-        {
-            math_runs.push((
-                math.clone(),
-                visible_byte..visible_byte + rendered_text.len(),
-            ));
-        }
-        visible_byte += rendered_text.len();
-    }
-
-    math_runs
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn math_paints_for_row(
     math_runs: &[(MathSpan, Range<usize>)],
     wrapped_line: &WrappedLine,
+    row_metrics: &WrappedRowMetrics,
     origin: Point<Pixels>,
-    align_x: Pixels,
     content_width: Pixels,
+    text_align: TextAlign,
     font_size: Pixels,
-    line_height: Pixels,
     color: Hsla,
     center_display: bool,
 ) -> Vec<MathPaint> {
     math_runs
         .iter()
         .filter_map(|(math, range)| {
-            let start = wrapped_line.span_start_position_for_index(range.start, line_height)?;
-            let rendered_size = math_render_size(&math.rendered, font_size);
-            let width = rendered_size.width;
-            let height = rendered_size.height;
-            let centered = math.is_display && center_display;
-            let x = if centered {
-                ((content_width - width) / 2.0).max(px(0.0))
-            } else {
-                align_x + start.x
-            };
-            let y = origin.y + start.y + math_vertical_offset(line_height, height);
-
+            let bounds = row_metrics.math_bounds(
+                wrapped_line,
+                math,
+                range.start,
+                origin,
+                content_width,
+                text_align,
+                font_size,
+                center_display,
+            )?;
             Some(MathPaint {
-                bounds: Bounds::new(point(origin.x + x, y), size(width, height)),
+                bounds,
                 asset_path: math.rendered.asset_path.clone().into(),
                 color,
             })
@@ -535,7 +473,16 @@ pub fn render_shaped_line_slice(
     )
     .with_segment(segment_idx);
 
-    let est_lines = if font_size > px(0.0) && available_width > px(0.0) {
+    let has_other_content = spans_have_non_math_content(
+        &spans,
+        is_active_caret,
+        disclosure_col,
+        is_source,
+        is_selection_disclosure,
+    );
+    let center_display = !has_other_content;
+
+    let total_canvas_h = if font_size > px(0.0) && available_width > px(0.0) {
         if let Some(ts) = lrc.text_system
             && let Some(cached) = shape_line_or_cached(
                 &shape_key,
@@ -549,9 +496,19 @@ pub fn render_shaped_line_slice(
                 shaped_rows.as_ref(),
             )
         {
-            cached.visual_lines
+            match cached.wrapped_line.as_deref() {
+                Some(wrapped) => WrappedRowMetrics::compute(
+                    wrapped,
+                    line_height,
+                    &math_runs,
+                    font_size,
+                    center_display,
+                )
+                .total_height(),
+                None => line_height,
+            }
         } else {
-            calculate_visual_lines_for_spans(
+            let est_lines = calculate_visual_lines_for_spans(
                 &spans,
                 scx_measure,
                 hovered_link_range,
@@ -561,17 +518,16 @@ pub fn render_shaped_line_slice(
                 soft_wrap,
                 lrc.text_system,
                 is_monospace,
-            )
+            );
+            let math_height = math_runs
+                .iter()
+                .map(|(math, _)| super::row_metrics::math_render_metrics(&math.rendered, font_size).height)
+                .fold(px(0.0), Pixels::max);
+            WrappedRowMetrics::fallback_block_height(est_lines, line_height, math_height)
         }
     } else {
-        1
+        line_height
     };
-
-    let math_height = math_runs
-        .iter()
-        .map(|(math, _)| math_render_size(&math.rendered, font_size).height)
-        .fold(px(0.0), Pixels::max);
-    let total_canvas_h = (line_height * (est_lines as f32)).max(math_height);
     let painted_lines = lrc.painted_lines.cloned();
 
     canvas(
@@ -637,6 +593,7 @@ pub fn render_shaped_line_slice(
 
                 if let Some(cache) = &painted_lines {
                     let mut cache_ref = cache.borrow_mut();
+                    let empty_metrics = WrappedRowMetrics::empty(line_height);
                     if segment_idx.is_some() {
                         cache_ref.record_flow_segment(
                             source_line,
@@ -647,9 +604,9 @@ pub fn render_shaped_line_slice(
                             PaintedFlowSegment::Text {
                                 text_bounds: bounds,
                                 origin: bounds.origin,
-                                line_height,
                                 text_align: TextAlign::Left,
                                 wrapped_line: None,
+                                row_metrics: empty_metrics,
                                 span_indices: span_indices.clone(),
                             },
                         );
@@ -660,6 +617,7 @@ pub fn render_shaped_line_slice(
                                 text_bounds: bounds,
                                 line_height,
                                 wrapped_line: None,
+                                row_metrics: empty_metrics,
                                 is_source,
                                 is_active_caret,
                                 disclosure_col,
@@ -675,26 +633,23 @@ pub fn render_shaped_line_slice(
                 };
             };
 
-            let has_other_content = spans.iter().any(|span| {
-                span.math.is_none()
-                    && span.is_visible_for_selection(
-                        is_active_caret,
-                        disclosure_col,
-                        is_source,
-                        is_selection_disclosure,
-                    )
-                    && !span.text.trim().is_empty()
-            });
+            let row_metrics = WrappedRowMetrics::compute(
+                &wrapped_line,
+                line_height,
+                &math_runs,
+                font_size,
+                center_display,
+            );
             let math_paints = math_paints_for_row(
                 &math_runs,
                 &wrapped_line,
+                &row_metrics,
                 bounds.origin,
-                px(0.0),
                 bounds.size.width,
+                TextAlign::Left,
                 font_size,
-                line_height,
                 math_color,
-                !has_other_content,
+                center_display,
             );
 
             let selection_quads = compute_selection_quads(
@@ -709,10 +664,10 @@ pub fn render_shaped_line_slice(
                 is_source,
                 is_selection_disclosure,
                 &wrapped_line,
+                &row_metrics,
                 bounds.origin,
                 TextAlign::Left,
                 bounds.size.width,
-                line_height,
             );
 
             let highlight_quads = compute_highlight_quads(
@@ -725,10 +680,10 @@ pub fn render_shaped_line_slice(
                 is_source,
                 is_selection_disclosure,
                 &wrapped_line,
+                &row_metrics,
                 bounds.origin,
                 TextAlign::Left,
                 bounds.size.width,
-                line_height,
                 theme,
             );
 
@@ -746,21 +701,25 @@ pub fn render_shaped_line_slice(
                     is_source,
                     is_selection_disclosure,
                 );
-                if let Some(pos) = wrapped_line.position_for_index(target_byte, line_height) {
-                    let (caret_w, caret_h) = calculate_caret_size(font_size, line_height);
-                    let caret_y = (bounds.origin.y + pos.y + (line_height - caret_h) / 2.0).round();
-                    let caret_x = (bounds.origin.x + pos.x).round();
-                    Some(Bounds::new(
-                        point(caret_x, caret_y),
-                        size(caret_w, caret_h.round()),
-                    ))
-                } else {
-                    None
-                }
+                row_metrics
+                    .aligned_position_for_index(
+                        &wrapped_line,
+                        target_byte,
+                        bounds.origin,
+                        bounds.size.width,
+                        TextAlign::Left,
+                    )
+                    .map(|(caret_pos, row_h)| {
+                        let (caret_w, caret_h) = calculate_caret_size(font_size, line_height);
+                        let caret_y = (caret_pos.y + (row_h - caret_h) / 2.0).round();
+                        let caret_x = caret_pos.x.round();
+                        Bounds::new(point(caret_x, caret_y), size(caret_w, caret_h.round()))
+                    })
             } else {
                 None
             };
 
+            let row_heights = row_metrics.row_heights().to_vec();
             if let Some(cache) = &painted_lines {
                 let mut cache_ref = cache.borrow_mut();
                 if segment_idx.is_some() {
@@ -773,9 +732,9 @@ pub fn render_shaped_line_slice(
                         PaintedFlowSegment::Text {
                             text_bounds: bounds,
                             origin: bounds.origin,
-                            line_height,
                             text_align: TextAlign::Left,
                             wrapped_line: Some(Arc::clone(&wrapped_line)),
+                            row_metrics,
                             span_indices: span_indices.clone(),
                         },
                     );
@@ -786,6 +745,7 @@ pub fn render_shaped_line_slice(
                             text_bounds: bounds,
                             line_height,
                             wrapped_line: Some(Arc::clone(&wrapped_line)),
+                            row_metrics,
                             is_source,
                             is_active_caret,
                             disclosure_col,
@@ -797,6 +757,7 @@ pub fn render_shaped_line_slice(
 
             ShapedTextPrepaintState::Shaped {
                 wrapped_line,
+                row_heights,
                 origin: bounds.origin,
                 text_align: TextAlign::Left,
                 clip_bounds: None,
@@ -889,11 +850,7 @@ pub fn render_shaped_cell_slice(
             let theme = cx.theme();
             let cursor_color = theme.cursor.opacity(cursor_opacity);
             let selection_color = theme.selection;
-            let text_align = match align {
-                crate::markdown::TableAlignment::Center => TextAlign::Center,
-                crate::markdown::TableAlignment::Right => TextAlign::Right,
-                _ => TextAlign::Left,
-            };
+            let text_align = table_alignment_to_text_align(align);
             let scx =
                 LineShapingContext::new(theme, None, false, is_disclosure_cell, disclosure_col)
                     .with_selection_disclosure(is_selection_disclosure)
@@ -928,6 +885,7 @@ pub fn render_shaped_cell_slice(
             let Some(wrapped_line) = cached.wrapped_line else {
                 let empty_origin_y =
                     bounds.origin.y + (bounds.size.height - line_height).max(px(0.0)) / 2.0;
+                let empty_metrics = WrappedRowMetrics::empty(line_height);
                 if let Some(cache) = &painted_lines {
                     let mut cache_ref = cache.borrow_mut();
                     if segment_idx.is_some() {
@@ -940,9 +898,9 @@ pub fn render_shaped_cell_slice(
                             PaintedFlowSegment::Text {
                                 text_bounds: bounds,
                                 origin: point(bounds.origin.x, empty_origin_y),
-                                line_height,
                                 text_align,
                                 wrapped_line: None,
+                                row_metrics: empty_metrics,
                                 span_indices: span_indices.clone(),
                             },
                         );
@@ -956,6 +914,7 @@ pub fn render_shaped_cell_slice(
                                 line_height,
                                 text_align,
                                 wrapped_line: None,
+                                row_metrics: empty_metrics,
                                 is_disclosure_cell,
                                 disclosure_col,
                                 is_selection_disclosure,
@@ -970,8 +929,9 @@ pub fn render_shaped_cell_slice(
                     && cursor_opacity > 0.01
                 {
                     let (caret_w, caret_h) = calculate_caret_size(font_size, line_height);
-                    let align_x = table_align_offset(bounds.size.width, px(0.0), align);
-                    let caret_x = (bounds.origin.x + align_x).round();
+                    let caret_x =
+                        align_quad_origin_x(bounds.origin.x, bounds.size.width, px(0.0), text_align)
+                            .round();
                     let caret_y = (bounds.origin.y + (bounds.size.height - caret_h) / 2.0).round();
                     Some(Bounds::new(
                         point(caret_x, caret_y),
@@ -986,39 +946,33 @@ pub fn render_shaped_cell_slice(
                 };
             };
 
-            let total_text_h = (line_height * (cached.visual_lines as f32)).max(
-                math_runs
-                    .iter()
-                    .map(|(math, _)| math_render_size(&math.rendered, font_size).height)
-                    .fold(px(0.0), Pixels::max),
+            let center_display = !spans_have_non_math_content(
+                &spans,
+                is_disclosure_cell,
+                disclosure_col,
+                false,
+                is_selection_disclosure,
             );
+            let row_metrics = WrappedRowMetrics::compute(
+                &wrapped_line,
+                line_height,
+                &math_runs,
+                font_size,
+                center_display,
+            );
+            let total_text_h = row_metrics.total_height();
             let origin_y = bounds.origin.y + (bounds.size.height - total_text_h).max(px(0.0)) / 2.0;
             let origin = point(bounds.origin.x, origin_y);
-            let align_x = table_align_offset(
-                bounds.size.width,
-                wrapped_line.unwrapped_layout.width,
-                align,
-            );
-            let has_other_content = spans.iter().any(|span| {
-                span.math.is_none()
-                    && span.is_visible_for_selection(
-                        is_disclosure_cell,
-                        disclosure_col,
-                        false,
-                        is_selection_disclosure,
-                    )
-                    && !span.text.trim().is_empty()
-            });
             let math_paints = math_paints_for_row(
                 &math_runs,
                 &wrapped_line,
+                &row_metrics,
                 origin,
-                align_x,
                 bounds.size.width,
+                text_align,
                 font_size,
-                line_height,
                 theme.text_primary,
-                !has_other_content,
+                center_display,
             );
 
             let raw_row_end = col_range.1;
@@ -1034,10 +988,10 @@ pub fn render_shaped_cell_slice(
                 false,
                 is_selection_disclosure,
                 &wrapped_line,
+                &row_metrics,
                 origin,
                 text_align,
                 bounds.size.width,
-                line_height,
             );
 
             let highlight_quads = compute_highlight_quads(
@@ -1050,13 +1004,46 @@ pub fn render_shaped_cell_slice(
                 false,
                 is_selection_disclosure,
                 &wrapped_line,
+                &row_metrics,
                 origin,
                 text_align,
                 bounds.size.width,
-                line_height,
                 theme,
             );
 
+            let caret_bounds = if is_active_cell
+                && is_focused
+                && selection.is_empty()
+                && !is_dragging
+                && cursor_opacity > 0.01
+            {
+                let target_byte = raw_col_to_visible_byte_with_selection(
+                    cursor_col,
+                    &spans,
+                    is_disclosure_cell,
+                    disclosure_col,
+                    false,
+                    is_selection_disclosure,
+                );
+                row_metrics
+                    .aligned_position_for_index(
+                        &wrapped_line,
+                        target_byte,
+                        origin,
+                        bounds.size.width,
+                        text_align,
+                    )
+                    .map(|(caret_pos, row_h)| {
+                        let (caret_w, caret_h) = calculate_caret_size(font_size, line_height);
+                        let caret_x = caret_pos.x.round();
+                        let caret_y = (caret_pos.y + (row_h - caret_h) / 2.0).round();
+                        Bounds::new(point(caret_x, caret_y), size(caret_w, caret_h.round()))
+                    })
+            } else {
+                None
+            };
+
+            let row_heights = row_metrics.row_heights().to_vec();
             if let Some(cache) = &painted_lines {
                 let mut cache_ref = cache.borrow_mut();
                 if segment_idx.is_some() {
@@ -1069,9 +1056,9 @@ pub fn render_shaped_cell_slice(
                         PaintedFlowSegment::Text {
                             text_bounds: bounds,
                             origin,
-                            line_height,
                             text_align,
                             wrapped_line: Some(Arc::clone(&wrapped_line)),
+                            row_metrics,
                             span_indices: span_indices.clone(),
                         },
                     );
@@ -1085,6 +1072,7 @@ pub fn render_shaped_cell_slice(
                             line_height,
                             text_align,
                             wrapped_line: Some(Arc::clone(&wrapped_line)),
+                            row_metrics,
                             is_disclosure_cell,
                             disclosure_col,
                             is_selection_disclosure,
@@ -1093,40 +1081,9 @@ pub fn render_shaped_cell_slice(
                 }
             }
 
-            let caret_bounds = if is_active_cell
-                && is_focused
-                && selection.is_empty()
-                && !is_dragging
-                && cursor_opacity > 0.01
-            {
-                let target_byte = raw_col_to_visible_byte_with_selection(
-                    cursor_col,
-                    &spans,
-                    true,
-                    disclosure_col,
-                    false,
-                    is_selection_disclosure,
-                );
-                aligned_position_in_wrapped_line(
-                    &wrapped_line,
-                    target_byte,
-                    line_height,
-                    origin,
-                    bounds.size.width,
-                    text_align,
-                )
-                .map(|caret_pos| {
-                    let (caret_w, caret_h) = calculate_caret_size(font_size, line_height);
-                    let caret_x = caret_pos.x.round();
-                    let caret_y = (caret_pos.y + (line_height - caret_h) / 2.0).round();
-                    Bounds::new(point(caret_x, caret_y), size(caret_w, caret_h.round()))
-                })
-            } else {
-                None
-            };
-
             ShapedTextPrepaintState::Shaped {
                 wrapped_line,
+                row_heights,
                 origin,
                 text_align,
                 clip_bounds: Some(bounds),

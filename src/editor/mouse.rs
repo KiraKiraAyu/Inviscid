@@ -7,15 +7,6 @@ use crate::editor::geometry::PaintedFlowSegment;
 
 use super::{Editor, RenderMode};
 
-#[inline]
-fn flow_segment_align_x(bounds_width: Pixels, text_width: Pixels, align: TextAlign) -> Pixels {
-    match align {
-        TextAlign::Center => ((bounds_width - text_width) / 2.0).max(px(0.0)),
-        TextAlign::Right => (bounds_width - text_width).max(px(0.0)),
-        _ => px(0.0),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn hit_test_flow_segments(
     segments: &[PaintedFlowSegment],
@@ -54,27 +45,23 @@ fn hit_test_flow_segments(
         PaintedFlowSegment::Text {
             text_bounds,
             origin,
-            line_height,
             text_align,
             wrapped_line,
+            row_metrics,
             span_indices,
         } => {
             let slice = spans.get(span_indices.clone())?;
             if let Some(wl) = wrapped_line {
-                let in_canvas_point = gpui::point(
-                    (point.x - origin.x).max(px(0.0)),
-                    (point.y - origin.y).max(px(0.0)),
-                );
-                let align_x = flow_segment_align_x(
-                    text_bounds.size.width,
-                    wl.unwrapped_layout.width,
-                    *text_align,
-                );
-                Some(super::shaping::col_from_wrapped_line_aligned(
-                    in_canvas_point,
-                    wl,
-                    *line_height,
-                    align_x,
+                let geom = crate::editor::geometry::PaintedTextGeometryRef {
+                    text_bounds: *text_bounds,
+                    origin: *origin,
+                    text_align: *text_align,
+                    wrapped_line: Some(wl),
+                    row_metrics,
+                };
+                Some(super::shaping::col_from_painted_text(
+                    point,
+                    geom,
                     slice,
                     total_raw_len,
                     is_source,
@@ -144,9 +131,9 @@ fn find_link_in_flow_segments(
         let PaintedFlowSegment::Text {
             text_bounds,
             origin,
-            line_height,
             text_align,
             wrapped_line: Some(wl),
+            row_metrics,
             span_indices,
         } = seg
         else {
@@ -158,18 +145,17 @@ fn find_link_in_flow_segments(
             continue;
         }
         let slice = spans.get(span_indices.clone())?;
-        let in_canvas_point = gpui::point(point.x - origin.x, point.y - origin.y);
-        let align_x = flow_segment_align_x(
-            text_bounds.size.width,
-            wl.unwrapped_layout.width,
-            *text_align,
-        );
-        if let Some(link) = super::shaping::find_link_in_wrapped_line(
+        let geom = crate::editor::geometry::PaintedTextGeometryRef {
+            text_bounds: *text_bounds,
+            origin: *origin,
+            text_align: *text_align,
+            wrapped_line: Some(wl),
+            row_metrics,
+        };
+        if let Some(link) = super::shaping::find_link_in_painted_text(
             source_line,
-            in_canvas_point,
-            wl,
-            *line_height,
-            align_x,
+            point,
+            geom,
             slice,
             is_source,
             is_active_caret,
@@ -384,6 +370,63 @@ impl Editor {
         Some((source_line, rel_point, line_bounds))
     }
 
+    fn resolve_table_cell_index(
+        &self,
+        line: SourceLine,
+        line_bounds: Bounds<Pixels>,
+        click_x: Pixels,
+        num_cells: usize,
+    ) -> usize {
+        if let Some(idx) = self.find_table_cell_at_x(line, click_x, num_cells) {
+            return idx;
+        }
+        let rel_x = (click_x - line_bounds.origin.x).max(px(0.0));
+        let boxes = super::shaping::compute_table_cell_boxes(line_bounds.size.width, num_cells);
+        super::shaping::table_cell_index_for_x(&boxes, rel_x)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn table_layout_info<'a>(
+        &self,
+        source_line: SourceLine,
+        parsed: &'a crate::markdown::ParsedLine,
+        line_bounds: Bounds<Pixels>,
+        cells: &'a [crate::markdown::TableCell],
+        alignments: &'a [crate::markdown::TableAlignment],
+        is_header: bool,
+        is_disclosure_line: bool,
+    ) -> super::shaping::TableLayoutInfo<'a> {
+        let hovered_link_range = self
+            .hovered_link
+            .as_ref()
+            .filter(|hl| hl.line == source_line)
+            .map(|hl| hl.col_range);
+        super::shaping::TableLayoutInfo {
+            row_w: line_bounds.size.width,
+            row_h: line_bounds.size.height,
+            cells,
+            alignments,
+            is_header,
+            is_last_row: !is_header
+                && crate::markdown::table::is_last_table_row(&self.buffer, source_line),
+            quote_top_padding: parsed
+                .quote
+                .filter(|q| q.is_start)
+                .map_or(px(0.0), |_| crate::editor::shaping::QUOTE_EDGE_PADDING),
+            quote_bottom_padding: parsed
+                .quote
+                .filter(|q| q.is_end)
+                .map_or(px(0.0), |_| crate::editor::shaping::QUOTE_EDGE_PADDING),
+            base_font_size: self.font_size,
+            line_height: self.line_height,
+            is_disclosure_line,
+            disclosure_col: self.disclosure_col(),
+            is_selection_disclosure: self.is_selection_disclosure(),
+            ime_preedit_cols: self.ime_preedit_on_line(source_line),
+            hovered_link_range,
+        }
+    }
+
     /// Resolves target line and buffer column from a mouse point.
     pub fn find_pos_for_mouse_point(&self, point: Point<Pixels>, window: &mut Window) -> Position {
         let (target_line, rel_point, line_bounds) = match self.find_line_at_point(point, false) {
@@ -433,22 +476,16 @@ impl Editor {
                 && !*is_delimiter
                 && !cells.is_empty()
             {
-                let num_cells = cells.len();
-                let total_w = line_bounds.size.width.max(px(100.0));
-                let cell_w = total_w / (num_cells as f32);
-                let cell_idx = ((f32::from(rel_point.x) / f32::from(cell_w))
-                    .floor()
-                    .max(0.0) as usize)
-                    .min(num_cells - 1);
+                let cell_idx =
+                    self.resolve_table_cell_index(target_line, line_bounds, point.x, cells.len());
+                let cell = &cells[cell_idx];
                 let disclosure_pos = self.disclosure_position();
                 let is_disclosure_cell = disclosure_pos.line == target_line
                     && crate::markdown::table::get_cell_index_for_col(cells, disclosure_pos.col)
                         == cell_idx;
                 if let Some(segments) =
                     self.painted_flow_segments(target_line, Some(cell_idx), is_disclosure_cell)
-                {
-                    let cell = &cells[cell_idx];
-                    if let Some(col) = hit_test_flow_segments(
+                    && let Some(col) = hit_test_flow_segments(
                         &segments,
                         point,
                         &cell.spans,
@@ -457,22 +494,45 @@ impl Editor {
                         is_disclosure_cell,
                         disclosure_pos.col,
                         self.is_selection_disclosure(),
-                    ) {
-                        return Position::new(
-                            target_line,
-                            col.clamp(cell.col_range.0, cell.col_range.1),
-                        );
-                    }
+                    )
+                {
+                    return Position::new(
+                        target_line,
+                        col.clamp(cell.col_range.0, cell.col_range.1),
+                    );
+                }
+                if let Some(painted) =
+                    self.painted_cell_geometry(target_line, cell_idx, is_disclosure_cell)
+                {
+                    let col = if painted.wrapped_line.is_some() {
+                        super::shaping::col_from_painted_text(
+                            point,
+                            painted.as_text_geometry(),
+                            &cell.spans,
+                            cell.col_range.1,
+                            false,
+                            painted.is_disclosure_cell,
+                            painted.disclosure_col,
+                            painted.is_selection_disclosure,
+                        )
+                    } else {
+                        cell.col_range.0
+                    };
+                    return Position::new(
+                        target_line,
+                        col.clamp(cell.col_range.0, cell.col_range.1),
+                    );
                 }
 
-                let table = super::shaping::TableLayoutInfo {
-                    row_w: line_bounds.size.width,
+                let table = self.table_layout_info(
+                    target_line,
+                    parsed,
+                    line_bounds,
                     cells,
                     alignments,
-                    is_header: *is_header,
-                    base_font_size: self.font_size,
-                    line_height: self.line_height,
-                };
+                    *is_header,
+                    disclosure_pos.line == target_line,
+                );
                 let col = super::shaping::calculate_table_cell_col_from_point(
                     rel_point,
                     table,
@@ -485,15 +545,10 @@ impl Editor {
             let is_active_caret = self.is_active_disclosure_line(target_line, window);
             let mut col =
                 if let Some(painted) = self.painted_line_geometry(target_line, is_active_caret) {
-                    if let Some(wrapped_line) = &painted.wrapped_line {
-                        let in_canvas_point = gpui::point(
-                            (point.x - painted.text_bounds.origin.x).max(px(0.0)),
-                            (point.y - painted.text_bounds.origin.y).max(px(0.0)),
-                        );
-                        super::shaping::col_from_wrapped_line(
-                            in_canvas_point,
-                            wrapped_line,
-                            painted.line_height,
+                    if painted.wrapped_line.is_some() {
+                        super::shaping::col_from_painted_text(
+                            point,
+                            painted.as_text_geometry(),
                             &parsed.spans,
                             parsed.raw_text.chars().count(),
                             painted.is_source,
@@ -566,7 +621,7 @@ impl Editor {
                                         spec.font_size,
                                         spec.line_height,
                                         wrap_width,
-                                        px(0.0),
+                                        TextAlign::Left,
                                         raw_len,
                                         scx,
                                     );
@@ -909,15 +964,11 @@ impl Editor {
             && !*is_delimiter
             && !cells.is_empty()
         {
-            let num_cells = cells.len();
-            let total_w = line_bounds.size.width.max(px(100.0));
-            let cell_w = total_w / (num_cells as f32);
-            let cell_idx = ((f32::from(rel_point.x) / f32::from(cell_w))
-                .floor()
-                .max(0.0) as usize)
-                .min(num_cells - 1);
+            let cell_idx =
+                self.resolve_table_cell_index(line_idx, line_bounds, point.x, cells.len());
             let disclosure_pos = self.disclosure_position();
-            let is_disclosure_cell = disclosure_pos.line == line_idx
+            let is_disclosure_line = disclosure_pos.line == line_idx;
+            let is_disclosure_cell = is_disclosure_line
                 && crate::markdown::table::get_cell_index_for_col(cells, disclosure_pos.col)
                     == cell_idx;
             if let Some(segments) =
@@ -934,15 +985,30 @@ impl Editor {
                     self.is_selection_disclosure(),
                 );
             }
+            if let Some(painted) =
+                self.painted_cell_geometry(line_idx, cell_idx, is_disclosure_cell)
+            {
+                return super::shaping::find_link_in_painted_text(
+                    line_idx,
+                    point,
+                    painted.as_text_geometry(),
+                    &cells[cell_idx].spans,
+                    false,
+                    painted.is_disclosure_cell,
+                    painted.disclosure_col,
+                    painted.is_selection_disclosure,
+                );
+            }
 
-            let table = super::shaping::TableLayoutInfo {
-                row_w: line_bounds.size.width,
+            let table = self.table_layout_info(
+                line_idx,
+                parsed,
+                line_bounds,
                 cells,
                 alignments,
-                is_header: *is_header,
-                base_font_size: self.font_size,
-                line_height: self.line_height,
-            };
+                *is_header,
+                is_disclosure_line,
+            );
             return super::shaping::find_link_in_table_row(
                 line_idx,
                 rel_point,
@@ -957,20 +1023,13 @@ impl Editor {
             && !self.is_dragging;
 
         if let Some(painted) = self.painted_line_geometry(line_idx, is_active_caret) {
-            let wrapped_line = painted.wrapped_line.as_deref()?;
-            let in_canvas_point = gpui::point(
-                point.x - painted.text_bounds.origin.x,
-                point.y - painted.text_bounds.origin.y,
-            );
-            if in_canvas_point.y > painted.text_bounds.size.height {
+            if point.y > painted.text_bounds.origin.y + painted.text_bounds.size.height {
                 return None;
             }
-            return super::shaping::find_link_in_wrapped_line(
+            return super::shaping::find_link_in_painted_text(
                 line_idx,
-                in_canvas_point,
-                wrapped_line,
-                painted.line_height,
-                px(0.0),
+                point,
+                painted.as_text_geometry(),
                 &parsed.spans,
                 painted.is_source,
                 painted.is_active_caret,
@@ -1004,7 +1063,7 @@ impl Editor {
             spec.font_size,
             spec.line_height,
             wrap_width,
-            px(0.0),
+            TextAlign::Left,
             parsed.raw_text.chars().count(),
             scx,
         );

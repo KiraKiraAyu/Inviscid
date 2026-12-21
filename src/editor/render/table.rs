@@ -4,9 +4,9 @@ use crate::buffer::{LineSource, SourceLine};
 use crate::editor::LineRenderContext;
 use crate::editor::geometry::{IMAGE_SOURCE_GAP, table_row_margin};
 use crate::editor::shaping::{
-    LineShapingContext, TableCellRenderContext, calculate_table_row_height_cached,
-    measure_spans_block_height, render_shaped_cell_canvas, render_shaped_cell_slice,
-    table_cell_font_metrics_for,
+    LineShapingContext, TABLE_CELL_MIN_WIDTH, TABLE_CELL_PADDING_X, TableCellRenderContext,
+    calculate_table_row_height_cached, compute_table_cell_boxes, measure_spans_block_height,
+    render_shaped_cell_canvas, render_shaped_cell_slice, table_cell_font_metrics_for,
 };
 use crate::markdown::{
     InlineFlowSegment, TableAlignment, TableCell, collect_inline_images, has_inline_images,
@@ -100,12 +100,7 @@ pub(super) fn render_table_row(
             gpui::transparent_black()
         };
 
-        let is_last_row = if line_idx + 1 >= lines.line_count() {
-            true
-        } else {
-            let next = lines.source_line(SourceLine::new(line_idx + 1));
-            !next.contains('|') || next.trim().is_empty()
-        };
+        let is_last_row = table::is_last_table_row(lines, source_line);
 
         row_elem = row_elem.border_b_1().bg(row_bg);
         if is_last_row {
@@ -115,10 +110,10 @@ pub(super) fn render_table_row(
 
     let (font_size, line_height) =
         table_cell_font_metrics_for(is_header, lrc.font_size, lrc.line_height);
-    let inner_cell_w =
-        ((lrc.content_width.max(px(100.0)) / (num_cells.max(1) as f32)) - px(16.0)).max(px(10.0));
+    let cell_boxes = compute_table_cell_boxes(lrc.content_width, num_cells);
 
     for (c_idx, cell) in cells.iter().enumerate() {
+        let inner_cell_w = cell_boxes[c_idx].inner_width;
         let align = alignments
             .get(c_idx)
             .copied()
@@ -304,9 +299,9 @@ fn render_table_cell(
 
     let mut cell_elem = div()
         .flex_1()
-        .min_w(px(60.0))
+        .min_w(TABLE_CELL_MIN_WIDTH)
         .h_full()
-        .px(px(8.0))
+        .px(TABLE_CELL_PADDING_X)
         .flex()
         .flex_col()
         .justify_center();

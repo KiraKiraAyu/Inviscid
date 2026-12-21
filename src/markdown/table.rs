@@ -274,6 +274,20 @@ pub fn get_table_metadata(
     })
 }
 
+/// Returns `true` when `row_line` is the final row of its Markdown table block.
+pub fn is_last_table_row(lines: &(impl LineSource + ?Sized), row_line: SourceLine) -> bool {
+    let next_idx = row_line.index() + 1;
+    if next_idx >= lines.line_count() {
+        return true;
+    }
+    let next = lines.source_line(SourceLine::new(next_idx));
+    let trimmed = next.trim_start();
+    !next.contains('|')
+        || trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || is_fence_line(trimmed)
+}
+
 pub fn build_empty_table_row(num_columns: usize) -> String {
     format!("|{}", "  |".repeat(num_columns.max(1)))
 }

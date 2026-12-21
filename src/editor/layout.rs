@@ -657,27 +657,26 @@ pub fn get_line_layout_height(
         .with_selection_disclosure(lcx.is_selection_disclosure)
         .with_ime_preedit(lcx.ime_preedit_cols)
         .with_heading(is_heading);
-        let visual_lines = calculate_visual_lines_for_spans(
+        let (_, text_h) = crate::editor::shaping::measure_spans_block_height(
             &parsed.spans,
             scx,
             None,
             font,
             spec.font_size,
+            spec.line_height,
             available_w,
             lcx.soft_wrap,
             lcx.text_system.as_ref(),
             false,
+            None,
+            None,
+            None,
+            0,
+            &crate::theme::DEFAULT_THEME,
+            color_override,
+            None,
         );
-        let math_height = parsed
-            .spans
-            .iter()
-            .filter(|span| !span.math_is_disclosed(lcx.is_active, lcx.cursor_col, false))
-            .filter_map(|span| span.math.as_ref())
-            .map(|math| {
-                crate::editor::shaping::math_render_size(&math.rendered, spec.font_size).height
-            })
-            .fold(px(0.0), Pixels::max);
-        spec.padding_vertical + spec.text_block_content_height(visual_lines, math_height)
+        spec.padding_vertical + text_h
     };
 
     let height = match &parsed.kind {
@@ -834,15 +833,8 @@ pub fn get_line_layout_height(
             if *is_delimiter {
                 px(0.0)
             } else {
-                let is_last = if idx + 1 >= lines.line_count() {
-                    true
-                } else {
-                    let next = lines.source_line(SourceLine::new(idx + 1));
-                    !next.contains('|')
-                        || next.trim().is_empty()
-                        || next.trim_start().starts_with('#')
-                        || next.trim_start().starts_with("```")
-                };
+                let is_last =
+                    crate::markdown::table::is_last_table_row(lines, SourceLine::new(idx));
                 let row_h = crate::editor::shaping::calculate_table_row_height_cached(
                     cells,
                     *is_header,

@@ -433,6 +433,18 @@ impl Editor {
         )
     }
 
+    pub(crate) fn find_table_cell_at_x(
+        &self,
+        source_line: crate::buffer::SourceLine,
+        x: Pixels,
+        num_cells: usize,
+    ) -> Option<usize> {
+        let key = self.current_painted_frame_key();
+        self.painted_lines
+            .borrow()
+            .find_table_cell_at_x(source_line, key, x, num_cells)
+    }
+
     pub(crate) fn painted_flow_segments(
         &self,
         source_line: crate::buffer::SourceLine,

@@ -12,8 +12,195 @@ use crate::markdown::{
 use crate::theme::Theme;
 
 use super::QUOTE_GUTTER;
-use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached};
+use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached, shape_spans_with_atoms};
+use super::row_metrics::WrappedRowMetrics;
 use super::runs::{LineShapingContext, build_line_runs_for_font_size};
+use std::sync::Arc;
+
+/// Horizontal inner padding on each side of a table cell (`px(8.0)`).
+pub(crate) const TABLE_CELL_PADDING_X: Pixels = px(8.0);
+/// Minimum outer width for each table cell (`min_w(px(60.0))`).
+pub(crate) const TABLE_CELL_MIN_WIDTH: Pixels = px(60.0);
+/// Combined left+right outer border width of a table row (`border_l_1` + `border_r_1`).
+pub(crate) const TABLE_OUTER_BORDER_X: Pixels = px(2.0);
+/// Right divider border width between adjacent table cells (`border_r_1`).
+pub(crate) const TABLE_CELL_DIVIDER_X: Pixels = px(1.0);
+
+/// Horizontal box geometry of a single table cell matching `render_table_row`'s flex layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TableCellBox {
+    pub outer_x: Pixels,
+    pub outer_width: Pixels,
+    pub inner_x: Pixels,
+    pub inner_width: Pixels,
+}
+
+#[inline]
+pub(crate) fn table_alignment_to_text_align(align: crate::markdown::TableAlignment) -> TextAlign {
+    match align {
+        crate::markdown::TableAlignment::Center => TextAlign::Center,
+        crate::markdown::TableAlignment::Right => TextAlign::Right,
+        _ => TextAlign::Left,
+    }
+}
+
+#[inline]
+pub(crate) fn table_row_vertical_borders(is_header: bool) -> (Pixels, Pixels) {
+    if is_header {
+        (px(1.0), px(2.0))
+    } else {
+        (px(0.0), px(1.0))
+    }
+}
+
+/// Computes `(row_inner_top, row_inner_height)` inside a table row's outer layout height,
+/// accounting for quote edge padding, table margins, and horizontal borders.
+pub(crate) fn table_row_content_rect(
+    row_height: Pixels,
+    is_header: bool,
+    is_last_row: bool,
+    quote_top_padding: Pixels,
+    quote_bottom_padding: Pixels,
+    base_font_size: f32,
+    cell_line_height: Pixels,
+) -> (Pixels, Pixels) {
+    let table_margin = crate::editor::geometry::table_row_margin(base_font_size);
+    let (border_top, border_bottom) = table_row_vertical_borders(is_header);
+    let top_pad = quote_top_padding + if is_header { table_margin } else { px(0.0) } + border_top;
+    let bottom_pad = quote_bottom_padding
+        + if !is_header && is_last_row {
+            table_margin
+        } else {
+            px(0.0)
+        }
+        + border_bottom;
+    let row_inner_h = (row_height - top_pad - bottom_pad).max(cell_line_height);
+    (top_pad, row_inner_h)
+}
+
+/// Picks the cell index containing `rel_x` (clamped to the first/last cell).
+pub(crate) fn table_cell_index_for_x(boxes: &[TableCellBox], rel_x: Pixels) -> usize {
+    if boxes.is_empty() {
+        return 0;
+    }
+    boxes
+        .iter()
+        .position(|b| rel_x >= b.outer_x && rel_x < b.outer_x + b.outer_width)
+        .unwrap_or_else(|| {
+            if rel_x < boxes[0].outer_x {
+                0
+            } else {
+                boxes.len() - 1
+            }
+        })
+}
+
+/// Result of shaping a single table cell and computing its centered row geometry.
+pub(crate) struct ShapedTableCellMetrics {
+    pub wrapped_line: Option<Arc<WrappedLine>>,
+    pub row_metrics: WrappedRowMetrics,
+    pub origin_y: Pixels,
+}
+
+/// Shapes a table cell (reusing `ShapedRowCache` when provided) and computes its
+/// `WrappedRowMetrics` and vertically centered `origin_y` within the row content box.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shape_table_cell_metrics(
+    spans: &[crate::markdown::InlineSpan],
+    scx: LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    font_size: Pixels,
+    line_height: Pixels,
+    inner_cell_w: Pixels,
+    row_inner_top: Pixels,
+    row_inner_h: Pixels,
+    source_line: Option<crate::buffer::SourceLine>,
+    cell_idx: Option<usize>,
+    buffer_revision: u64,
+    shaped_rows: Option<&Rc<RefCell<ShapedRowCache>>>,
+    text_system: &Rc<WindowTextSystem>,
+    base_style: &TextStyle,
+) -> ShapedTableCellMetrics {
+    let wrap_width = Some(inner_cell_w);
+    let wrapped_line = if let (Some(src_line), Some(cache)) = (source_line, shaped_rows) {
+        let key = ShapedLineKey::new(
+            buffer_revision,
+            src_line.index(),
+            cell_idx,
+            scx.theme,
+            font_size,
+            wrap_width,
+            None,
+            &scx,
+            hovered_link_range,
+        );
+        shape_line_or_cached(
+            &key,
+            spans,
+            scx,
+            hovered_link_range,
+            font_size,
+            wrap_width,
+            text_system,
+            base_style,
+            Some(cache),
+        )
+        .and_then(|cached| cached.wrapped_line)
+    } else {
+        shape_spans_with_atoms(
+            spans,
+            scx,
+            hovered_link_range,
+            font_size,
+            wrap_width,
+            text_system,
+            base_style,
+        )
+        .and_then(|mut lines| lines.drain(..).next())
+        .map(Arc::new)
+    };
+    let row_metrics = match wrapped_line.as_deref() {
+        Some(wl) => WrappedRowMetrics::compute_for_spans(wl, line_height, spans, &scx, font_size),
+        None => WrappedRowMetrics::empty(line_height),
+    };
+    let origin_y = row_inner_top + (row_inner_h - row_metrics.total_height()).max(px(0.0)) / 2.0;
+    ShapedTableCellMetrics {
+        wrapped_line,
+        row_metrics,
+        origin_y,
+    }
+}
+
+/// Computes horizontal cell boxes matching `render_table_row`'s border-box flex layout
+/// (outer row borders, inter-cell dividers, `min_w(60px)`, and horizontal padding).
+pub(crate) fn compute_table_cell_boxes(row_width: Pixels, num_cells: usize) -> Vec<TableCellBox> {
+    if num_cells == 0 {
+        return Vec::new();
+    }
+    let total_w = row_width.max(px(100.0));
+    let content_w = (total_w - TABLE_OUTER_BORDER_X).max(px(10.0));
+    let cell_outer_w = (content_w / (num_cells as f32)).max(TABLE_CELL_MIN_WIDTH);
+    let mut x = px(1.0);
+    (0..num_cells)
+        .map(|idx| {
+            let is_last = idx + 1 == num_cells;
+            let border_r = if is_last {
+                px(0.0)
+            } else {
+                TABLE_CELL_DIVIDER_X
+            };
+            let inner_width = (cell_outer_w - border_r - TABLE_CELL_PADDING_X * 2.0).max(px(10.0));
+            let cell = TableCellBox {
+                outer_x: x,
+                outer_width: cell_outer_w,
+                inner_x: x + TABLE_CELL_PADDING_X,
+                inner_width,
+            };
+            x += cell_outer_w;
+            cell
+        })
+        .collect()
+}
 
 #[inline]
 pub fn quote_content_indent_px(parsed: &ParsedLine, space_width: Pixels) -> Pixels {
@@ -428,6 +615,112 @@ fn calculate_wrapped_visual_lines_with_atoms_fallback(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn measure_spans_block_metrics(
+    spans: &[crate::markdown::InlineSpan],
+    scx: LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    base_font: Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    available_width: Pixels,
+    soft_wrap: bool,
+    text_system: Option<&Rc<WindowTextSystem>>,
+    is_monospace: bool,
+    source_line: Option<crate::buffer::SourceLine>,
+    cell_idx: Option<usize>,
+    segment_idx: Option<usize>,
+    buffer_revision: u64,
+    theme: &Theme,
+    override_color: Option<Hsla>,
+    shaped_rows: Option<&Rc<RefCell<ShapedRowCache>>>,
+) -> (usize, Pixels, Option<WrappedRowMetrics>) {
+    let wrap_width = (soft_wrap && available_width > px(0.0)).then_some(available_width);
+
+    if let Some(ts) = text_system
+        && font_size > px(0.0)
+        && available_width > px(0.0)
+    {
+        let wrapped = if let (Some(src_line), Some(cache)) = (source_line, shaped_rows) {
+            let key = ShapedLineKey::new(
+                buffer_revision,
+                src_line.index(),
+                cell_idx,
+                theme,
+                font_size,
+                wrap_width,
+                override_color,
+                &scx,
+                hovered_link_range,
+            )
+            .with_segment(segment_idx);
+            shape_line_or_cached(
+                &key,
+                spans,
+                scx,
+                hovered_link_range,
+                font_size,
+                wrap_width,
+                ts,
+                &TextStyle::default(),
+                Some(cache),
+            )
+            .and_then(|cached| cached.wrapped_line)
+        } else {
+            shape_spans_with_atoms(
+                spans,
+                scx,
+                hovered_link_range,
+                font_size,
+                wrap_width,
+                ts,
+                &TextStyle::default(),
+            )
+            .and_then(|lines| lines.into_iter().next())
+            .map(Arc::new)
+        };
+        if let Some(wrapped_line) = wrapped {
+            let metrics = WrappedRowMetrics::compute_for_spans(
+                &wrapped_line,
+                line_height,
+                spans,
+                &scx,
+                font_size,
+            );
+            let visual_lines = metrics.row_count();
+            let total_height = metrics.total_height();
+            return (visual_lines, total_height, Some(metrics));
+        }
+        return (1, line_height.max(px(0.0)), None);
+    }
+
+    let math_runs = super::row_metrics::collect_math_runs(
+        spans,
+        scx.is_active_caret,
+        scx.cursor_col,
+        scx.is_source,
+        scx.is_selection_disclosure,
+    );
+    let visual_lines = calculate_visual_lines_for_spans(
+        spans,
+        scx,
+        hovered_link_range,
+        base_font,
+        font_size,
+        available_width,
+        soft_wrap,
+        text_system,
+        is_monospace,
+    );
+    let max_math_height = math_runs
+        .iter()
+        .map(|(math, _)| super::row_metrics::math_render_metrics(&math.rendered, font_size).height)
+        .fold(px(0.0), Pixels::max);
+    let total_height =
+        WrappedRowMetrics::fallback_block_height(visual_lines, line_height, max_math_height);
+    (visual_lines, total_height, None)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn measure_spans_block_height(
     spans: &[crate::markdown::InlineSpan],
     scx: LineShapingContext<'_>,
@@ -447,72 +740,26 @@ pub(crate) fn measure_spans_block_height(
     override_color: Option<Hsla>,
     shaped_rows: Option<&Rc<RefCell<ShapedRowCache>>>,
 ) -> (usize, Pixels) {
-    let wrap_width = (soft_wrap && available_width > px(0.0)).then_some(available_width);
-    let visual_lines = if let (Some(ts), Some(src_line), Some(cache)) =
-        (text_system, source_line, shaped_rows)
-        && font_size > px(0.0)
-        && available_width > px(0.0)
-    {
-        let key = ShapedLineKey::new(
-            buffer_revision,
-            src_line.index(),
-            cell_idx,
-            theme,
-            font_size,
-            wrap_width,
-            override_color,
-            &scx,
-            hovered_link_range,
-        )
-        .with_segment(segment_idx);
-        if let Some(cached) = shape_line_or_cached(
-            &key,
-            spans,
-            scx,
-            hovered_link_range,
-            font_size,
-            wrap_width,
-            ts,
-            &TextStyle::default(),
-            Some(cache),
-        ) {
-            cached.visual_lines
-        } else {
-            calculate_visual_lines_for_spans(
-                spans,
-                scx,
-                hovered_link_range,
-                base_font,
-                font_size,
-                available_width,
-                soft_wrap,
-                text_system,
-                is_monospace,
-            )
-        }
-    } else {
-        calculate_visual_lines_for_spans(
-            spans,
-            scx,
-            hovered_link_range,
-            base_font,
-            font_size,
-            available_width,
-            soft_wrap,
-            text_system,
-            is_monospace,
-        )
-    };
-    let max_math_height = spans
-        .iter()
-        .filter(|span| !span.math_is_disclosed(scx.is_active_caret, scx.cursor_col, scx.is_source))
-        .filter_map(|span| span.math.as_ref())
-        .map(|math| math_render_size(&math.rendered, font_size).height)
-        .fold(px(0.0), Pixels::max);
-    (
-        visual_lines,
-        (line_height * (visual_lines as f32)).max(max_math_height),
-    )
+    let (visual_lines, total_height, _) = measure_spans_block_metrics(
+        spans,
+        scx,
+        hovered_link_range,
+        base_font,
+        font_size,
+        line_height,
+        available_width,
+        soft_wrap,
+        text_system,
+        is_monospace,
+        source_line,
+        cell_idx,
+        segment_idx,
+        buffer_revision,
+        theme,
+        override_color,
+        shaped_rows,
+    );
+    (visual_lines, total_height)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -578,10 +825,7 @@ pub(crate) fn calculate_table_row_height_cached(
         return min_h;
     }
 
-    let num_cells = cells.len();
-    let row_w = container_width.max(px(100.0));
-    let cell_w = row_w / (num_cells as f32);
-    let inner_cell_w = (cell_w - px(16.0)).max(px(10.0));
+    let cell_boxes = compute_table_cell_boxes(container_width, cells.len());
 
     let (font_size, line_height) =
         table_cell_font_metrics_for(is_header, base_font_size, line_height_factor);
@@ -594,11 +838,11 @@ pub(crate) fn calculate_table_row_height_cached(
         None
     };
 
-    let mut max_plain_lines = 1;
-    let mut max_plain_math_height = px(0.0);
+    let mut max_plain_cell_height = px(0.0);
     let mut max_image_cell_height = px(0.0);
 
     for (c_idx, cell) in cells.iter().enumerate() {
+        let inner_cell_w = cell_boxes[c_idx].inner_width;
         let is_disclosure_cell = disclosure_cell_idx == Some(c_idx);
         let scx = LineShapingContext::new(theme, None, false, is_disclosure_cell, cursor_col)
             .with_selection_disclosure(is_selection_disclosure)
@@ -675,16 +919,7 @@ pub(crate) fn calculate_table_row_height_cached(
             continue;
         }
 
-        for span in &cell.spans {
-            if !span.math_is_disclosed(is_disclosure_cell, cursor_col, false)
-                && let Some(math) = &span.math
-            {
-                max_plain_math_height =
-                    max_plain_math_height.max(math_render_size(&math.rendered, font_size).height);
-            }
-        }
-
-        let (lines, _) = measure_spans_block_height(
+        let (_, cell_h) = measure_spans_block_height(
             &cell.spans,
             scx,
             hovered_link_range,
@@ -703,7 +938,7 @@ pub(crate) fn calculate_table_row_height_cached(
             None,
             shaped_rows,
         );
-        max_plain_lines = max_plain_lines.max(lines);
+        max_plain_cell_height = max_plain_cell_height.max(cell_h);
     }
 
     let pad = if is_header {
@@ -711,24 +946,18 @@ pub(crate) fn calculate_table_row_height_cached(
     } else {
         px((10.0 * scale).round())
     };
-    let plain_h = line_height.max(max_plain_math_height) * (max_plain_lines as f32);
-    (pad + plain_h.max(max_image_cell_height)).max(min_h)
+    (pad + max_plain_cell_height.max(max_image_cell_height)).max(min_h)
 }
 
 pub(crate) fn math_render_size(math: &crate::math::MathSvg, font_size: Pixels) -> Size<Pixels> {
-    size(
-        px(math.width_milli_em as f32 * f32::from(font_size) * crate::math::MATH_SCALE / 1000.0),
-        px(math.height_milli_em as f32 * f32::from(font_size) * crate::math::MATH_SCALE / 1000.0),
-    )
-}
-
-pub(super) fn math_vertical_offset(line_height: Pixels, math_height: Pixels) -> Pixels {
-    (line_height.max(math_height) - math_height) / 2.0
+    let m = super::row_metrics::math_render_metrics(math, font_size);
+    size(m.width, m.height)
 }
 
 #[cfg(test)]
 mod math_render_geometry_tests {
-    use super::{math_render_size, math_vertical_offset};
+    use super::super::row_metrics::math_render_metrics;
+    use super::{compute_table_cell_boxes, math_render_size};
     use gpui::px;
 
     #[test]
@@ -736,6 +965,7 @@ mod math_render_geometry_tests {
         let math = crate::math::prepare_latex(r"\omega", false).unwrap();
         let font_size = px(16.0);
         let size = math_render_size(&math, font_size);
+        let metrics = math_render_metrics(&math, font_size);
 
         assert_eq!(
             size.width,
@@ -745,11 +975,17 @@ mod math_render_geometry_tests {
             size.height,
             px(math.height_milli_em as f32 * 16.0 * 1.2 / 1000.0)
         );
+        assert!((f32::from(metrics.ascent + metrics.descent) - f32::from(size.height)).abs() < 1e-4);
     }
 
     #[test]
-    fn math_is_centered_in_the_actual_row_height() {
-        assert_eq!(math_vertical_offset(px(24.0), px(16.0)), px(4.0));
-        assert_eq!(math_vertical_offset(px(24.0), px(32.0)), px(0.0));
+    fn table_cell_boxes_account_for_outer_and_divider_borders() {
+        let boxes = compute_table_cell_boxes(px(302.0), 3);
+        assert_eq!(boxes.len(), 3);
+        assert_eq!(boxes[0].outer_x, px(1.0));
+        assert_eq!(boxes[0].outer_width, px(100.0));
+        assert_eq!(boxes[0].inner_width, px(83.0));
+        assert_eq!(boxes[1].inner_width, px(83.0));
+        assert_eq!(boxes[2].inner_width, px(84.0));
     }
 }

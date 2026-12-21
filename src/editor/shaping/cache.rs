@@ -76,7 +76,6 @@ impl ShapedLineKey {
 #[derive(Clone)]
 pub(crate) struct CachedShapedLine {
     pub wrapped_line: Option<Arc<WrappedLine>>,
-    pub visual_lines: usize,
 }
 
 #[derive(Default)]
@@ -225,15 +224,12 @@ pub(crate) fn shape_line_or_cached(
         base_style,
     )?;
     let entry = if let Some(wrapped_line) = shaped.into_iter().next() {
-        let visual_lines = wrapped_line.wrap_boundaries.len() + 1;
         CachedShapedLine {
             wrapped_line: Some(Arc::new(wrapped_line)),
-            visual_lines,
         }
     } else {
         CachedShapedLine {
             wrapped_line: None,
-            visual_lines: 1,
         }
     };
 

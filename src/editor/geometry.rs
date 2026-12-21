@@ -6,7 +6,9 @@ use super::RenderMode;
 use super::layout::{
     SOURCE_GUTTER_WIDTH, get_block_color_override, get_block_typography_with_metrics,
 };
-use super::shaping::{QUOTE_EDGE_PADDING, QUOTE_GUTTER, effective_content_width, math_render_size};
+use super::shaping::{
+    QUOTE_EDGE_PADDING, QUOTE_GUTTER, WrappedRowMetrics, effective_content_width, math_render_size,
+};
 use crate::buffer::SourceLine;
 use crate::markdown::{BlockKind, ParsedLine};
 use crate::theme::Theme;
@@ -87,7 +89,7 @@ impl LineTextSpec {
         visual_lines: usize,
         max_math_height: Pixels,
     ) -> Pixels {
-        (self.line_height * (visual_lines as f32)).max(max_math_height)
+        WrappedRowMetrics::fallback_block_height(visual_lines, self.line_height, max_math_height)
     }
 }
 
@@ -516,15 +518,39 @@ pub struct PaintedFrameKey {
     pub marked_range: Option<(usize, usize)>,
 }
 
+/// Borrowed view over painted text geometry shared by lines, table cells, and flow segments.
+#[derive(Clone, Copy)]
+pub struct PaintedTextGeometryRef<'a> {
+    pub text_bounds: Bounds<Pixels>,
+    pub origin: Point<Pixels>,
+    pub text_align: TextAlign,
+    pub wrapped_line: Option<&'a WrappedLine>,
+    pub row_metrics: &'a WrappedRowMetrics,
+}
+
 #[derive(Clone)]
 pub struct PaintedLineGeometry {
     pub text_bounds: Bounds<Pixels>,
     pub line_height: Pixels,
     pub wrapped_line: Option<Arc<WrappedLine>>,
+    pub row_metrics: WrappedRowMetrics,
     pub is_source: bool,
     pub is_active_caret: bool,
     pub disclosure_col: usize,
     pub is_selection_disclosure: bool,
+}
+
+impl PaintedLineGeometry {
+    #[inline]
+    pub fn as_text_geometry(&self) -> PaintedTextGeometryRef<'_> {
+        PaintedTextGeometryRef {
+            text_bounds: self.text_bounds,
+            origin: self.text_bounds.origin,
+            text_align: TextAlign::Left,
+            wrapped_line: self.wrapped_line.as_deref(),
+            row_metrics: &self.row_metrics,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -534,9 +560,23 @@ pub struct PaintedCellGeometry {
     pub line_height: Pixels,
     pub text_align: TextAlign,
     pub wrapped_line: Option<Arc<WrappedLine>>,
+    pub row_metrics: WrappedRowMetrics,
     pub is_disclosure_cell: bool,
     pub disclosure_col: usize,
     pub is_selection_disclosure: bool,
+}
+
+impl PaintedCellGeometry {
+    #[inline]
+    pub fn as_text_geometry(&self) -> PaintedTextGeometryRef<'_> {
+        PaintedTextGeometryRef {
+            text_bounds: self.text_bounds,
+            origin: self.origin,
+            text_align: self.text_align,
+            wrapped_line: self.wrapped_line.as_deref(),
+            row_metrics: &self.row_metrics,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -544,9 +584,9 @@ pub enum PaintedFlowSegment {
     Text {
         text_bounds: Bounds<Pixels>,
         origin: Point<Pixels>,
-        line_height: Pixels,
         text_align: TextAlign,
         wrapped_line: Option<Arc<WrappedLine>>,
+        row_metrics: WrappedRowMetrics,
         span_indices: std::ops::Range<usize>,
     },
     Image {
@@ -697,6 +737,55 @@ impl PaintedLineGeometryCache {
             return None;
         }
         Some(entry.clone())
+    }
+
+    /// Resolves the painted table cell index containing `x` (or nearest to `x` across borders).
+    pub fn find_table_cell_at_x(
+        &self,
+        line: SourceLine,
+        expected_key: PaintedFrameKey,
+        x: Pixels,
+        num_cells: usize,
+    ) -> Option<usize> {
+        if self.frame_key != Some(expected_key) || num_cells == 0 {
+            return None;
+        }
+        let pad_x = super::shaping::TABLE_CELL_PADDING_X;
+        let mut best: Option<(usize, Pixels)> = None;
+        for c_idx in 0..num_cells {
+            let span_x = if let Some(cell) = self.cells.get(&(line, c_idx)) {
+                Some((
+                    cell.text_bounds.origin.x - pad_x,
+                    cell.text_bounds.right() + pad_x,
+                ))
+            } else if let Some((_, segs)) = self.flow_segments.get(&(line, Some(c_idx))) {
+                segs.iter()
+                    .map(|seg| match seg {
+                        PaintedFlowSegment::Text { text_bounds, .. } => *text_bounds,
+                        PaintedFlowSegment::Image { bounds, .. } => *bounds,
+                    })
+                    .reduce(|a, b| {
+                        Bounds::from_corners(
+                            point(a.origin.x.min(b.origin.x), a.origin.y.min(b.origin.y)),
+                            point(a.right().max(b.right()), a.bottom().max(b.bottom())),
+                        )
+                    })
+                    .map(|b| (b.origin.x - pad_x, b.right() + pad_x))
+            } else {
+                None
+            };
+            let Some((left, right)) = span_x else {
+                continue;
+            };
+            if x >= left && x <= right {
+                return Some(c_idx);
+            }
+            let dist = if x < left { left - x } else { x - right };
+            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
+                best = Some((c_idx, dist));
+            }
+        }
+        best.map(|(idx, _)| idx)
     }
 
     /// Returns the most recently painted cell canvas bounds, alignment, and line height

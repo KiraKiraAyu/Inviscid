@@ -2,19 +2,23 @@ use gpui::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::editor::geometry::PaintedTextGeometryRef;
 use crate::markdown::{InlineSpan, ParsedLine};
 use crate::theme::Theme;
 
 use super::cache::{ShapedLineKey, ShapedRowCache, shape_line_or_cached, shape_spans_with_atoms};
+use super::row_metrics::WrappedRowMetrics;
 use super::runs::{
     LineShapingContext, raw_col_to_visible_byte_with_selection,
     visible_byte_to_raw_col_with_selection,
 };
-use super::wrap::table_cell_font_metrics_for;
+use super::wrap::{
+    compute_table_cell_boxes, shape_table_cell_metrics, table_alignment_to_text_align,
+    table_cell_font_metrics_for, table_cell_index_for_x, table_row_content_rect,
+};
 
-/// Computes the vertical offset (in pixels from the top of the shaped text) and
-/// total wrapped visual line count for `col` within `spans`, reusing
-/// [`ShapedRowCache`] whenever available.
+/// Computes `(caret_y_offset, caret_row_height, total_block_height)` for `col` within `spans`,
+/// reusing [`ShapedRowCache`] whenever available and honoring per-row inline math heights.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn caret_visual_y_in_spans_cached(
     line_idx: usize,
@@ -30,7 +34,7 @@ pub(crate) fn caret_visual_y_in_spans_cached(
     hovered_link_range: Option<(usize, usize)>,
     text_system: &Rc<WindowTextSystem>,
     shaped_rows: Option<&Rc<RefCell<ShapedRowCache>>>,
-) -> Option<(Pixels, usize)> {
+) -> Option<(Pixels, Pixels, Pixels)> {
     let key = ShapedLineKey::new(
         buffer_revision,
         line_idx,
@@ -53,10 +57,11 @@ pub(crate) fn caret_visual_y_in_spans_cached(
         &TextStyle::default(),
         shaped_rows,
     )?;
-    let visual_lines = cached.visual_lines.max(1);
     let Some(wrapped) = cached.wrapped_line.as_deref() else {
-        return Some((px(0.0), visual_lines));
+        return Some((px(0.0), line_height, line_height));
     };
+    let row_metrics =
+        WrappedRowMetrics::compute_for_spans(wrapped, line_height, spans, &scx, font_size);
     let target_byte = raw_col_to_visible_byte_with_selection(
         col,
         spans,
@@ -65,20 +70,19 @@ pub(crate) fn caret_visual_y_in_spans_cached(
         scx.is_source,
         scx.is_selection_disclosure,
     );
-    let y = wrapped
-        .position_for_index(target_byte, line_height)
-        .map(|p| p.y)
-        .unwrap_or_else(|| {
-            if target_byte > 0 {
-                line_height * (visual_lines.saturating_sub(1) as f32)
-            } else {
-                px(0.0)
-            }
-        });
-    Some((y, visual_lines))
+    if let Some(row) = row_metrics.row_for_byte(target_byte) {
+        Some((row.y_offset, row.height, row_metrics.total_height()))
+    } else if target_byte > 0 {
+        let last = row_metrics.rows().last()?;
+        Some((last.y_offset, last.height, row_metrics.total_height()))
+    } else {
+        let first = row_metrics.rows().first()?;
+        Some((first.y_offset, first.height, row_metrics.total_height()))
+    }
 }
 
-pub fn calculate_pos_from_col(
+/// Computes `(relative_position, visual_row_height)` for `col` on a parsed line.
+pub fn calculate_pos_and_row_height_from_col(
     col: usize,
     parsed: &ParsedLine,
     font_size: Pixels,
@@ -86,9 +90,9 @@ pub fn calculate_pos_from_col(
     wrap_width: Option<Pixels>,
     scx: LineShapingContext,
     window: &mut Window,
-) -> Point<Pixels> {
+) -> (Point<Pixels>, Pixels) {
     if parsed.raw_text.is_empty() {
-        return Point::default();
+        return (Point::default(), line_height);
     }
 
     let Some(lines) = shape_spans_with_atoms(
@@ -100,10 +104,10 @@ pub fn calculate_pos_from_col(
         window.text_system(),
         &window.text_style(),
     ) else {
-        return Point::default();
+        return (Point::default(), line_height);
     };
     if lines.is_empty() {
-        return Point::default();
+        return (Point::default(), line_height);
     }
 
     let target_byte = raw_col_to_visible_byte_with_selection(
@@ -117,17 +121,40 @@ pub fn calculate_pos_from_col(
 
     let mut y_offset = px(0.0);
     for line in lines.iter() {
-        if let Some(pos) = line.position_for_index(target_byte, line_height) {
-            return point(pos.x, y_offset + pos.y);
+        let row_metrics =
+            WrappedRowMetrics::compute_for_spans(line, line_height, &parsed.spans, &scx, font_size);
+        if let Some(row) = row_metrics.row_for_byte(target_byte) {
+            let x = line.unwrapped_layout.x_for_index(target_byte) - row.x_start;
+            return (point(x, y_offset + row.y_offset), row.height);
         }
-        let num_v = line.wrap_boundaries.len() + 1;
-        y_offset += line_height * (num_v as f32);
+        y_offset += row_metrics.total_height();
     }
 
-    Point::default()
+    (Point::default(), line_height)
 }
 
-/// Returns (current_visual_line_idx, total_visual_lines) for a given buffer column on a line
+pub fn calculate_pos_from_col(
+    col: usize,
+    parsed: &ParsedLine,
+    font_size: Pixels,
+    line_height: Pixels,
+    wrap_width: Option<Pixels>,
+    scx: LineShapingContext,
+    window: &mut Window,
+) -> Point<Pixels> {
+    calculate_pos_and_row_height_from_col(
+        col,
+        parsed,
+        font_size,
+        line_height,
+        wrap_width,
+        scx,
+        window,
+    )
+    .0
+}
+
+/// Returns `(current_visual_line_idx, total_visual_lines)` for a given buffer column on a line.
 pub fn get_visual_line_info(
     col: usize,
     parsed: &ParsedLine,
@@ -173,27 +200,23 @@ pub fn get_visual_line_info(
 
     let mut visual_offset = 0;
     for line in lines.iter() {
-        let num_wrap = line.wrap_boundaries.len() + 1;
-        if let Some(pos) = line.position_for_index(target_byte, line_height) {
-            let v_idx = if line_height > px(0.0) {
-                ((pos.y / line_height).round() as usize).min(num_wrap.saturating_sub(1))
-            } else {
-                0
-            };
-            return (visual_offset + v_idx, total_visual_lines);
+        let row_metrics =
+            WrappedRowMetrics::compute_for_spans(line, line_height, &parsed.spans, &scx, font_size);
+        if let Some(row) = row_metrics.row_for_byte(target_byte) {
+            return (visual_offset + row.row_idx, total_visual_lines);
         }
-        visual_offset += num_wrap;
+        visual_offset += row_metrics.row_count();
     }
     (total_visual_lines.saturating_sub(1), total_visual_lines)
 }
 
-/// Layout and alignment geometry context for inline spans
+/// Layout and alignment geometry context for inline spans.
 #[derive(Clone, Copy)]
 pub struct SpanLayoutContext<'a> {
     pub font_size: Pixels,
     pub line_height: Pixels,
     pub wrap_width: Option<Pixels>,
-    pub align_x: Pixels,
+    pub text_align: TextAlign,
     pub total_raw_len: usize,
     pub scx: LineShapingContext<'a>,
 }
@@ -203,7 +226,7 @@ impl<'a> SpanLayoutContext<'a> {
         font_size: Pixels,
         line_height: Pixels,
         wrap_width: Option<Pixels>,
-        align_x: Pixels,
+        text_align: TextAlign,
         total_raw_len: usize,
         scx: LineShapingContext<'a>,
     ) -> Self {
@@ -211,47 +234,39 @@ impl<'a> SpanLayoutContext<'a> {
             font_size,
             line_height,
             wrap_width,
-            align_x,
+            text_align,
             total_raw_len,
             scx,
         }
     }
 }
 
-/// Table row structure and alignment metadata for hit-testing
+/// Table row structure, chrome, and disclosure metadata for fallback hit-testing.
 #[derive(Clone, Copy)]
 pub struct TableLayoutInfo<'a> {
     pub row_w: Pixels,
+    pub row_h: Pixels,
     pub cells: &'a [crate::markdown::TableCell],
     pub alignments: &'a [crate::markdown::TableAlignment],
     pub is_header: bool,
+    pub is_last_row: bool,
+    pub quote_top_padding: Pixels,
+    pub quote_bottom_padding: Pixels,
     pub base_font_size: f32,
     pub line_height: f32,
+    pub is_disclosure_line: bool,
+    pub disclosure_col: usize,
+    pub is_selection_disclosure: bool,
+    pub ime_preedit_cols: Option<(usize, usize)>,
+    pub hovered_link_range: Option<(usize, usize)>,
 }
 
-fn closest_visible_byte_in_wrapped_line(
-    relative_point: Point<Pixels>,
-    wrapped_line: &WrappedLine,
-    line_height: Pixels,
-    align_x: Pixels,
-) -> usize {
-    let text_rel_x = (relative_point.x - align_x).max(px(0.0));
-    let num_v = wrapped_line.wrap_boundaries.len() + 1;
-    let last_v = num_v - 1;
-    let max_safe_y = (last_v as f32) * line_height + line_height * 0.5;
-    let clamped_y = relative_point.y.max(px(0.0)).min(max_safe_y);
-    let text_rel_point = point(text_rel_x, clamped_y);
-    match wrapped_line.closest_index_for_position(text_rel_point, line_height) {
-        Ok(idx) => idx,
-        Err(idx) => idx,
-    }
-}
-
+/// Maps a screen-space point against painted text geometry using per-visual-row alignment
+/// and variable row heights.
 #[allow(clippy::too_many_arguments)]
-pub fn col_from_wrapped_line(
-    in_canvas_point: Point<Pixels>,
-    wrapped_line: &WrappedLine,
-    line_height: Pixels,
+pub(crate) fn col_from_painted_text(
+    screen_point: Point<Pixels>,
+    geom: PaintedTextGeometryRef<'_>,
     spans: &[InlineSpan],
     total_raw_len: usize,
     is_source: bool,
@@ -259,35 +274,16 @@ pub fn col_from_wrapped_line(
     disclosure_col: usize,
     is_selection_disclosure: bool,
 ) -> usize {
-    col_from_wrapped_line_aligned(
-        in_canvas_point,
+    let Some(wrapped_line) = geom.wrapped_line else {
+        return if is_source { 0 } else { total_raw_len };
+    };
+    let closest_byte = geom.row_metrics.closest_index_for_point(
         wrapped_line,
-        line_height,
-        px(0.0),
-        spans,
-        total_raw_len,
-        is_source,
-        is_active_caret,
-        disclosure_col,
-        is_selection_disclosure,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn col_from_wrapped_line_aligned(
-    in_canvas_point: Point<Pixels>,
-    wrapped_line: &WrappedLine,
-    line_height: Pixels,
-    align_x: Pixels,
-    spans: &[InlineSpan],
-    total_raw_len: usize,
-    is_source: bool,
-    is_active_caret: bool,
-    disclosure_col: usize,
-    is_selection_disclosure: bool,
-) -> usize {
-    let closest_byte =
-        closest_visible_byte_in_wrapped_line(in_canvas_point, wrapped_line, line_height, align_x);
+        screen_point,
+        geom.origin,
+        geom.text_bounds.size.width,
+        geom.text_align,
+    );
     visible_byte_to_raw_col_with_selection(
         closest_byte,
         spans,
@@ -299,7 +295,7 @@ pub fn col_from_wrapped_line_aligned(
     )
 }
 
-/// Performs subpixel hit-testing on arbitrary InlineSpans to a raw document column using GPUI HarfBuzz TextSystem
+/// Performs subpixel hit-testing on arbitrary `InlineSpan`s to a raw document column.
 pub(crate) fn calculate_col_from_spans(
     relative_point: Point<Pixels>,
     spans: &[InlineSpan],
@@ -331,26 +327,42 @@ pub(crate) fn calculate_col_from_spans(
     }
 
     let mut remaining_y = relative_point.y.max(px(0.0));
-    let mut chosen_line = &lines[0];
+    let mut chosen_idx = lines.len() - 1;
+    let mut chosen_metrics = WrappedRowMetrics::compute_for_spans(
+        &lines[chosen_idx],
+        lcx.line_height,
+        spans,
+        &lcx.scx,
+        lcx.font_size,
+    );
     let mut byte_offset = 0;
 
-    for line in lines.iter() {
-        let num_v = line.wrap_boundaries.len() + 1;
-        let line_h = lcx.line_height * (num_v as f32);
-        if remaining_y < line_h || std::ptr::eq(line, lines.last().unwrap()) {
-            chosen_line = line;
+    for (idx, line) in lines.iter().enumerate() {
+        let metrics = WrappedRowMetrics::compute_for_spans(
+            line,
+            lcx.line_height,
+            spans,
+            &lcx.scx,
+            lcx.font_size,
+        );
+        if remaining_y < metrics.total_height() || idx + 1 == lines.len() {
+            chosen_idx = idx;
+            chosen_metrics = metrics;
             break;
         }
-        remaining_y -= line_h;
+        remaining_y -= metrics.total_height();
         byte_offset += line.unwrapped_layout.len;
     }
 
+    let chosen_line = &lines[chosen_idx];
+    let bounds_w = lcx.wrap_width.unwrap_or_else(|| chosen_line.width());
     let closest_byte = byte_offset
-        + closest_visible_byte_in_wrapped_line(
-            point(relative_point.x, remaining_y),
+        + chosen_metrics.closest_index_for_point(
             chosen_line,
-            lcx.line_height,
-            lcx.align_x,
+            point(relative_point.x, remaining_y),
+            point(px(0.0), px(0.0)),
+            bounds_w,
+            lcx.text_align,
         );
 
     visible_byte_to_raw_col_with_selection(
@@ -364,7 +376,7 @@ pub(crate) fn calculate_col_from_spans(
     )
 }
 
-/// Performs subpixel hit-testing from relative pixel point (x, y) to raw column using GPUI HarfBuzz TextSystem with soft wrapping
+/// Performs subpixel hit-testing from relative pixel point `(x, y)` to raw column.
 pub fn calculate_col_from_point(
     relative_point: Point<Pixels>,
     parsed: &ParsedLine,
@@ -378,20 +390,116 @@ pub fn calculate_col_from_point(
         font_size,
         line_height,
         wrap_width,
-        px(0.0),
+        TextAlign::Left,
         parsed.raw_text.chars().count(),
         scx,
     );
     calculate_col_from_spans(relative_point, &parsed.spans, lcx, window)
 }
 
+/// Performs subpixel hit-testing on a specific visual row index of arbitrary `InlineSpan`s,
+/// honoring per-row variable heights and alignment.
+pub(crate) fn calculate_col_from_spans_on_visual_row(
+    in_x: Pixels,
+    visual_line_idx: usize,
+    spans: &[InlineSpan],
+    lcx: SpanLayoutContext,
+    window: &mut Window,
+) -> usize {
+    if spans.is_empty() {
+        return 0;
+    }
+    let Some(lines) = shape_spans_with_atoms(
+        spans,
+        lcx.scx,
+        None,
+        lcx.font_size,
+        lcx.wrap_width,
+        window.text_system(),
+        &window.text_style(),
+    ) else {
+        return 0;
+    };
+    if lines.is_empty() {
+        return if lcx.scx.is_source {
+            0
+        } else {
+            lcx.total_raw_len
+        };
+    }
+
+    let mut remaining_v = visual_line_idx;
+    let mut byte_offset = 0;
+    for (idx, line) in lines.iter().enumerate() {
+        let metrics = WrappedRowMetrics::compute_for_spans(
+            line,
+            lcx.line_height,
+            spans,
+            &lcx.scx,
+            lcx.font_size,
+        );
+        let row_count = metrics.row_count();
+        if remaining_v < row_count || idx + 1 == lines.len() {
+            let row = &metrics.rows()[remaining_v.min(row_count.saturating_sub(1))];
+            let bounds_w = lcx.wrap_width.unwrap_or_else(|| line.width());
+            let closest_byte = byte_offset
+                + metrics.closest_index_for_point(
+                    line,
+                    point(in_x, row.y_offset + row.height * 0.5),
+                    point(px(0.0), px(0.0)),
+                    bounds_w,
+                    lcx.text_align,
+                );
+            return visible_byte_to_raw_col_with_selection(
+                closest_byte,
+                spans,
+                lcx.scx.is_active_caret,
+                lcx.scx.cursor_col,
+                lcx.scx.is_source,
+                lcx.total_raw_len,
+                lcx.scx.is_selection_disclosure,
+            );
+        }
+        remaining_v -= row_count;
+        byte_offset += line.unwrapped_layout.len;
+    }
+    lcx.total_raw_len
+}
+
+/// Performs subpixel hit-testing on a specific visual row index of a parsed prose line.
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_col_from_point_on_visual_row(
+    in_x: Pixels,
+    visual_line_idx: usize,
+    parsed: &ParsedLine,
+    font_size: Pixels,
+    line_height: Pixels,
+    wrap_width: Option<Pixels>,
+    scx: LineShapingContext,
+    window: &mut Window,
+) -> usize {
+    let lcx = SpanLayoutContext::new(
+        font_size,
+        line_height,
+        wrap_width,
+        TextAlign::Left,
+        parsed.raw_text.chars().count(),
+        scx,
+    );
+    calculate_col_from_spans_on_visual_row(in_x, visual_line_idx, &parsed.spans, lcx, window)
+}
+
 struct TableCellGeometry<'a> {
+    pub cell_idx: usize,
     pub target_cell: &'a crate::markdown::TableCell,
     pub font_size: Pixels,
     pub line_height: Pixels,
-    pub align: crate::markdown::TableAlignment,
+    pub text_align: TextAlign,
     pub inner_cell_w: Pixels,
     pub in_cell_x: Pixels,
+    pub row_inner_top: Pixels,
+    pub row_inner_h: Pixels,
+    pub is_disclosure_cell: bool,
 }
 
 fn resolve_table_cell_geometry<'a>(
@@ -401,13 +509,9 @@ fn resolve_table_cell_geometry<'a>(
     if table.cells.is_empty() {
         return None;
     }
-    let num_cells = table.cells.len();
-    let total_w = table.row_w.max(px(100.0));
-    let cell_w = total_w / (num_cells as f32);
-    let cell_idx = ((f32::from(rel_point.x) / f32::from(cell_w))
-        .floor()
-        .max(0.0) as usize)
-        .min(num_cells - 1);
+    let boxes = compute_table_cell_boxes(table.row_w, table.cells.len());
+    let cell_idx = table_cell_index_for_x(&boxes, rel_point.x);
+    let cell_box = boxes[cell_idx];
     let target_cell = table.cells.get(cell_idx)?;
 
     let (font_size, line_height) =
@@ -417,56 +521,71 @@ fn resolve_table_cell_geometry<'a>(
         .get(cell_idx)
         .copied()
         .unwrap_or(crate::markdown::TableAlignment::None);
-
-    let cell_start_x = cell_w * (cell_idx as f32);
-    let inner_cell_w = (cell_w - px(16.0)).max(px(10.0));
-    let in_cell_x = (rel_point.x - cell_start_x - px(8.0)).max(px(0.0));
+    let (top_pad, row_inner_h) = table_row_content_rect(
+        table.row_h,
+        table.is_header,
+        table.is_last_row,
+        table.quote_top_padding,
+        table.quote_bottom_padding,
+        table.base_font_size,
+        line_height,
+    );
+    let is_disclosure_cell = table.is_disclosure_line
+        && crate::markdown::table::get_cell_index_for_col(table.cells, table.disclosure_col)
+            == cell_idx;
 
     Some(TableCellGeometry {
+        cell_idx,
         target_cell,
         font_size,
         line_height,
-        align,
-        inner_cell_w,
-        in_cell_x,
+        text_align: table_alignment_to_text_align(align),
+        inner_cell_w: cell_box.inner_width,
+        in_cell_x: (rel_point.x - cell_box.inner_x).max(px(0.0)),
+        row_inner_top: top_pad,
+        row_inner_h,
+        is_disclosure_cell,
     })
 }
 
-#[inline]
-pub(crate) fn table_align_offset(
-    cell_width: Pixels,
-    text_width: Pixels,
-    align: crate::markdown::TableAlignment,
-) -> Pixels {
-    match align {
-        crate::markdown::TableAlignment::Center => ((cell_width - text_width) / 2.0).max(px(0.0)),
-        crate::markdown::TableAlignment::Right => (cell_width - text_width).max(px(0.0)),
-        _ => px(0.0),
-    }
-}
-
-fn compute_table_cell_align_x(
-    spans: &[crate::markdown::InlineSpan],
-    scx: LineShapingContext<'_>,
-    font_size: Pixels,
-    inner_cell_w: Pixels,
-    align: crate::markdown::TableAlignment,
+fn shape_table_cell_fallback<'a>(
+    geom: &TableCellGeometry<'_>,
+    table: &TableLayoutInfo<'_>,
+    theme: &'a Theme,
     window: &mut Window,
-) -> Pixels {
-    if let Some(lines) = shape_spans_with_atoms(
-        spans,
-        scx,
+) -> Option<(
+    LineShapingContext<'a>,
+    std::sync::Arc<WrappedLine>,
+    WrappedRowMetrics,
+    Pixels,
+)> {
+    let scx = LineShapingContext::new(
+        theme,
         None,
-        font_size,
-        Some(inner_cell_w),
+        false,
+        geom.is_disclosure_cell,
+        table.disclosure_col,
+    )
+    .with_selection_disclosure(table.is_selection_disclosure)
+    .with_ime_preedit(table.ime_preedit_cols);
+    let shaped = shape_table_cell_metrics(
+        &geom.target_cell.spans,
+        scx,
+        table.hovered_link_range,
+        geom.font_size,
+        geom.line_height,
+        geom.inner_cell_w,
+        geom.row_inner_top,
+        geom.row_inner_h,
+        None,
+        Some(geom.cell_idx),
+        0,
+        None,
         window.text_system(),
         &window.text_style(),
-    ) && let Some(wrapped_line) = lines.first()
-    {
-        table_align_offset(inner_cell_w, wrapped_line.unwrapped_layout.width, align)
-    } else {
-        px(0.0)
-    }
+    );
+    let wrapped = shaped.wrapped_line?;
+    Some((scx, wrapped, shaped.row_metrics, shaped.origin_y))
 }
 
 pub fn calculate_table_cell_col_from_point(
@@ -475,68 +594,76 @@ pub fn calculate_table_cell_col_from_point(
     theme: &Theme,
     window: &mut Window,
 ) -> usize {
-    let geom = match resolve_table_cell_geometry(rel_point, &table) {
-        Some(g) => g,
-        None => return 0,
+    let Some(geom) = resolve_table_cell_geometry(rel_point, &table) else {
+        return 0;
     };
-
     let target_cell = geom.target_cell;
     if target_cell.raw_content.is_empty() || target_cell.spans.is_empty() {
         return target_cell.col_range.0;
     }
-
-    let scx = LineShapingContext::new(theme, None, false, true, target_cell.col_range.0);
-    let align_x = compute_table_cell_align_x(
-        &target_cell.spans,
-        scx,
-        geom.font_size,
-        geom.inner_cell_w,
-        geom.align,
-        window,
-    );
-
-    let lcx = SpanLayoutContext::new(
-        geom.font_size,
-        geom.line_height,
-        Some(geom.inner_cell_w),
-        align_x,
-        target_cell.col_range.1,
-        scx,
-    );
-
-    let col = calculate_col_from_spans(
+    let Some((scx, wrapped, row_metrics, origin_y)) =
+        shape_table_cell_fallback(&geom, &table, theme, window)
+    else {
+        return target_cell.col_range.0;
+    };
+    let text_geom = PaintedTextGeometryRef {
+        text_bounds: Bounds::new(
+            point(px(0.0), geom.row_inner_top),
+            size(geom.inner_cell_w, geom.row_inner_h),
+        ),
+        origin: point(px(0.0), origin_y),
+        text_align: geom.text_align,
+        wrapped_line: Some(&wrapped),
+        row_metrics: &row_metrics,
+    };
+    let col = col_from_painted_text(
         point(geom.in_cell_x, rel_point.y),
+        text_geom,
         &target_cell.spans,
-        lcx,
-        window,
+        target_cell.col_range.1,
+        false,
+        scx.is_active_caret,
+        scx.cursor_col,
+        scx.is_selection_disclosure,
     );
     col.clamp(target_cell.col_range.0, target_cell.col_range.1)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn find_link_in_wrapped_line(
+pub(crate) fn find_link_in_painted_text(
     source_line: crate::buffer::SourceLine,
-    relative_point: Point<Pixels>,
-    wrapped_line: &WrappedLine,
-    line_height: Pixels,
-    align_x: Pixels,
+    screen_point: Point<Pixels>,
+    geom: PaintedTextGeometryRef<'_>,
     spans: &[InlineSpan],
     is_source: bool,
     is_active_caret: bool,
     disclosure_col: usize,
     is_selection_disclosure: bool,
 ) -> Option<crate::editor::HoveredLink> {
-    if relative_point.x < px(0.0) || relative_point.y < px(0.0) || spans.is_empty() {
+    let wrapped_line = geom.wrapped_line?;
+    if spans.is_empty() {
+        return None;
+    }
+    if screen_point.y < geom.origin.y
+        || screen_point.y > geom.origin.y + geom.row_metrics.total_height()
+    {
+        return None;
+    }
+    let row = geom.row_metrics.row_for_y(screen_point.y - geom.origin.y);
+    let row_ox =
+        geom.row_metrics
+            .row_origin_x(geom.origin.x, geom.text_bounds.size.width, row, geom.text_align);
+    if screen_point.x < row_ox || screen_point.x > row_ox + row.width + px(4.0) {
         return None;
     }
 
-    let text_w = wrapped_line.unwrapped_layout.width;
-    if relative_point.x < align_x || relative_point.x > align_x + text_w + px(4.0) {
-        return None;
-    }
-
-    let closest_byte =
-        closest_visible_byte_in_wrapped_line(relative_point, wrapped_line, line_height, align_x);
+    let closest_byte = geom.row_metrics.closest_index_for_point(
+        wrapped_line,
+        screen_point,
+        geom.origin,
+        geom.text_bounds.size.width,
+        geom.text_align,
+    );
 
     let mut cur_byte = 0;
     for span in spans {
@@ -595,13 +722,26 @@ fn find_link_at_spans(
         &window.text_style(),
     )?;
     let wrapped_line = lines.first()?;
-
-    find_link_in_wrapped_line(
-        source_line,
-        relative_point,
+    let row_metrics = WrappedRowMetrics::compute_for_spans(
         wrapped_line,
         lcx.line_height,
-        lcx.align_x,
+        spans,
+        &lcx.scx,
+        lcx.font_size,
+    );
+    let bounds_w = lcx.wrap_width.unwrap_or_else(|| wrapped_line.width());
+    let geom = PaintedTextGeometryRef {
+        text_bounds: Bounds::new(point(px(0.0), px(0.0)), size(bounds_w, row_metrics.total_height())),
+        origin: point(px(0.0), px(0.0)),
+        text_align: lcx.text_align,
+        wrapped_line: Some(wrapped_line),
+        row_metrics: &row_metrics,
+    };
+
+    find_link_in_painted_text(
+        source_line,
+        relative_point,
+        geom,
         spans,
         lcx.scx.is_source,
         lcx.scx.is_active_caret,
@@ -619,7 +759,6 @@ pub fn find_link_in_table_row(
 ) -> Option<crate::editor::HoveredLink> {
     let geom = resolve_table_cell_geometry(rel_point, &table)?;
     let target_cell = geom.target_cell;
-
     if !target_cell
         .spans
         .iter()
@@ -627,32 +766,27 @@ pub fn find_link_in_table_row(
     {
         return None;
     }
-
-    let scx = LineShapingContext::new(theme, None, false, false, 0);
-    let align_x = compute_table_cell_align_x(
-        &target_cell.spans,
-        scx,
-        geom.font_size,
-        geom.inner_cell_w,
-        geom.align,
-        window,
-    );
-
-    let lcx = SpanLayoutContext::new(
-        geom.font_size,
-        geom.line_height,
-        Some(geom.inner_cell_w),
-        align_x,
-        target_cell.col_range.1,
-        scx,
-    );
-
-    find_link_at_spans(
+    let (scx, wrapped, row_metrics, origin_y) =
+        shape_table_cell_fallback(&geom, &table, theme, window)?;
+    let text_geom = PaintedTextGeometryRef {
+        text_bounds: Bounds::new(
+            point(px(0.0), geom.row_inner_top),
+            size(geom.inner_cell_w, geom.row_inner_h),
+        ),
+        origin: point(px(0.0), origin_y),
+        text_align: geom.text_align,
+        wrapped_line: Some(&wrapped),
+        row_metrics: &row_metrics,
+    };
+    find_link_in_painted_text(
         source_line,
         point(geom.in_cell_x, rel_point.y),
+        text_geom,
         &target_cell.spans,
-        lcx,
-        window,
+        false,
+        scx.is_active_caret,
+        scx.cursor_col,
+        scx.is_selection_disclosure,
     )
 }
 

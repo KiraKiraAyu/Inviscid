@@ -22,6 +22,8 @@ pub(crate) struct MathSvg {
     pub(crate) asset_path: String,
     pub(crate) width_milli_em: u32,
     pub(crate) height_milli_em: u32,
+    pub(crate) ascent_milli_em: u32,
+    pub(crate) descent_milli_em: u32,
     _data: Arc<[u8]>,
 }
 
@@ -243,6 +245,16 @@ fn render_uncached(tex: &str, is_display: bool) -> CachedFormula {
     let height = layout.height.clone() + &layout.depth;
     let height_milli_em =
         dimension_milli_em(&height).ok_or_else(|| "formula height out of range".to_string())?;
+    let ascent_milli_em = dimension_milli_em(&layout.height)
+        .unwrap_or_else(|| {
+            if dim_to_f64(&layout.height) < 0.0 {
+                0
+            } else {
+                height_milli_em
+            }
+        })
+        .min(height_milli_em);
+    let descent_milli_em = height_milli_em.saturating_sub(ascent_milli_em);
     if width_milli_em == 0 || height_milli_em == 0 {
         return Err("empty formula geometry".to_string());
     }
@@ -258,6 +270,8 @@ fn render_uncached(tex: &str, is_display: bool) -> CachedFormula {
         asset_path,
         width_milli_em,
         height_milli_em,
+        ascent_milli_em,
+        descent_milli_em,
         _data: data,
     })
 }
@@ -369,6 +383,14 @@ mod tests {
         assert!(rendered.asset_path.starts_with("math/"));
         assert!(rendered.width_milli_em > 0);
         assert!(rendered.height_milli_em > 0);
+        assert_eq!(
+            rendered.ascent_milli_em + rendered.descent_milli_em,
+            rendered.height_milli_em
+        );
+        let sup = prepare_latex("x^2", false).unwrap();
+        let sub = prepare_latex("x_i", false).unwrap();
+        assert!(sup.ascent_milli_em > sub.ascent_milli_em);
+        assert!(sub.descent_milli_em > sup.descent_milli_em);
         let (width_em, height_em) = rendered.size_em();
         assert!((width_em - rendered.width_milli_em as f32 * MATH_SCALE / 1000.0).abs() < 1e-6);
         assert!((height_em - rendered.height_milli_em as f32 * MATH_SCALE / 1000.0).abs() < 1e-6);
