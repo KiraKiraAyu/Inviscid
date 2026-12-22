@@ -43,6 +43,8 @@ fn visible_heading_text(spans: &[super::inline::InlineSpan]) -> String {
         if span.is_visible_for_selection(false, 0, false, false) {
             if let Some(math) = &span.math {
                 visible.push_str(&math.source);
+            } else if span.is_hard_break {
+                visible.push(' ');
             } else {
                 visible.push_str(&span.rendered_text(false, 0, false));
             }

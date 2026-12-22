@@ -34,6 +34,7 @@ pub struct InlineSpan {
     pub is_bold: bool,
     pub is_italic: bool,
     pub is_code: bool,
+    pub(crate) is_hard_break: bool,
     pub is_strikethrough: bool,
     pub is_link: bool,
     pub link_url: Option<String>,
@@ -313,26 +314,27 @@ impl InlineSpan {
         cursor_col: usize,
         is_source_mode: bool,
     ) -> Cow<'_, str> {
-        if self.math.is_some()
-            && !self.math_is_disclosed(is_active_line, cursor_col, is_source_mode)
-        {
-            return Cow::Borrowed("\u{fffc}");
+        if self.is_collapsed_atom(is_active_line, cursor_col, is_source_mode) {
+            // GPUI splits LF into separate layouts. Keep one layout per source line.
+            return Cow::Borrowed(if self.is_hard_break {
+                "\u{2028}"
+            } else {
+                "\u{fffc}"
+            });
         }
 
         Cow::Borrowed(&self.text)
     }
 
-    pub(crate) fn math_is_disclosed(
+    pub(crate) fn is_collapsed_atom(
         &self,
         is_active_line: bool,
         cursor_col: usize,
         is_source_mode: bool,
     ) -> bool {
-        self.math.is_some()
-            && (is_source_mode
-                || (is_active_line
-                    && cursor_col >= self.group_range.0
-                    && cursor_col <= self.group_range.1))
+        (self.is_hard_break || self.math.is_some())
+            && !is_source_mode
+            && !(is_active_line && (self.group_range.0..=self.group_range.1).contains(&cursor_col))
     }
 }
 
@@ -1104,6 +1106,8 @@ fn can_coalesce_plain(a: &InlineSpan, b: &InlineSpan) -> bool {
         && b.marker.is_none()
         && !a.is_code
         && !b.is_code
+        && !a.is_hard_break
+        && !b.is_hard_break
         && !a.is_image
         && !b.is_image
         && a.math.is_none()
@@ -1455,7 +1459,7 @@ fn parse_inline_chars_internal(
             continue;
         }
 
-        // Empty anchors and autolinks.
+        // Empty anchors, hard breaks and autolinks.
         if chars[i] == '<'
             && let Some(close_bracket) = chars[(i + 1)..]
                 .iter()
@@ -1463,19 +1467,26 @@ fn parse_inline_chars_internal(
                 .map(|p| p + i + 1)
         {
             let inner: String = chars[(i + 1)..close_bracket].iter().collect();
-            if !ctx.is_link
+            let is_break = inner
+                .strip_suffix('/')
+                .unwrap_or(&inner)
+                .trim_ascii_end()
+                .eq_ignore_ascii_case("br");
+            let is_anchor = !ctx.is_link
                 && matches!(&chars[close_bracket + 1..], ['<', '/', 'a' | 'A', '>', ..])
-                && parse_anchor_id(&inner).is_some()
-            {
+                && parse_anchor_id(&inner).is_some();
+            if is_break || is_anchor {
                 flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
-                let end = close_bracket + 5;
+                let end = close_bracket + 1 + if is_anchor { 4 } else { 0 };
                 let range = (base_offset + i, base_offset + end);
-                pieces.push(InlinePiece::Span(ctx.make_span(
+                let mut span = ctx.make_span(
                     chars[i..end].iter().collect::<String>(),
                     range,
                     range,
-                    Some(MarkerKind::Anchor),
-                )));
+                    is_anchor.then_some(MarkerKind::Anchor),
+                );
+                span.is_hard_break = is_break;
+                pieces.push(InlinePiece::Span(span));
                 i = end;
                 normal_start = i;
                 continue;

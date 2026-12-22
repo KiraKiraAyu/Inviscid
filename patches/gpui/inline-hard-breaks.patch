@@ -1,0 +1,35 @@
+diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
+--- a/src/text_system/line_layout.rs
++++ b/src/text_system/line_layout.rs
+@@ -430,5 +430,20 @@
+         while let Some((boundary, index, x)) = glyphs.next() {
+             let byte = text.as_bytes()[index];
++            // A zero-advance line separator forces a row even when there is ample width.
++            // Keep the separator on the preceding row and reset soft-wrap candidates.
++            if text.as_bytes()[index..].starts_with("\u{2028}".as_bytes()) {
++                if let Some(&(next, _, next_x)) = glyphs.peek() {
++                    if max_lines.is_some_and(|n| boundaries.len() >= n.saturating_sub(1)) {
++                        break;
++                    }
++                    boundaries.push(next);
++                    last_boundary = next;
++                    last_boundary_x = next_x;
++                    last_candidate_ix = None;
++                    current_segment = None;
++                }
++                continue;
++            }
+             if byte == b'\n' {
+                 continue;
+             }
+@@ -901,6 +916,9 @@
+             let text = SharedString::from(text);
+             let unwrapped_layout = self.layout_line_with_atoms::<&SharedString>(&text, font_size, runs, inline_atoms, None);
+-            let wrap_boundaries = if let Some(wrap_width) = wrap_width {
++            let effective_width = wrap_width.or_else(|| {
++                (!inline_atoms.is_empty() && text.contains('\u{2028}')).then_some(Pixels::MAX)
++            });
++            let wrap_boundaries = if let Some(wrap_width) = effective_width {
+                 unwrapped_layout.compute_wrap_boundaries(
+                     text.as_ref(),
+                     wrap_width,

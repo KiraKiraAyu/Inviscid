@@ -396,7 +396,7 @@ pub(crate) fn calculate_visual_lines_with_atoms(
     is_monospace: bool,
 ) -> usize {
     if !soft_wrap || text.is_empty() || available_width <= px(0.0) {
-        return 1;
+        return text.split_terminator('\u{2028}').count().max(1);
     }
 
     if let Some(ts) = text_system {
@@ -479,7 +479,7 @@ fn calculate_wrapped_visual_lines_with_atoms_fallback(
     fallback_is_monospace: bool,
 ) -> usize {
     if !soft_wrap || text.is_empty() || available_width <= px(0.0) {
-        return 1;
+        return text.split_terminator('\u{2028}').count().max(1);
     }
     let fs = f32::from(font_size);
     let avail = f32::from(available_width);
@@ -505,6 +505,14 @@ fn calculate_wrapped_visual_lines_with_atoms_fallback(
     let mut next_atom_idx = 0;
 
     for (byte_ix, c) in text.char_indices() {
+        if c == '\u{2028}' {
+            if byte_ix + c.len_utf8() < text.len() {
+                visual_lines += 1;
+            }
+            current_line_w = 0.0;
+            pending_word_w = 0.0;
+            continue;
+        }
         while next_atom_idx < inline_atoms.len() && inline_atoms[next_atom_idx].end <= byte_ix {
             next_atom_idx += 1;
         }

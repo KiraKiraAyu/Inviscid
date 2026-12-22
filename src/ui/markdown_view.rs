@@ -35,6 +35,10 @@ pub fn build_inline_styled_text(
         if span.is_marker() || span.text.is_empty() {
             continue;
         }
+        if span.is_hard_break {
+            text.push('\n');
+            continue;
+        }
 
         let start = text.len();
         text.push_str(&span.text);

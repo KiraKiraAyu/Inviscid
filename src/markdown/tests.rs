@@ -317,6 +317,28 @@ fn empty_anchor_discloses_only_at_the_caret_or_in_source_mode() {
 }
 
 #[test]
+fn html_breaks_preserve_source_text_and_skip_code_and_escapes() {
+    let raw = "甲<br>乙<BR/>丙<br />丁";
+    let parsed = MarkdownScanner::scan_source(&[raw.to_owned()]);
+    let line = &parsed[0];
+    assert_eq!(
+        line.visible_text(false, 0, false),
+        "甲\u{2028}乙\u{2028}丙\u{2028}丁"
+    );
+    assert_eq!(
+        line.visible_text(true, 2, false),
+        "甲<br>乙\u{2028}丙\u{2028}丁"
+    );
+    assert_eq!(line.visible_text(false, 0, true), raw);
+    let literal = r#"`<br>` \<br> <br class="x"> <bravo> <br"#;
+    let parsed = MarkdownScanner::scan_source(&[literal.to_owned()]);
+    assert_eq!(
+        parsed[0].visible_text(false, 0, false),
+        r#"<br> <br> <br class="x"> <bravo> <br"#
+    );
+}
+
+#[test]
 fn test_autolink_parsing() {
     let lines = vec!["Visit <https://example.com> today.".to_string()];
     let parsed = MarkdownScanner::scan_source(&lines);

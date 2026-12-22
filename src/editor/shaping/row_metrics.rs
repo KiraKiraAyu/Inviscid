@@ -88,7 +88,7 @@ pub(crate) fn collect_math_runs(
         }
         let rendered_text = span.rendered_text(is_active_line, cursor_col, is_source);
         if let Some(math) = &span.math
-            && !span.math_is_disclosed(is_active_line, cursor_col, is_source)
+            && span.is_collapsed_atom(is_active_line, cursor_col, is_source)
         {
             math_runs.push((
                 math.clone(),
