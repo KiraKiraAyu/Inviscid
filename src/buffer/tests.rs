@@ -2094,6 +2094,18 @@ fn test_select_all_delete_preserves_sentinel_lines() {
 }
 
 #[test]
+fn test_select_all_on_empty_buffer_keeps_empty_cursor_selection() {
+    for mut buf in [TextBuffer::new(), TextBuffer::from_str("", None)] {
+        buf.select_all();
+        assert!(buf.selection().is_empty());
+        assert_eq!(
+            buf.cursor_pos(),
+            Position::new(crate::buffer::SourceLine::new(0), 0)
+        );
+    }
+}
+
+#[test]
 fn test_list_middle_enter_splits_list() {
     let mut buf = TextBuffer::from_str("1. a\n2. b\n3. c", None);
     buf.selection = Selection::cursor(Position::new(crate::buffer::SourceLine::new(0), 4));

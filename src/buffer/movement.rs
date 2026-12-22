@@ -455,7 +455,9 @@ impl TextBuffer {
 
     pub fn select_all(&mut self) {
         self.column_goal = None;
-        if self.line_count() == 0 {
+        if self.is_empty() || self.line_count() == 0 {
+            self.selection =
+                Selection::cursor(Position::new(crate::buffer::SourceLine::new(0), 0));
             return;
         }
         let last_line = crate::buffer::SourceLine::new(self.line_count() - 1);
