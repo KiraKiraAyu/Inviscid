@@ -336,7 +336,7 @@ fn build_line_runs_impl(
                     color = scx.theme.heading_marker;
                 }
             }
-            Some(MarkerKind::Syntax | MarkerKind::HiddenBlock) => {
+            Some(MarkerKind::Syntax | MarkerKind::HiddenBlock | MarkerKind::Anchor) => {
                 color = scx.theme.heading_marker;
             }
             None => {

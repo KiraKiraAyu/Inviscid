@@ -776,6 +776,8 @@ fn render_inline_spans_html(
         if let Some(marker) = span.marker {
             if marker == MarkerKind::Link {
                 close_active_link(&mut out, &mut active_link);
+            } else if let Some(id) = span.anchor_id() {
+                let _ = write!(out, "<a id=\"{}\"></a>", escape_html(id));
             }
             idx += 1;
             continue;
@@ -947,6 +949,23 @@ mod tests {
         assert!(html.contains("<hr>"));
         assert!(html.contains("@media print"));
         assert!(html.contains("background: #ffffff;"));
+    }
+
+    #[test]
+    fn empty_anchors_export_only_escaped_ids() {
+        let md = r#"<a name='A&B'></a> [back](#A&B)
+
+<a id="bad" onclick="alert(1)"></a>"#;
+        let buffer = TextBuffer::from_str(md, None);
+        let options = ExportOptions {
+            title: "Anchors",
+            doc_path: None,
+            theme: &DEFAULT_THEME,
+        };
+        let html = render_markdown_to_html(&buffer, &options);
+        assert!(html.contains(r##"<a id="A&amp;B"></a> <a href="#A&amp;B">back</a>"##));
+        assert!(html.contains("&lt;a id=&quot;bad&quot; onclick="));
+        assert!(!html.contains("<a id=\"bad\""));
     }
 
     #[test]

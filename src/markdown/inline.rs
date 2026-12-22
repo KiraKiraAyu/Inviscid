@@ -20,6 +20,8 @@ pub enum MarkerKind {
     Syntax,
     /// Delimiters belonging to a link itself (`[`, `](url)`, `<`, `>`).
     Link,
+    /// An empty, named HTML anchor, disclosed at the caret like other inline syntax.
+    Anchor,
     /// CommonMark backslash escape prefix (`\`) before ASCII punctuation.
     Escape,
     /// Block-level prefixes (`# `, `> `, `- `, `---`, etc.) hidden in live mode.
@@ -236,6 +238,14 @@ impl InlineSpan {
 
     pub const fn is_marker(&self) -> bool {
         self.marker.is_some()
+    }
+
+    pub(crate) fn anchor_id(&self) -> Option<&str> {
+        if self.marker != Some(MarkerKind::Anchor) {
+            return None;
+        }
+        let (inner, _) = self.text.strip_prefix('<')?.split_once('>')?;
+        parse_anchor_id(inner)
     }
 
     pub const fn is_escape_marker(&self) -> bool {
@@ -1129,6 +1139,29 @@ fn coalesce_plain_spans(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
     out
 }
 
+/// Accept exactly one quoted id or name. Never pass arbitrary HTML through to export.
+fn parse_anchor_id(inner: &str) -> Option<&str> {
+    let attrs = inner.strip_prefix(['a', 'A'])?.strip_prefix([' ', '\t'])?;
+    let (key, value) = attrs.split_once('=')?;
+    let key = key.trim_ascii();
+    if !key.eq_ignore_ascii_case("id") && !key.eq_ignore_ascii_case("name") {
+        return None;
+    }
+    let value = value.trim_ascii();
+    let quote = value.chars().next()?;
+    if !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let id = value.strip_prefix(quote)?.strip_suffix(quote)?;
+    if id.is_empty()
+        || id.contains(['<', '>', '"', '\''])
+        || id.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    Some(id)
+}
+
 pub fn parse_inline_spans(text: &str, base_offset: usize) -> Vec<InlineSpan> {
     let chars: Vec<char> = text.chars().collect();
     parse_inline_chars_internal(&chars, base_offset, InlineStyleContext::default(), 0)
@@ -1422,7 +1455,7 @@ fn parse_inline_chars_internal(
             continue;
         }
 
-        // Autolinks <http://...> or <https://...>
+        // Empty anchors and autolinks.
         if chars[i] == '<'
             && let Some(close_bracket) = chars[(i + 1)..]
                 .iter()
@@ -1430,6 +1463,23 @@ fn parse_inline_chars_internal(
                 .map(|p| p + i + 1)
         {
             let inner: String = chars[(i + 1)..close_bracket].iter().collect();
+            if !ctx.is_link
+                && matches!(&chars[close_bracket + 1..], ['<', '/', 'a' | 'A', '>', ..])
+                && parse_anchor_id(&inner).is_some()
+            {
+                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                let end = close_bracket + 5;
+                let range = (base_offset + i, base_offset + end);
+                pieces.push(InlinePiece::Span(ctx.make_span(
+                    chars[i..end].iter().collect::<String>(),
+                    range,
+                    range,
+                    Some(MarkerKind::Anchor),
+                )));
+                i = end;
+                normal_start = i;
+                continue;
+            }
             if inner.starts_with("http://")
                 || inner.starts_with("https://")
                 || inner.starts_with("mailto:")

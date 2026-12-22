@@ -292,6 +292,31 @@ fn test_hyperlink_parsing_and_focus_disclosure() {
 }
 
 #[test]
+fn empty_anchor_discloses_only_at_the_caret_or_in_source_mode() {
+    let raw = r#"前<a id="top"></a>后"#;
+    let parsed = MarkdownScanner::scan_source(&[raw.to_owned()]);
+    let line = &parsed[0];
+    assert_eq!(line.visible_text(false, 0, false), "前后");
+    assert_eq!(line.visible_text(true, 0, false), "前后");
+    assert_eq!(line.visible_text(true, 3, false), raw);
+    assert_eq!(line.visible_text(false, 0, true), raw);
+    assert_eq!(line.spans[1].anchor_id(), Some("top"));
+    assert_eq!(line.spans[1].span_range, (1, raw.chars().count() - 1));
+
+    for literal in [
+        "<a href='x'></a>",
+        "<a id=''></a>",
+        "<a id='two words'></a>",
+        "<a id='x'>text</a>",
+        "<a id='x' class='y'></a>",
+        "<a id='x'>",
+    ] {
+        let parsed = MarkdownScanner::scan_source(&[literal.to_owned()]);
+        assert_eq!(parsed[0].visible_text(false, 0, false), literal);
+    }
+}
+
+#[test]
 fn test_autolink_parsing() {
     let lines = vec!["Visit <https://example.com> today.".to_string()];
     let parsed = MarkdownScanner::scan_source(&lines);

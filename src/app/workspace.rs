@@ -1413,7 +1413,7 @@ impl Workspace {
     ) {
         use crate::i18n::{ActiveLocale, TextKey};
         let target_line =
-            crate::markdown::find_heading_line_by_fragment(editor.read(cx).buffer(), fragment);
+            crate::markdown::find_line_by_fragment(editor.read(cx).buffer(), fragment);
         let Some(line) = target_line else {
             crate::notifications::warn("editor", cx.t(TextKey::ToastHeadingNotFound));
             return;
@@ -3970,6 +3970,7 @@ mod tests {
         lines.push("First setup".to_string());
         lines.push("## Setup".to_string());
         lines.push("Second setup".to_string());
+        lines.push(r#"<a id="custom"></a>"#.to_string());
         std::fs::write(&doc, lines.join("\n")).unwrap();
 
         let (ws, cx) = cx.add_window_view(|_window, cx| Workspace::new(Some(doc.clone()), cx));
@@ -4008,6 +4009,16 @@ mod tests {
             assert_eq!(
                 ws.outline_active_line_source,
                 OutlineActiveLineSource::Pinned(SourceLine::new(47))
+            );
+        });
+
+        ws.update(cx, |ws, cx| {
+            ws.open_link_target(LinkTarget::Fragment("custom".to_string()), cx);
+        });
+        ws.read_with(cx, |ws, _| {
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Pinned(SourceLine::new(49))
             );
         });
 

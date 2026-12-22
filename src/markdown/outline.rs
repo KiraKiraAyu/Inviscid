@@ -115,11 +115,11 @@ fn next_unique_anchor(anchor_counts: &mut HashMap<String, usize>, base_anchor: S
     anchor
 }
 
-/// Finds the source line of a heading matching a raw fragment (without leading `#`).
+/// Finds the source line matching a raw fragment (without leading `#`).
 ///
 /// The fragment is percent-decoded once as UTF-8. Empty fragments return `None`.
-/// Matches exact anchor first, then falls back to a lowercased comparison.
-pub(crate) fn find_heading_line_by_fragment(
+/// Preserve indexed heading lookup first. Explicit HTML IDs are case-sensitive.
+pub(crate) fn find_line_by_fragment(
     source: &(impl LineSource + ?Sized),
     raw_fragment: &str,
 ) -> Option<SourceLine> {
@@ -138,6 +138,28 @@ pub(crate) fn find_heading_line_by_fragment(
         .iter()
         .find(|item| item.anchor == lower)
         .map(|item| item.source_line)
+        .or_else(|| find_explicit_anchor(source, &decoded))
+}
+
+fn find_explicit_anchor(source: &(impl LineSource + ?Sized), id: &str) -> Option<SourceLine> {
+    let index = source.source_snapshot().structure_index();
+    for (row, raw) in source.source_lines().enumerate() {
+        // Only parse possible matches, never the entire document on a link click.
+        if !(raw.contains("</a>") || raw.contains("</A>")) || !raw.contains(id) {
+            continue;
+        }
+        let line = SourceLine::new(row);
+        if index.fence_range(line).is_some() || index.math_range(line).is_some() {
+            continue;
+        }
+        if super::inline::parse_inline_spans_with_render(&raw, 0, false)
+            .iter()
+            .any(|span| span.anchor_id() == Some(id))
+        {
+            return Some(line);
+        }
+    }
+    None
 }
 
 fn clean_heading_title(title: &str) -> String {
@@ -260,7 +282,33 @@ mod tests {
     }
 
     #[test]
-    fn find_heading_line_by_fragment_supports_cjk_encoded_case_and_duplicates() {
+    fn explicit_anchors_are_not_headings_or_code_examples() {
+        let md = [
+            "# Start",
+            "```",
+            "<a id=\"Target\"></a>",
+            "```",
+            "$$",
+            "<a id=\"Target\"></a>",
+            "$$",
+            "`<a id=\"Target\"></a>`",
+            r#"\<a id="Target"></a>"#,
+            "<a id=\"Target\" onclick=\"bad()\"></a>",
+            "<a id=\"Target\"></a>",
+            "<a name='Target'></a>",
+            "## <A NAME = '中文'></A>Section",
+        ];
+        let buffer = crate::buffer::TextBuffer::from_str(&md.join("\n"), None);
+        let find = |id| super::find_line_by_fragment(&buffer, id).map(|line| line.index());
+        assert_eq!(find("Target"), Some(10));
+        assert_eq!(find("target"), None);
+        assert_eq!(find("%E4%B8%AD%E6%96%87"), Some(12));
+        assert_eq!(find("section"), Some(12));
+        assert_eq!(super::collect_outline_from_source(&buffer).len(), 2);
+    }
+
+    #[test]
+    fn find_line_by_fragment_supports_cjk_encoded_case_and_duplicates() {
         let md = [
             "## 摘要",
             "## 补充方法S3 过程pH关联与局部敏感性分析",
@@ -272,37 +320,31 @@ mod tests {
         let buffer = crate::buffer::TextBuffer::from_str(&md, None);
 
         assert_eq!(
-            super::find_heading_line_by_fragment(&buffer, "摘要"),
+            super::find_line_by_fragment(&buffer, "摘要"),
             Some(crate::buffer::SourceLine::new(0))
         );
         assert_eq!(
-            super::find_heading_line_by_fragment(&buffer, "%E6%91%98%E8%A6%81"),
+            super::find_line_by_fragment(&buffer, "%E6%91%98%E8%A6%81"),
             Some(crate::buffer::SourceLine::new(0))
         );
         assert_eq!(
-            super::find_heading_line_by_fragment(
-                &buffer,
-                "补充方法S3-过程pH关联与局部敏感性分析"
-            ),
+            super::find_line_by_fragment(&buffer, "补充方法S3-过程pH关联与局部敏感性分析"),
             Some(crate::buffer::SourceLine::new(1))
         );
         assert_eq!(
-            super::find_heading_line_by_fragment(&buffer, "setup"),
+            super::find_line_by_fragment(&buffer, "setup"),
             Some(crate::buffer::SourceLine::new(2))
         );
         assert_eq!(
-            super::find_heading_line_by_fragment(&buffer, "setup-1"),
+            super::find_line_by_fragment(&buffer, "setup-1"),
             Some(crate::buffer::SourceLine::new(3))
         );
         assert_eq!(
-            super::find_heading_line_by_fragment(&buffer, "Setup-2"),
+            super::find_line_by_fragment(&buffer, "Setup-2"),
             Some(crate::buffer::SourceLine::new(4))
         );
-        assert_eq!(super::find_heading_line_by_fragment(&buffer, ""), None);
-        assert_eq!(
-            super::find_heading_line_by_fragment(&buffer, "missing"),
-            None
-        );
-        assert_eq!(super::find_heading_line_by_fragment(&buffer, "%FF"), None);
+        assert_eq!(super::find_line_by_fragment(&buffer, ""), None);
+        assert_eq!(super::find_line_by_fragment(&buffer, "missing"), None);
+        assert_eq!(super::find_line_by_fragment(&buffer, "%FF"), None);
     }
 }
