@@ -776,6 +776,8 @@ fn render_inline_spans_html(
         if let Some(marker) = span.marker {
             if marker == MarkerKind::Link {
                 close_active_link(&mut out, &mut active_link);
+            } else if let Some(id) = span.anchor_id() {
+                let _ = write!(out, "<a id=\"{}\"></a>", escape_html(id));
             }
             idx += 1;
             continue;
@@ -795,7 +797,9 @@ fn render_inline_spans_html(
             }
         }
 
-        if let Some(math) = &span.math {
+        if span.is_hard_break {
+            out.push_str("<br>");
+        } else if let Some(math) = &span.math {
             let (width_em, height_em) = math.rendered.size_em();
             let svg = strip_svg_xml_prolog(math.rendered.svg_str());
             let class_name = if math.is_display {
@@ -947,6 +951,38 @@ mod tests {
         assert!(html.contains("<hr>"));
         assert!(html.contains("@media print"));
         assert!(html.contains("background: #ffffff;"));
+    }
+
+    #[test]
+    fn empty_anchors_export_only_escaped_ids() {
+        let md = r#"<a name='A&B'></a> [back](#A&B)
+
+<a id="bad" onclick="alert(1)"></a>"#;
+        let buffer = TextBuffer::from_str(md, None);
+        let options = ExportOptions {
+            title: "Anchors",
+            doc_path: None,
+            theme: &DEFAULT_THEME,
+        };
+        let html = render_markdown_to_html(&buffer, &options);
+        assert!(html.contains(r##"<a id="A&amp;B"></a> <a href="#A&amp;B">back</a>"##));
+        assert!(html.contains("&lt;a id=&quot;bad&quot; onclick="));
+        assert!(!html.contains("<a id=\"bad\""));
+    }
+
+    #[test]
+    fn html_breaks_export_in_prose_and_table_cells_but_not_code() {
+        let md = "one<BR />two `<br>`\n\n| A | B |\n| --- | --- |\n| 甲<br/>乙 | <br class='x'> |";
+        let buffer = TextBuffer::from_str(md, None);
+        let options = ExportOptions {
+            title: "Breaks",
+            doc_path: None,
+            theme: &DEFAULT_THEME,
+        };
+        let html = render_markdown_to_html(&buffer, &options);
+        assert!(html.contains("one<br>two <code>&lt;br&gt;</code>"));
+        assert!(html.contains("甲<br>乙"));
+        assert!(html.contains("&lt;br class=&#39;x&#39;&gt;"));
     }
 
     #[test]

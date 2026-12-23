@@ -8870,6 +8870,73 @@ fn table_inline_styles_click_and_link_hit_testing_match_painted_geometry(
 }
 
 #[gpui::test]
+fn html_breaks_preserve_table_rows_and_source_offsets(cx: &mut gpui::TestAppContext) {
+    use crate::buffer::TextBuffer;
+    use crate::config::AppConfig;
+    use crate::editor::Editor;
+    use crate::editor::shaping::runs::{
+        raw_col_to_visible_byte_with_selection, visible_byte_to_raw_col_with_selection,
+    };
+    use crate::markdown::BlockKind;
+    use crate::theme::ThemeManager;
+
+    let config = AppConfig::default();
+    cx.update(|cx| {
+        cx.set_global(ThemeManager::from_config(&config));
+        cx.set_global(config);
+    });
+    let doc = "Top\n| A | B |\n| --- | ---: |\n| 甲<br>乙<br />丙 | one<br><br>two |\n";
+    let (editor, cx) =
+        cx.add_window_view(|_, cx| Editor::new_with_buffer(TextBuffer::from_str(doc, None), cx));
+    cx.run_until_parked();
+    editor.read_with(cx, |ed, _| {
+        let line = SourceLine::new(3);
+        let layout = ed.layout_snapshot();
+        let parsed = layout.parsed_lines.row(line.index()).unwrap();
+        let BlockKind::Table { cells, .. } = &parsed.kind else {
+            panic!("expected table");
+        };
+        for (idx, last) in ["丙", "two"].into_iter().enumerate() {
+            let painted = ed.painted_cell_geometry(line, idx, false).unwrap();
+            let wrapped = painted.wrapped_line.as_deref().unwrap();
+            let rows = painted.row_metrics.rows();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(&wrapped.text[rows[2].byte_start..], last);
+            let (prefix, _) = parsed.raw_text.split_once(last).unwrap();
+            let raw_col = prefix.chars().count();
+            let total = parsed.raw_text.chars().count();
+            let spans = &cells[idx].spans;
+            let byte =
+                raw_col_to_visible_byte_with_selection(raw_col, spans, false, 0, false, false);
+            assert_eq!(byte, rows[2].byte_start);
+            assert_eq!(
+                visible_byte_to_raw_col_with_selection(byte, spans, false, 0, false, total, false),
+                raw_col
+            );
+        }
+    });
+
+    // Disabling soft wrap must not disable explicit breaks in prose.
+    cx.update(|window, _| {
+        use crate::editor::shaping::{LineShapingContext, shape_spans_with_atoms};
+        let spans = crate::markdown::parse_inline_spans("first<br>second", 0);
+        let scx = LineShapingContext::new(&crate::theme::DEFAULT_THEME, None, false, false, 0);
+        let lines = shape_spans_with_atoms(
+            &spans,
+            scx,
+            None,
+            px(15.0),
+            None,
+            window.text_system(),
+            &window.text_style(),
+        )
+        .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].wrap_boundaries().len(), 1);
+    });
+}
+
+#[gpui::test]
 fn table_inline_math_aligns_per_row_and_matches_baseline_without_overlap(
     cx: &mut gpui::TestAppContext,
 ) {

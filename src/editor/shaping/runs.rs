@@ -58,9 +58,7 @@ pub fn raw_col_to_visible_byte_with_selection(
             if raw_col <= s_start {
                 target_byte = Some(start_byte);
             } else if raw_col <= s_end {
-                if span.math.is_some()
-                    && !span.math_is_disclosed(is_active_caret, disclosure_col, is_source)
-                {
+                if span.is_collapsed_atom(is_active_caret, disclosure_col, is_source) {
                     let end_byte = start_byte + rendered_text.len();
                     let midpoint = s_start + (s_end - s_start) / 2;
                     target_byte = Some(if raw_col <= midpoint {
@@ -114,9 +112,7 @@ pub fn visible_byte_to_raw_col_with_selection(
 
         if visible_byte < span_end_byte {
             let offset_in_span_bytes = visible_byte.saturating_sub(cur_byte);
-            if span.math.is_some()
-                && !span.math_is_disclosed(is_active_caret, cursor_col, is_source)
-            {
+            if span.is_collapsed_atom(is_active_caret, cursor_col, is_source) {
                 let midpoint = span_len / 2;
                 return if offset_in_span_bytes <= midpoint {
                     span.group_range.0
@@ -282,13 +278,14 @@ fn build_line_runs_impl(
         let span_byte_len = rendered_text.len();
         line_str.push_str(&rendered_text);
 
-        let is_undisclosed_math =
-            !span.math_is_disclosed(scx.is_active_caret, scx.cursor_col, scx.is_source);
-        if let (Some(fs), true, Some(math)) = (font_size, is_undisclosed_math, span.math.as_ref()) {
+        let collapsed = span.is_collapsed_atom(scx.is_active_caret, scx.cursor_col, scx.is_source);
+        if collapsed && let Some(fs) = font_size {
             inline_atoms.push(InlineAtom {
                 start: span_byte_start,
                 end: span_byte_start + span_byte_len,
-                width: super::wrap::math_render_size(&math.rendered, fs).width,
+                width: span.math.as_ref().map_or(px(0.0), |math| {
+                    super::wrap::math_render_size(&math.rendered, fs).width
+                }),
             });
         }
 
@@ -297,12 +294,6 @@ fn build_line_runs_impl(
         let mut background_color = None;
         let mut strikethrough = None;
         let mut underline = None;
-
-        if !span.math_is_disclosed(scx.is_active_caret, scx.cursor_col, scx.is_source)
-            && span.math.is_some()
-        {
-            color = color.opacity(0.0);
-        }
 
         if scx.is_source || scx.is_monospace || span.is_code || span.syntax_token.is_some() {
             font.family = crate::platform::platform_monospace_font().into();
@@ -336,7 +327,7 @@ fn build_line_runs_impl(
                     color = scx.theme.heading_marker;
                 }
             }
-            Some(MarkerKind::Syntax | MarkerKind::HiddenBlock) => {
+            Some(MarkerKind::Syntax | MarkerKind::HiddenBlock | MarkerKind::Anchor) => {
                 color = scx.theme.heading_marker;
             }
             None => {
@@ -360,6 +351,10 @@ fn build_line_runs_impl(
                     }
                 }
             }
+        }
+
+        if collapsed {
+            color = color.opacity(0.0);
         }
 
         if scx.is_source
@@ -386,6 +381,7 @@ fn build_line_runs_impl(
 
         if let Some((pre_start, pre_end)) = scx.ime_preedit_cols
             && pre_start < pre_end
+            && !collapsed
             && span.math.is_none()
             && span.span_range.0 < pre_end
             && span.span_range.1 > pre_start

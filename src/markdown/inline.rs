@@ -20,6 +20,8 @@ pub enum MarkerKind {
     Syntax,
     /// Delimiters belonging to a link itself (`[`, `](url)`, `<`, `>`).
     Link,
+    /// An empty, named HTML anchor, disclosed at the caret like other inline syntax.
+    Anchor,
     /// CommonMark backslash escape prefix (`\`) before ASCII punctuation.
     Escape,
     /// Block-level prefixes (`# `, `> `, `- `, `---`, etc.) hidden in live mode.
@@ -32,6 +34,7 @@ pub struct InlineSpan {
     pub is_bold: bool,
     pub is_italic: bool,
     pub is_code: bool,
+    pub(crate) is_hard_break: bool,
     pub is_strikethrough: bool,
     pub is_link: bool,
     pub link_url: Option<String>,
@@ -238,6 +241,14 @@ impl InlineSpan {
         self.marker.is_some()
     }
 
+    pub(crate) fn anchor_id(&self) -> Option<&str> {
+        if self.marker != Some(MarkerKind::Anchor) {
+            return None;
+        }
+        let (inner, _) = self.text.strip_prefix('<')?.split_once('>')?;
+        parse_anchor_id(inner)
+    }
+
     pub const fn is_escape_marker(&self) -> bool {
         matches!(self.marker, Some(MarkerKind::Escape))
     }
@@ -303,26 +314,27 @@ impl InlineSpan {
         cursor_col: usize,
         is_source_mode: bool,
     ) -> Cow<'_, str> {
-        if self.math.is_some()
-            && !self.math_is_disclosed(is_active_line, cursor_col, is_source_mode)
-        {
-            return Cow::Borrowed("\u{fffc}");
+        if self.is_collapsed_atom(is_active_line, cursor_col, is_source_mode) {
+            // GPUI splits LF into separate layouts. Keep one layout per source line.
+            return Cow::Borrowed(if self.is_hard_break {
+                "\u{2028}"
+            } else {
+                "\u{fffc}"
+            });
         }
 
         Cow::Borrowed(&self.text)
     }
 
-    pub(crate) fn math_is_disclosed(
+    pub(crate) fn is_collapsed_atom(
         &self,
         is_active_line: bool,
         cursor_col: usize,
         is_source_mode: bool,
     ) -> bool {
-        self.math.is_some()
-            && (is_source_mode
-                || (is_active_line
-                    && cursor_col >= self.group_range.0
-                    && cursor_col <= self.group_range.1))
+        (self.is_hard_break || self.math.is_some())
+            && !is_source_mode
+            && !(is_active_line && (self.group_range.0..=self.group_range.1).contains(&cursor_col))
     }
 }
 
@@ -1094,6 +1106,8 @@ fn can_coalesce_plain(a: &InlineSpan, b: &InlineSpan) -> bool {
         && b.marker.is_none()
         && !a.is_code
         && !b.is_code
+        && !a.is_hard_break
+        && !b.is_hard_break
         && !a.is_image
         && !b.is_image
         && a.math.is_none()
@@ -1127,6 +1141,29 @@ fn coalesce_plain_spans(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
         }
     }
     out
+}
+
+/// Accept exactly one quoted id or name. Never pass arbitrary HTML through to export.
+fn parse_anchor_id(inner: &str) -> Option<&str> {
+    let attrs = inner.strip_prefix(['a', 'A'])?.strip_prefix([' ', '\t'])?;
+    let (key, value) = attrs.split_once('=')?;
+    let key = key.trim_ascii();
+    if !key.eq_ignore_ascii_case("id") && !key.eq_ignore_ascii_case("name") {
+        return None;
+    }
+    let value = value.trim_ascii();
+    let quote = value.chars().next()?;
+    if !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let id = value.strip_prefix(quote)?.strip_suffix(quote)?;
+    if id.is_empty()
+        || id.contains(['<', '>', '"', '\''])
+        || id.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    Some(id)
 }
 
 pub fn parse_inline_spans(text: &str, base_offset: usize) -> Vec<InlineSpan> {
@@ -1422,7 +1459,7 @@ fn parse_inline_chars_internal(
             continue;
         }
 
-        // Autolinks <http://...> or <https://...>
+        // Empty anchors, hard breaks and autolinks.
         if chars[i] == '<'
             && let Some(close_bracket) = chars[(i + 1)..]
                 .iter()
@@ -1430,6 +1467,30 @@ fn parse_inline_chars_internal(
                 .map(|p| p + i + 1)
         {
             let inner: String = chars[(i + 1)..close_bracket].iter().collect();
+            let is_break = inner
+                .strip_suffix('/')
+                .unwrap_or(&inner)
+                .trim_ascii_end()
+                .eq_ignore_ascii_case("br");
+            let is_anchor = !ctx.is_link
+                && matches!(&chars[close_bracket + 1..], ['<', '/', 'a' | 'A', '>', ..])
+                && parse_anchor_id(&inner).is_some();
+            if is_break || is_anchor {
+                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                let end = close_bracket + 1 + if is_anchor { 4 } else { 0 };
+                let range = (base_offset + i, base_offset + end);
+                let mut span = ctx.make_span(
+                    chars[i..end].iter().collect::<String>(),
+                    range,
+                    range,
+                    is_anchor.then_some(MarkerKind::Anchor),
+                );
+                span.is_hard_break = is_break;
+                pieces.push(InlinePiece::Span(span));
+                i = end;
+                normal_start = i;
+                continue;
+            }
             if inner.starts_with("http://")
                 || inner.starts_with("https://")
                 || inner.starts_with("mailto:")

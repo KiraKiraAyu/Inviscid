@@ -22,7 +22,8 @@ PACKAGES = {
     'gpui': (
         '92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c',
         ('stable-drop-guard.patch', 'image-cache-prepaint.patch',
-         'inline-atomic-objects.patch', 'text-align-and-row-heights.patch'),
+         'inline-atomic-objects.patch', 'text-align-and-row-heights.patch',
+         'inline-hard-breaks.patch'),
     ),
     'gpui-macros': (
         '162fc413a9240af4af03d54e03eb4d0f27854334243891dbcb53bf4a50662dfe',
