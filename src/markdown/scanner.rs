@@ -1,7 +1,5 @@
 use super::indent::leading_indent_len;
 use super::inline::{InlineSpan, parse_inline_spans_with_render, unescape_ascii_punctuation_chars};
-#[cfg(test)]
-use super::prefix::is_fence_line;
 use super::prefix::{
     BlockPrefix, fence_info, is_closing_fence_for, is_thematic_break, parse_block_prefix,
     parse_fence_line,
@@ -10,8 +8,6 @@ use super::table::{
     is_table_delimiter_row, parse_table_alignments, parse_table_row_cells_with_render,
 };
 use super::types::{BlockKind, ParsedLine, QuoteContext, TableAlignment, TableCell};
-#[cfg(test)]
-use crate::buffer::EditDelta;
 use crate::buffer::{LineSource, SourceLine};
 
 mod window;
@@ -220,45 +216,6 @@ impl QuoteProjection {
     #[cfg(test)]
     pub fn quote_prefixes(&self) -> Vec<Option<usize>> {
         (0..self.len()).map(|row| self.quote_prefix(row)).collect()
-    }
-    #[cfg(test)]
-    pub(crate) fn try_update_source(
-        &mut self,
-        source: &(impl LineSource + ?Sized),
-        delta: EditDelta,
-    ) -> bool {
-        let start = delta.start_line.index();
-        let Some(end) = start.checked_add(delta.old_line_count) else {
-            return false;
-        };
-        if delta.old_line_count != delta.new_line_count
-            || source.line_count() != self.len()
-            || end > self.len()
-        {
-            return false;
-        }
-        if (start..end).any(|idx| {
-            self.quote_prefix(idx).is_none() && is_fence_line(&self.normalized_line(idx))
-        }) {
-            return false;
-        }
-        let changed: Vec<_> = (start..end)
-            .map(|idx| source.source_line(SourceLine::new(idx)))
-            .collect();
-        if changed.iter().any(|line| is_fence_line(line)) {
-            return false;
-        }
-        let changes: Vec<(usize, String)> = (start..end)
-            .zip(changed)
-            .map(|(idx, line)| (idx, line.to_string()))
-            .collect();
-        self.source.replace_rows(&changes);
-        self.index.splice(
-            start..start + delta.old_line_count,
-            &self.source,
-            start..start + delta.new_line_count,
-        );
-        true
     }
 }
 
@@ -506,16 +463,6 @@ mod window_tests {
                 math_block_range_normalized(&edited.normalized_lines(), line)
             );
         }
-    }
-
-    #[test]
-    fn projection_updates_empty_document_logical_rows() {
-        let mut buffer = TextBuffer::new();
-        let mut projection = QuoteProjection::from_source(&buffer);
-        buffer.set_cursor(crate::buffer::Position::new(SourceLine::new(1), 0));
-        buffer.insert_text("text");
-        assert!(projection.try_update_source(&buffer, buffer.last_edit_delta().unwrap()));
-        assert_eq!(projection.normalized_line(1), "text");
     }
 
     #[test]

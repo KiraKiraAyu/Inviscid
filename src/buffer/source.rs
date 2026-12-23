@@ -128,24 +128,6 @@ impl SourceSnapshot {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn replace_rows(&mut self, changes: &[(usize, String)]) {
-        while self.rope.len_lines() < self.lines {
-            self.rope.insert(self.rope.len_chars(), "\n");
-        }
-        for (row, text) in changes.iter().rev() {
-            let start = self.rope.line_to_char(*row);
-            let end = if row + 1 < self.rope.len_lines() {
-                self.rope.line_to_char(row + 1) - 1
-            } else {
-                self.rope.len_chars()
-            };
-            self.rope.remove(start..end);
-            self.rope.insert(start, text);
-        }
-        self.structure = None;
-    }
-
     pub(crate) fn structure_index(&self) -> super::StructureIndex {
         self.structure
             .clone()
