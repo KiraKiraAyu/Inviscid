@@ -753,11 +753,12 @@ impl Editor {
                 let cards_sum = crate::markdown::collect_inline_images(&cell.spans)
                     .iter()
                     .map(|img| {
-                        crate::editor::render::image::image_card_total_height(
+                        crate::editor::render::image::image_card_total_height_with_hint(
                             &img.url,
                             self.buffer.file_path(),
                             inner_cell_w,
                             self.font_size,
+                            img.size_hint,
                         )
                     })
                     .fold(px(0.0), |acc, h| acc + h);

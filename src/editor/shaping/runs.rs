@@ -1,6 +1,6 @@
 use gpui::*;
 
-use crate::markdown::{InlineSpan, MarkerKind};
+use crate::markdown::{InlineSpan, InlineTextVariant, MarkerKind};
 use crate::theme::Theme;
 
 #[cfg(test)]
@@ -224,6 +224,188 @@ pub(crate) struct PreparedLineRuns {
     pub inline_atoms: Vec<InlineAtom>,
 }
 
+/// Resolved typography and optional badge styling for a scaled inline HTML span.
+pub(crate) struct ScaledTextRunStyle {
+    pub font_size: Pixels,
+    pub run: TextRun,
+    pub pad_x: Pixels,
+    pub pad_y: Pixels,
+    pub badge: Option<(Hsla, Hsla)>,
+}
+
+fn compute_span_run_style(
+    span: &InlineSpan,
+    scx: &LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    base_style: &TextStyle,
+) -> (Font, Hsla, Option<Hsla>, Option<UnderlineStyle>, Option<StrikethroughStyle>) {
+    let pres = span.presentation();
+    let mut font = base_style.font();
+    let mut color = scx.override_color.unwrap_or(scx.theme.text_primary);
+    let mut background_color = None;
+    let mut strikethrough = None;
+    let mut underline = None;
+
+    if scx.is_source
+        || scx.is_monospace
+        || pres.uses_monospace()
+        || span.syntax_token.is_some()
+    {
+        font.family = crate::platform::platform_monospace_font().into();
+    } else {
+        font.family = crate::platform::platform_ui_font().into();
+    }
+
+    if let Some(token) = span.syntax_token {
+        color = token.color(scx.theme);
+        if token.is_italic() {
+            font.style = FontStyle::Italic;
+        }
+    }
+
+    match span.marker {
+        Some(MarkerKind::Escape) => {
+            color = scx.theme.escape_marker;
+        }
+        Some(MarkerKind::Comment) => {
+            color = scx.theme.syntax_comment;
+        }
+        Some(MarkerKind::Link) => {
+            let link_group = span.link_range.unwrap_or(span.group_range);
+            let is_link_hovered = hovered_link_range
+                .is_some_and(|range| link_group == range || span.span_range == range);
+            if is_link_hovered {
+                color = scx.theme.link_fg;
+                underline = Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(scx.theme.link_fg),
+                    wavy: false,
+                });
+            } else {
+                color = scx.theme.heading_marker;
+            }
+        }
+        Some(MarkerKind::Syntax | MarkerKind::HiddenBlock | MarkerKind::Anchor) => {
+            color = scx.theme.heading_marker;
+        }
+        None => {
+            if pres.shows_code_colors() {
+                color = scx.theme.inline_code_fg;
+                background_color = Some(scx.theme.inline_code_bg);
+            } else if pres.shows_mark_background() {
+                background_color = Some(scx.theme.search_match);
+            }
+            if span.is_link {
+                let link_group = span.link_range.unwrap_or(span.group_range);
+                let is_link_hovered = hovered_link_range
+                    .is_some_and(|range| link_group == range || span.span_range == range);
+                if !pres.code {
+                    color = scx.theme.link_fg;
+                }
+                if is_link_hovered {
+                    underline = Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(scx.theme.link_fg),
+                        wavy: false,
+                    });
+                }
+            }
+        }
+    }
+
+    if scx.is_source
+        && span
+            .math
+            .as_ref()
+            .is_some_and(|math| math.is_display && math.source == "$$")
+    {
+        color = scx.theme.heading_marker;
+    }
+
+    if scx.is_heading || pres.bold {
+        font.weight = FontWeight::BOLD;
+    }
+    if pres.italic {
+        font.style = FontStyle::Italic;
+    }
+    if pres.strikethrough {
+        strikethrough = Some(StrikethroughStyle {
+            thickness: px(1.0),
+            color: Some(color),
+        });
+    }
+    if pres.underline && underline.is_none() {
+        underline = Some(UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(color),
+            wavy: false,
+        });
+    }
+
+    (font, color, background_color, underline, strikethrough)
+}
+
+pub(crate) fn build_scaled_text_run_style(
+    span: &InlineSpan,
+    variant: InlineTextVariant,
+    scx: &LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    base_font_size: Pixels,
+    base_style: &TextStyle,
+) -> ScaledTextRunStyle {
+    let (font, color, mut background_color, underline, strikethrough) =
+        compute_span_run_style(span, scx, hovered_link_range, base_style);
+    let font_size = base_font_size * variant.font_scale();
+    let (pad_x, pad_y, badge) = if variant.is_badge() {
+        background_color = None;
+        (
+            px((f32::from(base_font_size) * 0.30).max(4.0)),
+            px(1.5),
+            Some((scx.theme.inline_code_bg, scx.theme.table_cell_border)),
+        )
+    } else {
+        (px(0.0), px(0.0), None)
+    };
+    let run = TextRun {
+        len: span.display_text().len(),
+        font,
+        color,
+        background_color,
+        underline,
+        strikethrough,
+    };
+    ScaledTextRunStyle {
+        font_size,
+        run,
+        pad_x,
+        pad_y,
+        badge,
+    }
+}
+
+pub(crate) fn measure_scaled_text_width(
+    text: &str,
+    style: &ScaledTextRunStyle,
+    text_system: Option<&std::rc::Rc<WindowTextSystem>>,
+    is_mono: bool,
+) -> Pixels {
+    if let Some(ts) = text_system {
+        let shaped = ts.shape_line(
+            SharedString::from(text.to_owned()),
+            style.font_size,
+            std::slice::from_ref(&style.run),
+            None,
+        );
+        return (shaped.width + style.pad_x * 2.0).max(px(1.0));
+    }
+    let fs = f32::from(style.font_size);
+    let text_w: f32 = text
+        .chars()
+        .map(|c| super::wrap::char_advance_ratio_with_mono(c, is_mono) * fs)
+        .sum();
+    px((text_w + f32::from(style.pad_x) * 2.0).max(1.0))
+}
+
 #[cfg(test)]
 pub fn build_line_runs(
     spans: &[InlineSpan],
@@ -231,7 +413,7 @@ pub fn build_line_runs(
     hovered_link_range: Option<(usize, usize)>,
     base_style: &TextStyle,
 ) -> (String, Vec<TextRun>) {
-    let prepared = build_line_runs_impl(spans, scx, hovered_link_range, None, base_style);
+    let prepared = build_line_runs_impl(spans, scx, hovered_link_range, None, None, base_style);
     (prepared.text, prepared.runs)
 }
 
@@ -240,9 +422,17 @@ pub(crate) fn build_line_runs_for_font_size(
     scx: LineShapingContext,
     hovered_link_range: Option<(usize, usize)>,
     font_size: Pixels,
+    text_system: Option<&std::rc::Rc<WindowTextSystem>>,
     base_style: &TextStyle,
 ) -> PreparedLineRuns {
-    build_line_runs_impl(spans, scx, hovered_link_range, Some(font_size), base_style)
+    build_line_runs_impl(
+        spans,
+        scx,
+        hovered_link_range,
+        Some(font_size),
+        text_system,
+        base_style,
+    )
 }
 
 fn build_line_runs_impl(
@@ -250,6 +440,7 @@ fn build_line_runs_impl(
     scx: LineShapingContext,
     hovered_link_range: Option<(usize, usize)>,
     font_size: Option<Pixels>,
+    text_system: Option<&std::rc::Rc<WindowTextSystem>>,
     base_style: &TextStyle,
 ) -> PreparedLineRuns {
     #[cfg(test)]
@@ -278,110 +469,46 @@ fn build_line_runs_impl(
         let span_byte_len = rendered_text.len();
         line_str.push_str(&rendered_text);
 
-        let collapsed = span.is_collapsed_atom(scx.is_active_caret, scx.cursor_col, scx.is_source);
-        if collapsed && let Some(fs) = font_size {
+        let uses_atom = span.uses_inline_atom(scx.is_active_caret, scx.cursor_col, scx.is_source);
+        let atomic_col = span.is_collapsed_atom(scx.is_active_caret, scx.cursor_col, scx.is_source);
+        if uses_atom && let Some(fs) = font_size {
+            let width = if span.is_hard_break {
+                px(0.0)
+            } else if let Some(math) = span.math.as_ref() {
+                super::wrap::math_render_size(&math.rendered, fs).width
+            } else if let Some(variant) = span.text_variant {
+                let scaled_style = build_scaled_text_run_style(
+                    span,
+                    variant,
+                    &scx,
+                    hovered_link_range,
+                    fs,
+                    base_style,
+                );
+                let is_mono = scx.is_source
+                    || scx.is_monospace
+                    || span.presentation().uses_monospace();
+                measure_scaled_text_width(span.display_text(), &scaled_style, text_system, is_mono)
+            } else {
+                px(0.0)
+            };
             inline_atoms.push(InlineAtom {
                 start: span_byte_start,
                 end: span_byte_start + span_byte_len,
-                width: span.math.as_ref().map_or(px(0.0), |math| {
-                    super::wrap::math_render_size(&math.rendered, fs).width
-                }),
+                width,
             });
         }
 
-        let mut font = base_style.font();
-        let mut color = scx.override_color.unwrap_or(scx.theme.text_primary);
-        let mut background_color = None;
-        let mut strikethrough = None;
-        let mut underline = None;
+        let (font, mut color, background_color, underline, strikethrough) =
+            compute_span_run_style(span, &scx, hovered_link_range, base_style);
 
-        if scx.is_source || scx.is_monospace || span.is_code || span.syntax_token.is_some() {
-            font.family = crate::platform::platform_monospace_font().into();
-        } else {
-            font.family = crate::platform::platform_ui_font().into();
-        }
-
-        if let Some(token) = span.syntax_token {
-            color = token.color(scx.theme);
-            if token.is_italic() {
-                font.style = FontStyle::Italic;
-            }
-        }
-
-        match span.marker {
-            Some(MarkerKind::Escape) => {
-                color = scx.theme.escape_marker;
-            }
-            Some(MarkerKind::Link) => {
-                let link_group = span.link_range.unwrap_or(span.group_range);
-                let is_link_hovered = hovered_link_range
-                    .is_some_and(|range| link_group == range || span.span_range == range);
-                if is_link_hovered {
-                    color = scx.theme.link_fg;
-                    underline = Some(UnderlineStyle {
-                        thickness: px(1.0),
-                        color: Some(scx.theme.link_fg),
-                        wavy: false,
-                    });
-                } else {
-                    color = scx.theme.heading_marker;
-                }
-            }
-            Some(MarkerKind::Syntax | MarkerKind::HiddenBlock | MarkerKind::Anchor) => {
-                color = scx.theme.heading_marker;
-            }
-            None => {
-                if span.is_code {
-                    color = scx.theme.inline_code_fg;
-                    background_color = Some(scx.theme.inline_code_bg);
-                }
-                if span.is_link {
-                    let link_group = span.link_range.unwrap_or(span.group_range);
-                    let is_link_hovered = hovered_link_range
-                        .is_some_and(|range| link_group == range || span.span_range == range);
-                    if !span.is_code {
-                        color = scx.theme.link_fg;
-                    }
-                    if is_link_hovered {
-                        underline = Some(UnderlineStyle {
-                            thickness: px(1.0),
-                            color: Some(scx.theme.link_fg),
-                            wavy: false,
-                        });
-                    }
-                }
-            }
-        }
-
-        if collapsed {
+        if uses_atom {
             color = color.opacity(0.0);
-        }
-
-        if scx.is_source
-            && span
-                .math
-                .as_ref()
-                .is_some_and(|math| math.is_display && math.source == "$$")
-        {
-            color = scx.theme.heading_marker;
-        }
-
-        if scx.is_heading || span.is_bold {
-            font.weight = FontWeight::BOLD;
-        }
-        if span.is_italic {
-            font.style = FontStyle::Italic;
-        }
-        if span.is_strikethrough && !span.is_escape_marker() {
-            strikethrough = Some(StrikethroughStyle {
-                thickness: px(1.0),
-                color: Some(color),
-            });
         }
 
         if let Some((pre_start, pre_end)) = scx.ime_preedit_cols
             && pre_start < pre_end
-            && !collapsed
+            && !atomic_col
             && span.math.is_none()
             && span.span_range.0 < pre_end
             && span.span_range.1 > pre_start

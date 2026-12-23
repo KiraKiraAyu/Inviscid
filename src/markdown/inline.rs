@@ -14,6 +14,87 @@ pub enum SyntaxToken {
     Attribute,
 }
 
+/// Inline HTML text variants rendered with scaled typography or badge styling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InlineTextVariant {
+    Sup,
+    Sub,
+    Small,
+    Kbd,
+}
+
+impl InlineTextVariant {
+    /// Font size multiplier relative to the surrounding line font size.
+    #[inline]
+    pub const fn font_scale(self) -> f32 {
+        match self {
+            Self::Sup | Self::Sub => 0.72,
+            Self::Small => 0.82,
+            Self::Kbd => 0.85,
+        }
+    }
+
+    /// Baseline offset relative to the surrounding line font size (negative moves up).
+    #[inline]
+    pub const fn baseline_shift_em(self) -> f32 {
+        match self {
+            Self::Sup => -0.34,
+            Self::Sub => 0.20,
+            Self::Small | Self::Kbd => 0.0,
+        }
+    }
+
+    /// Returns `true` when this variant renders with a rounded keycap badge.
+    #[inline]
+    pub const fn is_badge(self) -> bool {
+        matches!(self, Self::Kbd)
+    }
+
+    /// Opening and closing HTML tags for serialization.
+    #[inline]
+    pub const fn html_tags(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Sup => ("<sup>", "</sup>"),
+            Self::Sub => ("<sub>", "</sub>"),
+            Self::Small => ("<small>", "</small>"),
+            Self::Kbd => ("<kbd>", "</kbd>"),
+        }
+    }
+}
+
+/// Resolved inline visual semantics shared by editor shaping, overlay painting,
+/// HTML export, and read-only Markdown views.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InlinePresentation {
+    pub variant: Option<InlineTextVariant>,
+    pub bold: bool,
+    pub italic: bool,
+    pub strikethrough: bool,
+    pub underline: bool,
+    pub mark: bool,
+    pub code: bool,
+}
+
+impl InlinePresentation {
+    /// Returns `true` when text should use the monospace font family.
+    #[inline]
+    pub const fn uses_monospace(self) -> bool {
+        self.code || matches!(self.variant, Some(InlineTextVariant::Kbd))
+    }
+
+    /// Returns `true` when text uses inline-code foreground/background styling.
+    #[inline]
+    pub const fn shows_code_colors(self) -> bool {
+        self.code || matches!(self.variant, Some(InlineTextVariant::Kbd))
+    }
+
+    /// Returns `true` when text displays the `<mark>` highlight background.
+    #[inline]
+    pub const fn shows_mark_background(self) -> bool {
+        self.mark && !self.shows_code_colors()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MarkerKind {
     /// Inline syntax delimiters (`*`, `**`, `~~`, `` ` ``, `![`, `](img)`, etc.).
@@ -22,6 +103,8 @@ pub enum MarkerKind {
     Link,
     /// An empty, named HTML anchor, disclosed at the caret like other inline syntax.
     Anchor,
+    /// Single-line HTML comment (`<!-- ... -->`), hidden in live preview.
+    Comment,
     /// CommonMark backslash escape prefix (`\`) before ASCII punctuation.
     Escape,
     /// Block-level prefixes (`# `, `> `, `- `, `---`, etc.) hidden in live mode.
@@ -36,15 +119,23 @@ pub struct InlineSpan {
     pub is_code: bool,
     pub(crate) is_hard_break: bool,
     pub is_strikethrough: bool,
+    pub is_underline: bool,
+    pub is_mark: bool,
+    pub text_variant: Option<InlineTextVariant>,
     pub is_link: bool,
     pub link_url: Option<String>,
     pub link_range: Option<(usize, usize)>,
     pub is_image: bool,
     pub image_url: Option<String>,
+    pub(crate) image_range: Option<(usize, usize)>,
+    pub(crate) image_alt: Option<String>,
+    pub(crate) image_size: Option<(Option<u32>, Option<u32>)>,
     pub marker: Option<MarkerKind>,
     pub syntax_token: Option<SyntaxToken>,
     pub group_range: (usize, usize),
     pub span_range: (usize, usize),
+    pub(crate) entity_decoded: Option<String>,
+    pub(crate) html_anchor_id: Option<String>,
     pub(crate) math: Option<MathSpan>,
     pub(crate) mermaid: Option<MermaidSpan>,
 }
@@ -66,6 +157,7 @@ pub(crate) struct MermaidSpan {
 pub(crate) struct InlineImageRef {
     pub(crate) alt: String,
     pub(crate) url: String,
+    pub(crate) size_hint: Option<(Option<u32>, Option<u32>)>,
     pub(crate) group_range: (usize, usize),
     pub(crate) span_indices: std::ops::Range<usize>,
 }
@@ -87,37 +179,54 @@ pub(crate) fn has_inline_images(spans: &[InlineSpan]) -> bool {
         .any(|span| span.is_image && span.image_url.is_some())
 }
 
+/// Collects the contiguous inline image starting at `start_idx`, grouping by
+/// per-image identity (`image_range`, falling back to `group_range`) rather than
+/// outer style scope so sibling images inside `<small>` or `<a>` stay distinct.
+pub(crate) fn collect_image_at(spans: &[InlineSpan], start_idx: usize) -> Option<InlineImageRef> {
+    let span = spans.get(start_idx)?;
+    if !span.is_image {
+        return None;
+    }
+    let raw_url = span.image_url.as_deref()?;
+    let img_key = span.image_range.unwrap_or(span.group_range);
+    let mut alt = String::new();
+    let mut explicit_alt: Option<String> = None;
+    let mut size_hint: Option<(Option<u32>, Option<u32>)> = None;
+    let mut scan = start_idx;
+    while scan < spans.len()
+        && spans[scan].is_image
+        && spans[scan].image_range.unwrap_or(spans[scan].group_range) == img_key
+    {
+        if let Some(a) = &spans[scan].image_alt {
+            explicit_alt = Some(a.clone());
+        }
+        if size_hint.is_none() && spans[scan].image_size.is_some() {
+            size_hint = spans[scan].image_size;
+        }
+        if !spans[scan].is_marker() {
+            alt.push_str(&spans[scan].text);
+        }
+        scan += 1;
+    }
+    Some(InlineImageRef {
+        alt: explicit_alt.unwrap_or_else(|| unescape_ascii_punctuation(&alt)),
+        url: raw_url.to_string(),
+        size_hint,
+        group_range: img_key,
+        span_indices: start_idx..scan,
+    })
+}
+
 pub(crate) fn collect_inline_images(spans: &[InlineSpan]) -> Vec<InlineImageRef> {
     let mut images = Vec::new();
     let mut idx = 0;
     while idx < spans.len() {
-        let span = &spans[idx];
-        if span.is_image
-            && let Some(raw_url) = span.image_url.as_deref()
-        {
-            let group = span.group_range;
-            let mut alt = String::new();
-            let mut scan = idx;
-            while scan < spans.len()
-                && spans[scan].is_image
-                && spans[scan].group_range == group
-                && spans[scan].image_url.as_deref() == Some(raw_url)
-            {
-                if !spans[scan].is_marker() {
-                    alt.push_str(&spans[scan].text);
-                }
-                scan += 1;
-            }
-            images.push(InlineImageRef {
-                alt: unescape_ascii_punctuation(&alt),
-                url: raw_url.to_string(),
-                group_range: group,
-                span_indices: idx..scan,
-            });
-            idx = scan;
-            continue;
+        if let Some(image) = collect_image_at(spans, idx) {
+            idx = image.span_indices.end;
+            images.push(image);
+        } else {
+            idx += 1;
         }
-        idx += 1;
     }
     images
 }
@@ -242,11 +351,7 @@ impl InlineSpan {
     }
 
     pub(crate) fn anchor_id(&self) -> Option<&str> {
-        if self.marker != Some(MarkerKind::Anchor) {
-            return None;
-        }
-        let (inner, _) = self.text.strip_prefix('<')?.split_once('>')?;
-        parse_anchor_id(inner)
+        self.html_anchor_id.as_deref()
     }
 
     pub const fn is_escape_marker(&self) -> bool {
@@ -257,12 +362,32 @@ impl InlineSpan {
         matches!(self.marker, Some(MarkerKind::HiddenBlock))
     }
 
+    /// Canonical presentation semantics derived from this span's style flags and marker kind.
+    #[inline]
+    pub const fn presentation(&self) -> InlinePresentation {
+        let suppress_decor = self.is_escape_marker();
+        let is_content = self.marker.is_none();
+        InlinePresentation {
+            variant: if is_content { self.text_variant } else { None },
+            bold: self.is_bold,
+            italic: self.is_italic,
+            strikethrough: self.is_strikethrough && !suppress_decor,
+            underline: self.is_underline && !suppress_decor,
+            mark: self.is_mark && is_content,
+            code: self.is_code && is_content,
+        }
+    }
+
     pub(crate) fn shift(&mut self, offset: usize) {
         self.group_range.0 += offset;
         self.group_range.1 += offset;
         self.span_range.0 += offset;
         self.span_range.1 += offset;
         if let Some(range) = &mut self.link_range {
+            range.0 += offset;
+            range.1 += offset;
+        }
+        if let Some(range) = &mut self.image_range {
             range.0 += offset;
             range.1 += offset;
         }
@@ -308,19 +433,75 @@ impl InlineSpan {
         }
     }
 
+    #[inline]
+    pub(crate) fn display_text(&self) -> &str {
+        self.entity_decoded.as_deref().unwrap_or(&self.text)
+    }
+
+    #[inline]
+    pub(crate) fn is_disclosed(
+        &self,
+        is_active_line: bool,
+        cursor_col: usize,
+        is_source_mode: bool,
+    ) -> bool {
+        is_source_mode
+            || (is_active_line && (self.group_range.0..=self.group_range.1).contains(&cursor_col))
+    }
+
+    #[inline]
+    pub(crate) fn is_collapsed_overlay_text(
+        &self,
+        is_active_line: bool,
+        cursor_col: usize,
+        is_source_mode: bool,
+    ) -> bool {
+        self.marker.is_none()
+            && self.text_variant.is_some()
+            && !self.is_hard_break
+            && self.math.is_none()
+            && !self.is_disclosed(is_active_line, cursor_col, is_source_mode)
+    }
+
+    #[inline]
+    pub(crate) fn is_collapsed_entity(
+        &self,
+        is_active_line: bool,
+        cursor_col: usize,
+        is_source_mode: bool,
+    ) -> bool {
+        self.entity_decoded.is_some()
+            && !self.is_disclosed(is_active_line, cursor_col, is_source_mode)
+    }
+
+    /// Returns `true` when this span is replaced by an `InlineAtom` during shaping.
+    #[inline]
+    pub(crate) fn uses_inline_atom(
+        &self,
+        is_active_line: bool,
+        cursor_col: usize,
+        is_source_mode: bool,
+    ) -> bool {
+        ((self.is_hard_break || self.math.is_some())
+            && !self.is_disclosed(is_active_line, cursor_col, is_source_mode))
+            || self.is_collapsed_overlay_text(is_active_line, cursor_col, is_source_mode)
+    }
+
     pub(crate) fn rendered_text(
         &self,
         is_active_line: bool,
         cursor_col: usize,
         is_source_mode: bool,
     ) -> Cow<'_, str> {
-        if self.is_collapsed_atom(is_active_line, cursor_col, is_source_mode) {
+        if self.is_hard_break && !self.is_disclosed(is_active_line, cursor_col, is_source_mode) {
             // GPUI splits LF into separate layouts. Keep one layout per source line.
-            return Cow::Borrowed(if self.is_hard_break {
-                "\u{2028}"
-            } else {
-                "\u{fffc}"
-            });
+            return Cow::Borrowed("\u{2028}");
+        }
+        if self.uses_inline_atom(is_active_line, cursor_col, is_source_mode) {
+            return Cow::Borrowed("\u{fffc}");
+        }
+        if self.is_collapsed_entity(is_active_line, cursor_col, is_source_mode) {
+            return Cow::Borrowed(self.display_text());
         }
 
         Cow::Borrowed(&self.text)
@@ -332,9 +513,8 @@ impl InlineSpan {
         cursor_col: usize,
         is_source_mode: bool,
     ) -> bool {
-        (self.is_hard_break || self.math.is_some())
-            && !is_source_mode
-            && !(is_active_line && (self.group_range.0..=self.group_range.1).contains(&cursor_col))
+        self.uses_inline_atom(is_active_line, cursor_col, is_source_mode)
+            || self.is_collapsed_entity(is_active_line, cursor_col, is_source_mode)
     }
 }
 
@@ -343,6 +523,9 @@ struct InlineStyleContext<'a> {
     is_bold: bool,
     is_italic: bool,
     is_strikethrough: bool,
+    is_underline: bool,
+    is_mark: bool,
+    text_variant: Option<InlineTextVariant>,
     is_link: bool,
     link_url: Option<&'a str>,
     link_range: Option<(usize, usize)>,
@@ -362,6 +545,9 @@ impl InlineStyleContext<'_> {
             is_bold: self.is_bold,
             is_italic: self.is_italic,
             is_strikethrough: self.is_strikethrough,
+            is_underline: self.is_underline,
+            is_mark: self.is_mark,
+            text_variant: self.text_variant,
             is_link: self.is_link,
             link_url: self.link_url.map(str::to_string),
             link_range: self.link_range,
@@ -394,6 +580,15 @@ impl InlineStyleContext<'_> {
         if self.is_strikethrough {
             span.is_strikethrough = true;
         }
+        if self.is_underline {
+            span.is_underline = true;
+        }
+        if self.is_mark {
+            span.is_mark = true;
+        }
+        if span.text_variant.is_none() && self.text_variant.is_some() {
+            span.text_variant = self.text_variant;
+        }
     }
 
     fn make_math_span(
@@ -408,6 +603,8 @@ impl InlineStyleContext<'_> {
         span.is_bold = self.is_bold;
         span.is_italic = self.is_italic;
         span.is_strikethrough = self.is_strikethrough;
+        span.is_underline = self.is_underline;
+        span.is_mark = self.is_mark;
         span.is_link = self.is_link;
         span.link_url = self.link_url.map(str::to_string);
         span.link_range = self.link_range;
@@ -749,7 +946,7 @@ impl DelimiterRun {
 
 enum InlinePiece {
     Span(InlineSpan),
-    Link(Vec<InlineSpan>),
+    Group(Vec<InlineSpan>),
     Delim(DelimiterRun),
 }
 
@@ -1086,8 +1283,8 @@ fn emit_emphasis_range(
                 ctx.apply_emphasis(&mut s);
                 out.push(s);
             }
-            InlinePiece::Link(link_spans) => {
-                for span in link_spans {
+            InlinePiece::Group(group_spans) => {
+                for span in group_spans {
                     let mut s = span.clone();
                     ctx.apply_emphasis(&mut s);
                     out.push(s);
@@ -1110,6 +1307,10 @@ fn can_coalesce_plain(a: &InlineSpan, b: &InlineSpan) -> bool {
         && !b.is_hard_break
         && !a.is_image
         && !b.is_image
+        && a.entity_decoded.is_none()
+        && b.entity_decoded.is_none()
+        && a.html_anchor_id.is_none()
+        && b.html_anchor_id.is_none()
         && a.math.is_none()
         && b.math.is_none()
         && a.mermaid.is_none()
@@ -1122,6 +1323,9 @@ fn can_coalesce_plain(a: &InlineSpan, b: &InlineSpan) -> bool {
         && a.is_bold == b.is_bold
         && a.is_italic == b.is_italic
         && a.is_strikethrough == b.is_strikethrough
+        && a.is_underline == b.is_underline
+        && a.is_mark == b.is_mark
+        && a.text_variant == b.text_variant
         && a.is_link == b.is_link
         && a.link_url == b.link_url
         && a.link_range == b.link_range
@@ -1141,29 +1345,6 @@ fn coalesce_plain_spans(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
         }
     }
     out
-}
-
-/// Accept exactly one quoted id or name. Never pass arbitrary HTML through to export.
-fn parse_anchor_id(inner: &str) -> Option<&str> {
-    let attrs = inner.strip_prefix(['a', 'A'])?.strip_prefix([' ', '\t'])?;
-    let (key, value) = attrs.split_once('=')?;
-    let key = key.trim_ascii();
-    if !key.eq_ignore_ascii_case("id") && !key.eq_ignore_ascii_case("name") {
-        return None;
-    }
-    let value = value.trim_ascii();
-    let quote = value.chars().next()?;
-    if !matches!(quote, '"' | '\'') {
-        return None;
-    }
-    let id = value.strip_prefix(quote)?.strip_suffix(quote)?;
-    if id.is_empty()
-        || id.contains(['<', '>', '"', '\''])
-        || id.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return None;
-    }
-    Some(id)
 }
 
 pub fn parse_inline_spans(text: &str, base_offset: usize) -> Vec<InlineSpan> {
@@ -1361,6 +1542,7 @@ fn parse_inline_chars_internal(
                 text: "![".to_string(),
                 is_image: true,
                 image_url: Some(url.clone()),
+                image_range: Some((group_start, group_end)),
                 marker: Some(MarkerKind::Syntax),
                 group_range: (group_start, group_end),
                 span_range: (group_start, base_offset + i + 2),
@@ -1372,6 +1554,7 @@ fn parse_inline_chars_internal(
                     text: alt_text,
                     is_image: true,
                     image_url: Some(url.clone()),
+                    image_range: Some((group_start, group_end)),
                     group_range: (group_start, group_end),
                     span_range: (base_offset + i + 2, base_offset + close_bracket),
                     ..Default::default()
@@ -1382,6 +1565,7 @@ fn parse_inline_chars_internal(
                 text: close_str,
                 is_image: true,
                 image_url: Some(url),
+                image_range: Some((group_start, group_end)),
                 marker: Some(MarkerKind::Syntax),
                 group_range: (group_start, group_end),
                 span_range: (base_offset + close_bracket, group_end),
@@ -1452,82 +1636,351 @@ fn parse_inline_chars_internal(
                 (base_offset + close_bracket, group_end),
                 Some(MarkerKind::Link),
             ));
-            pieces.push(InlinePiece::Link(link_spans));
+            pieces.push(InlinePiece::Group(link_spans));
 
             i = close_paren + 1;
             normal_start = i;
             continue;
         }
 
-        // Empty anchors, hard breaks and autolinks.
-        if chars[i] == '<'
-            && let Some(close_bracket) = chars[(i + 1)..]
+        // Allowlisted inline HTML comments, void tags, paired tags, and autolinks.
+        if chars[i] == '<' {
+            if let Some(comment_end) = super::html::parse_html_comment(chars, i) {
+                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                let range = (base_offset + i, base_offset + comment_end);
+                pieces.push(InlinePiece::Span(ctx.make_span(
+                    chars[i..comment_end].iter().collect::<String>(),
+                    range,
+                    range,
+                    Some(MarkerKind::Comment),
+                )));
+                i = comment_end;
+                normal_start = i;
+                continue;
+            }
+
+            if let Some(parsed_tag) = super::html::parse_html_open_tag(chars, i) {
+                match parsed_tag.tag {
+                    super::html::HtmlOpenTag::Break => {
+                        flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                        let end = parsed_tag.open_end;
+                        let range = (base_offset + i, base_offset + end);
+                        let mut span = ctx.make_span(
+                            chars[i..end].iter().collect::<String>(),
+                            range,
+                            range,
+                            None,
+                        );
+                        span.is_hard_break = true;
+                        pieces.push(InlinePiece::Span(span));
+                        i = end;
+                        normal_start = i;
+                        continue;
+                    }
+                    super::html::HtmlOpenTag::Img {
+                        src,
+                        alt,
+                        width,
+                        height,
+                    } => {
+                        flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                        let end = parsed_tag.open_end;
+                        let range = (base_offset + i, base_offset + end);
+                        let size = (width.is_some() || height.is_some()).then_some((width, height));
+                        pieces.push(InlinePiece::Span(InlineSpan {
+                            text: chars[i..end].iter().collect::<String>(),
+                            is_image: true,
+                            image_url: Some(src),
+                            image_range: Some(range),
+                            image_alt: Some(alt),
+                            image_size: size,
+                            marker: Some(MarkerKind::Syntax),
+                            group_range: range,
+                            span_range: range,
+                            ..Default::default()
+                        }));
+                        i = end;
+                        normal_start = i;
+                        continue;
+                    }
+                    super::html::HtmlOpenTag::Anchor { href, id } => {
+                        if !ctx.is_link
+                            && let Some((close_start, close_end)) =
+                                super::html::find_matching_close_tag(
+                                    chars,
+                                    parsed_tag.open_end,
+                                    "a",
+                                )
+                        {
+                            let inner_start = parsed_tag.open_end;
+                            if inner_start == close_start && href.is_none() && id.is_some() {
+                                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                                let range = (base_offset + i, base_offset + close_end);
+                                let mut span = ctx.make_span(
+                                    chars[i..close_end].iter().collect::<String>(),
+                                    range,
+                                    range,
+                                    Some(MarkerKind::Anchor),
+                                );
+                                span.html_anchor_id = id;
+                                pieces.push(InlinePiece::Span(span));
+                                i = close_end;
+                                normal_start = i;
+                                continue;
+                            }
+                            if inner_start < close_start
+                                && let Some(href_url) = href
+                            {
+                                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                                let group_start = base_offset + i;
+                                let group_end = base_offset + close_end;
+                                let mut inner_ctx = ctx;
+                                inner_ctx.is_link = true;
+                                inner_ctx.link_url = Some(&href_url);
+                                inner_ctx.link_range = Some((group_start, group_end));
+
+                                let mut open_span = inner_ctx.make_span(
+                                    chars[i..inner_start].iter().collect::<String>(),
+                                    (group_start, group_end),
+                                    (group_start, base_offset + inner_start),
+                                    Some(MarkerKind::Link),
+                                );
+                                open_span.html_anchor_id = id;
+                                let mut group_spans = vec![open_span];
+
+                                let inner_chars = &chars[inner_start..close_start];
+                                if depth < 8 {
+                                    let mut inner_spans = parse_inline_chars_internal(
+                                        inner_chars,
+                                        base_offset + inner_start,
+                                        inner_ctx,
+                                        depth + 1,
+                                    );
+                                    if let Some(first) = inner_spans.first_mut()
+                                        && !first.is_marker()
+                                    {
+                                        first.group_range.0 = group_start;
+                                    }
+                                    if let Some(last) = inner_spans.last_mut()
+                                        && !last.is_marker()
+                                    {
+                                        last.group_range.1 = group_end;
+                                    }
+                                    group_spans.append(&mut inner_spans);
+                                } else {
+                                    group_spans.push(inner_ctx.make_span(
+                                        inner_chars.iter().collect::<String>(),
+                                        (group_start, group_end),
+                                        (base_offset + inner_start, base_offset + close_start),
+                                        None,
+                                    ));
+                                }
+
+                                group_spans.push(inner_ctx.make_span(
+                                    chars[close_start..close_end].iter().collect::<String>(),
+                                    (group_start, group_end),
+                                    (base_offset + close_start, group_end),
+                                    Some(MarkerKind::Link),
+                                ));
+                                pieces.push(InlinePiece::Group(group_spans));
+                                i = close_end;
+                                normal_start = i;
+                                continue;
+                            }
+                        }
+                    }
+                    super::html::HtmlOpenTag::Style(style_tag) => {
+                        if let Some((close_start, close_end)) =
+                            super::html::find_matching_close_tag(
+                                chars,
+                                parsed_tag.open_end,
+                                parsed_tag.tag_name,
+                            )
+                            && parsed_tag.open_end < close_start
+                        {
+                            flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                            let inner_start = parsed_tag.open_end;
+                            let group_start = base_offset + i;
+                            let group_end = base_offset + close_end;
+                            let group_range = (group_start, group_end);
+                            let mut group_spans = Vec::new();
+                            let inner_chars = &chars[inner_start..close_start];
+
+                            if style_tag == super::html::HtmlStyleTag::Code {
+                                group_spans.push(ctx.make_span(
+                                    chars[i..inner_start].iter().collect::<String>(),
+                                    group_range,
+                                    (group_start, base_offset + inner_start),
+                                    Some(MarkerKind::Syntax),
+                                ));
+                                group_spans.push(ctx.make_code_span(
+                                    inner_chars.iter().collect::<String>(),
+                                    group_range,
+                                    (base_offset + inner_start, base_offset + close_start),
+                                    None,
+                                ));
+                                group_spans.push(ctx.make_span(
+                                    chars[close_start..close_end].iter().collect::<String>(),
+                                    group_range,
+                                    (base_offset + close_start, group_end),
+                                    Some(MarkerKind::Syntax),
+                                ));
+                            } else {
+                                let mut inner_ctx = ctx;
+                                let sets_variant = matches!(
+                                    style_tag,
+                                    super::html::HtmlStyleTag::Sup
+                                        | super::html::HtmlStyleTag::Sub
+                                        | super::html::HtmlStyleTag::Small
+                                        | super::html::HtmlStyleTag::Kbd
+                                );
+                                match style_tag {
+                                    super::html::HtmlStyleTag::Bold => inner_ctx.is_bold = true,
+                                    super::html::HtmlStyleTag::Italic => inner_ctx.is_italic = true,
+                                    super::html::HtmlStyleTag::Strikethrough => {
+                                        inner_ctx.is_strikethrough = true
+                                    }
+                                    super::html::HtmlStyleTag::Underline => {
+                                        inner_ctx.is_underline = true
+                                    }
+                                    super::html::HtmlStyleTag::Mark => inner_ctx.is_mark = true,
+                                    super::html::HtmlStyleTag::Sup => {
+                                        inner_ctx.text_variant = Some(InlineTextVariant::Sup)
+                                    }
+                                    super::html::HtmlStyleTag::Sub => {
+                                        inner_ctx.text_variant = Some(InlineTextVariant::Sub)
+                                    }
+                                    super::html::HtmlStyleTag::Small => {
+                                        inner_ctx.text_variant = Some(InlineTextVariant::Small)
+                                    }
+                                    super::html::HtmlStyleTag::Kbd => {
+                                        inner_ctx.text_variant = Some(InlineTextVariant::Kbd)
+                                    }
+                                    super::html::HtmlStyleTag::Code => unreachable!(),
+                                }
+
+                                group_spans.push(inner_ctx.make_span(
+                                    chars[i..inner_start].iter().collect::<String>(),
+                                    group_range,
+                                    (group_start, base_offset + inner_start),
+                                    Some(MarkerKind::Syntax),
+                                ));
+
+                                if depth < 8 {
+                                    let mut inner_spans = parse_inline_chars_internal(
+                                        inner_chars,
+                                        base_offset + inner_start,
+                                        inner_ctx,
+                                        depth + 1,
+                                    );
+                                    if sets_variant {
+                                        for span in &mut inner_spans {
+                                            if !span.is_image {
+                                                span.group_range = group_range;
+                                            }
+                                        }
+                                    } else {
+                                        if let Some(first) = inner_spans.first_mut()
+                                            && !first.is_marker()
+                                        {
+                                            first.group_range.0 = group_start;
+                                        }
+                                        if let Some(last) = inner_spans.last_mut()
+                                            && !last.is_marker()
+                                        {
+                                            last.group_range.1 = group_end;
+                                        }
+                                    }
+                                    group_spans.append(&mut inner_spans);
+                                } else {
+                                    group_spans.push(inner_ctx.make_span(
+                                        inner_chars.iter().collect::<String>(),
+                                        group_range,
+                                        (base_offset + inner_start, base_offset + close_start),
+                                        None,
+                                    ));
+                                }
+
+                                group_spans.push(inner_ctx.make_span(
+                                    chars[close_start..close_end].iter().collect::<String>(),
+                                    group_range,
+                                    (base_offset + close_start, group_end),
+                                    Some(MarkerKind::Syntax),
+                                ));
+                            }
+
+                            pieces.push(InlinePiece::Group(group_spans));
+                            i = close_end;
+                            normal_start = i;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            if let Some(close_bracket) = chars[(i + 1)..]
                 .iter()
                 .position(|&c| c == '>')
                 .map(|p| p + i + 1)
-        {
-            let inner: String = chars[(i + 1)..close_bracket].iter().collect();
-            let is_break = inner
-                .strip_suffix('/')
-                .unwrap_or(&inner)
-                .trim_ascii_end()
-                .eq_ignore_ascii_case("br");
-            let is_anchor = !ctx.is_link
-                && matches!(&chars[close_bracket + 1..], ['<', '/', 'a' | 'A', '>', ..])
-                && parse_anchor_id(&inner).is_some();
-            if is_break || is_anchor {
-                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
-                let end = close_bracket + 1 + if is_anchor { 4 } else { 0 };
-                let range = (base_offset + i, base_offset + end);
-                let mut span = ctx.make_span(
-                    chars[i..end].iter().collect::<String>(),
-                    range,
-                    range,
-                    is_anchor.then_some(MarkerKind::Anchor),
-                );
-                span.is_hard_break = is_break;
-                pieces.push(InlinePiece::Span(span));
-                i = end;
-                normal_start = i;
-                continue;
-            }
-            if inner.starts_with("http://")
-                || inner.starts_with("https://")
-                || inner.starts_with("mailto:")
-                || (inner.contains('@') && !inner.contains(' '))
             {
-                flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+                let inner: String = chars[(i + 1)..close_bracket].iter().collect();
+                if inner.starts_with("http://")
+                    || inner.starts_with("https://")
+                    || inner.starts_with("mailto:")
+                    || (inner.contains('@') && !inner.contains(' '))
+                {
+                    flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
 
-                let group_start = base_offset + i;
-                let group_end = base_offset + close_bracket + 1;
-                let mut link_ctx = ctx;
-                link_ctx.is_link = true;
-                link_ctx.link_url = Some(&inner);
-                link_ctx.link_range = Some((group_start, group_end));
+                    let group_start = base_offset + i;
+                    let group_end = base_offset + close_bracket + 1;
+                    let mut link_ctx = ctx;
+                    link_ctx.is_link = true;
+                    link_ctx.link_url = Some(&inner);
+                    link_ctx.link_range = Some((group_start, group_end));
 
-                pieces.push(InlinePiece::Span(link_ctx.make_span(
-                    "<",
-                    (group_start, group_end),
-                    (group_start, base_offset + i + 1),
-                    Some(MarkerKind::Link),
-                )));
-                pieces.push(InlinePiece::Span(link_ctx.make_span(
-                    inner.clone(),
-                    (group_start, group_end),
-                    (base_offset + i + 1, base_offset + close_bracket),
-                    None,
-                )));
-                pieces.push(InlinePiece::Span(link_ctx.make_span(
-                    ">",
-                    (group_start, group_end),
-                    (base_offset + close_bracket, group_end),
-                    Some(MarkerKind::Link),
-                )));
+                    pieces.push(InlinePiece::Span(link_ctx.make_span(
+                        "<",
+                        (group_start, group_end),
+                        (group_start, base_offset + i + 1),
+                        Some(MarkerKind::Link),
+                    )));
+                    pieces.push(InlinePiece::Span(link_ctx.make_span(
+                        inner.clone(),
+                        (group_start, group_end),
+                        (base_offset + i + 1, base_offset + close_bracket),
+                        None,
+                    )));
+                    pieces.push(InlinePiece::Span(link_ctx.make_span(
+                        ">",
+                        (group_start, group_end),
+                        (base_offset + close_bracket, group_end),
+                        Some(MarkerKind::Link),
+                    )));
 
-                i = close_bracket + 1;
-                normal_start = i;
-                continue;
+                    i = close_bracket + 1;
+                    normal_start = i;
+                    continue;
+                }
             }
+        }
+
+        // HTML named and numeric character entities (`&nbsp;`, `&times;`, `&#8212;`, etc.)
+        if chars[i] == '&'
+            && let Some((entity_end, decoded)) = super::html::parse_html_entity(chars, i)
+        {
+            flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
+            let range = (base_offset + i, base_offset + entity_end);
+            let mut span = ctx.make_span(
+                chars[i..entity_end].iter().collect::<String>(),
+                range,
+                range,
+                None,
+            );
+            span.entity_decoded = Some(decoded);
+            pieces.push(InlinePiece::Span(span));
+            i = entity_end;
+            normal_start = i;
+            continue;
         }
 
         // CommonMark 6.2 & GFM 6.5 delimiter runs with CJK-friendly flanking: `*`, `_`, and `~~`

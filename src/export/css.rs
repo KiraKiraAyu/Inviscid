@@ -59,6 +59,31 @@ code {
   padding: 0.14em 0.38em;
   border-radius: 4px;
 }
+kbd {
+  font-family: "Consolas", "SFMono-Regular", Menlo, Monaco, "Liberation Mono", monospace;
+  font-size: 0.85em;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-fg);
+  border: 1px solid var(--table-cell-border);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+mark {
+  background: var(--search-match);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 0.15em;
+}
+sup, sub {
+  font-size: 0.72em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+sup { top: -0.45em; }
+sub { bottom: -0.22em; }
+small { font-size: 0.82em; }
+u { text-underline-offset: 0.18em; }
 .code-block {
   margin: 1em 0;
   border: 1px solid var(--code-block-border);

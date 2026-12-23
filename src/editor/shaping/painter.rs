@@ -236,6 +236,7 @@ enum ShapedTextPrepaintState {
         text_align: TextAlign,
         clip_bounds: Option<Bounds<Pixels>>,
         math_paints: Vec<MathPaint>,
+        scaled_text_paints: Vec<ScaledTextPaint>,
         highlight_quads: Vec<(Bounds<Pixels>, Hsla)>,
         selection_quads: Vec<Bounds<Pixels>>,
         selection_color: Hsla,
@@ -267,6 +268,7 @@ fn paint_shaped_text(
             text_align,
             clip_bounds,
             math_paints,
+            scaled_text_paints,
             highlight_quads,
             selection_quads,
             selection_color,
@@ -297,15 +299,54 @@ fn paint_shaped_text(
                 window,
                 cx,
             );
-            for math in math_paints {
-                let _ = window.paint_svg(
-                    math.bounds,
-                    math.asset_path,
-                    None,
-                    TransformationMatrix::default(),
-                    math.color,
-                    cx,
-                );
+            let paint_overlays = |window: &mut Window, cx: &mut App| {
+                for math in math_paints {
+                    let _ = window.paint_svg(
+                        math.bounds,
+                        math.asset_path,
+                        None,
+                        TransformationMatrix::default(),
+                        math.color,
+                        cx,
+                    );
+                }
+                for st in scaled_text_paints {
+                    if let Some((badge_bounds, bg, border)) = st.badge {
+                        window.paint_quad(quad(
+                            badge_bounds,
+                            Corners::all(px(4.0)),
+                            bg,
+                            Edges::all(px(1.0)),
+                            border,
+                            BorderStyle::Solid,
+                        ));
+                    }
+                    if st.has_background {
+                        let _ = st.shaped_line.paint_background(
+                            st.origin,
+                            st.line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                    let _ = st.shaped_line.paint(
+                        st.origin,
+                        st.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            };
+            if let Some(clip) = clip_bounds {
+                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                    paint_overlays(window, cx);
+                });
+            } else {
+                paint_overlays(window, cx);
             }
             if let Some(caret) = caret_bounds {
                 window.paint_quad(fill(caret, cursor_color));
@@ -319,6 +360,99 @@ pub(crate) struct MathPaint {
     pub(crate) bounds: Bounds<Pixels>,
     asset_path: SharedString,
     color: Hsla,
+}
+
+pub(crate) struct ScaledTextPaint {
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    shaped_line: ShapedLine,
+    has_background: bool,
+    badge: Option<(Bounds<Pixels>, Hsla, Hsla)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_and_layout_scaled_text_paints(
+    spans: &[InlineSpan],
+    scx: &LineShapingContext<'_>,
+    hovered_link_range: Option<(usize, usize)>,
+    wrapped_line: &WrappedLine,
+    row_metrics: &WrappedRowMetrics,
+    origin: Point<Pixels>,
+    content_width: Pixels,
+    text_align: TextAlign,
+    font_size: Pixels,
+    base_style: &TextStyle,
+    text_system: &WindowTextSystem,
+) -> Vec<ScaledTextPaint> {
+    let mut paints = Vec::new();
+    let mut visible_byte = 0usize;
+
+    for span in spans {
+        if !span.is_visible_for_selection(
+            scx.is_active_caret,
+            scx.cursor_col,
+            scx.is_source,
+            scx.is_selection_disclosure,
+        ) {
+            continue;
+        }
+        let rendered = span.rendered_text(scx.is_active_caret, scx.cursor_col, scx.is_source);
+        if rendered.is_empty() {
+            continue;
+        }
+        if span.is_collapsed_overlay_text(scx.is_active_caret, scx.cursor_col, scx.is_source)
+            && let Some(variant) = span.text_variant
+            && let Some(row) = row_metrics.row_for_byte(visible_byte)
+        {
+            let style = super::runs::build_scaled_text_run_style(
+                span,
+                variant,
+                scx,
+                hovered_link_range,
+                font_size,
+                base_style,
+            );
+            let display = span.display_text();
+            if !display.is_empty() {
+                let shaped_line = text_system.shape_line(
+                    SharedString::from(display.to_owned()),
+                    style.font_size,
+                    std::slice::from_ref(&style.run),
+                    None,
+                );
+                let x_in_row = wrapped_line.unwrapped_layout.x_for_index(visible_byte) - row.x_start;
+                let row_x = row_metrics.row_origin_x(origin.x, content_width, row, text_align)
+                    + x_in_row;
+                let row_baseline_y = origin.y + row.y_offset + row.baseline_offset_y;
+                let target_baseline_y = row_baseline_y + font_size * variant.baseline_shift_em();
+                let paint_line_height = (shaped_line.ascent + shaped_line.descent).max(px(1.0));
+                let paint_origin = point(row_x + style.pad_x, target_baseline_y - shaped_line.ascent);
+                let badge = style.badge.map(|(bg, border)| {
+                    (
+                        Bounds::new(
+                            point(row_x, paint_origin.y - style.pad_y),
+                            size(
+                                shaped_line.width + style.pad_x * 2.0,
+                                paint_line_height + style.pad_y * 2.0,
+                            ),
+                        ),
+                        bg,
+                        border,
+                    )
+                });
+                paints.push(ScaledTextPaint {
+                    origin: paint_origin,
+                    line_height: paint_line_height,
+                    has_background: style.run.background_color.is_some(),
+                    shaped_line,
+                    badge,
+                });
+            }
+        }
+        visible_byte += rendered.len();
+    }
+
+    paints
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -651,6 +785,19 @@ pub fn render_shaped_line_slice(
                 math_color,
                 center_display,
             );
+            let scaled_text_paints = collect_and_layout_scaled_text_paints(
+                &spans,
+                &scx,
+                hovered_link_range,
+                &wrapped_line,
+                &row_metrics,
+                bounds.origin,
+                bounds.size.width,
+                TextAlign::Left,
+                font_size,
+                &window.text_style(),
+                window.text_system(),
+            );
 
             let selection_quads = compute_selection_quads(
                 selection,
@@ -762,6 +909,7 @@ pub fn render_shaped_line_slice(
                 text_align: TextAlign::Left,
                 clip_bounds: None,
                 math_paints,
+                scaled_text_paints,
                 highlight_quads,
                 selection_quads,
                 selection_color,
@@ -974,6 +1122,19 @@ pub fn render_shaped_cell_slice(
                 theme.text_primary,
                 center_display,
             );
+            let scaled_text_paints = collect_and_layout_scaled_text_paints(
+                &spans,
+                &scx,
+                hovered_link_range,
+                &wrapped_line,
+                &row_metrics,
+                origin,
+                bounds.size.width,
+                text_align,
+                font_size,
+                &window.text_style(),
+                window.text_system(),
+            );
 
             let raw_row_end = col_range.1;
             let selection_quads = compute_selection_quads(
@@ -1088,6 +1249,7 @@ pub fn render_shaped_cell_slice(
                 text_align,
                 clip_bounds: Some(bounds),
                 math_paints,
+                scaled_text_paints,
                 highlight_quads,
                 selection_quads,
                 selection_color,

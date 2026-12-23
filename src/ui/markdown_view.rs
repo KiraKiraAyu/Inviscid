@@ -40,8 +40,9 @@ pub fn build_inline_styled_text(
             continue;
         }
 
+        let display = span.display_text();
         let start = text.len();
-        text.push_str(&span.text);
+        text.push_str(display);
         let end = text.len();
 
         let mut style = HighlightStyle::default();
@@ -51,22 +52,35 @@ pub fn build_inline_styled_text(
             style.color = Some(syntax_token_color(token, theme));
             has_style = true;
         }
-        if span.is_bold {
+        let pres = span.presentation();
+        if pres.bold {
             style.font_weight = Some(FontWeight::SEMIBOLD);
             has_style = true;
         }
-        if span.is_italic {
+        if pres.italic {
             style.font_style = Some(FontStyle::Italic);
             has_style = true;
         }
-        if span.is_strikethrough {
+        if pres.strikethrough {
             style.strikethrough = Some(StrikethroughStyle {
                 thickness: px(1.0),
                 color: Some(base_color),
             });
             has_style = true;
         }
-        if span.is_code {
+        if pres.underline {
+            style.underline = Some(UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(base_color),
+                wavy: false,
+            });
+            has_style = true;
+        }
+        if pres.shows_mark_background() {
+            style.background_color = Some(theme.search_match);
+            has_style = true;
+        }
+        if pres.shows_code_colors() {
             style.color = Some(theme.inline_code_fg);
             style.background_color = Some(theme.inline_code_bg);
             has_style = true;

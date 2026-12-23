@@ -26,7 +26,7 @@ pub(crate) fn parse_heading_line(raw_line: &str, quote_prefix: usize) -> Option<
     if !content.bytes().any(|b| {
         matches!(
             b,
-            b'\\' | b'`' | b'$' | b'!' | b'[' | b'<' | b'*' | b'_' | b'~'
+            b'\\' | b'`' | b'$' | b'!' | b'[' | b'<' | b'&' | b'*' | b'_' | b'~'
         )
     }) {
         return Some((level, clean_heading_title(content)));
@@ -45,6 +45,8 @@ fn visible_heading_text(spans: &[super::inline::InlineSpan]) -> String {
                 visible.push_str(&math.source);
             } else if span.is_hard_break {
                 visible.push(' ');
+            } else if span.text_variant.is_some() {
+                visible.push_str(span.display_text());
             } else {
                 visible.push_str(&span.rendered_text(false, 0, false));
             }
@@ -348,5 +350,24 @@ mod tests {
         assert_eq!(super::find_line_by_fragment(&buffer, ""), None);
         assert_eq!(super::find_line_by_fragment(&buffer, "missing"), None);
         assert_eq!(super::find_line_by_fragment(&buffer, "%FF"), None);
+    }
+
+    #[test]
+    fn outline_cleans_inline_html_tags_entities_and_comments() {
+        let md = [
+            "## H<sub>2</sub>O <!-- note -->",
+            "## A &amp; B",
+            r#"## <img src="dot.png" alt="dot">Icon"#,
+        ]
+        .join("\n");
+        let buffer = crate::buffer::TextBuffer::from_str(&md, None);
+        let items = super::collect_outline_from_source(&buffer);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].title, "H2O");
+        assert_eq!(items[0].anchor, "h2o");
+        assert_eq!(items[1].title, "A & B");
+        assert_eq!(items[1].anchor, "a-b");
+        assert_eq!(items[2].title, "Icon");
+        assert_eq!(items[2].anchor, "icon");
     }
 }

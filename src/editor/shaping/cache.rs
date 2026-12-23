@@ -178,8 +178,14 @@ pub(crate) fn shape_spans_with_atoms(
     text_system: &Rc<WindowTextSystem>,
     base_style: &TextStyle,
 ) -> Option<Vec<WrappedLine>> {
-    let prepared =
-        build_line_runs_for_font_size(spans, scx, hovered_link_range, font_size, base_style);
+    let prepared = build_line_runs_for_font_size(
+        spans,
+        scx,
+        hovered_link_range,
+        font_size,
+        Some(text_system),
+        base_style,
+    );
     if prepared.text.is_empty() || prepared.runs.is_empty() {
         return Some(Vec::new());
     }

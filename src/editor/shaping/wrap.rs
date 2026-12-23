@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use crate::editor::RenderMode;
 use crate::editor::geometry::MIN_LINE_CONTENT_WIDTH;
-use crate::editor::render::image::{image_card_total_height, inline_image_cards_total_height};
+use crate::editor::render::image::{
+    image_card_total_height_with_hint, inline_image_cards_total_height,
+};
 use crate::markdown::{
     InlineFlowSegment, ParsedLine, collect_inline_images, has_inline_images, segment_spans_for_flow,
 };
@@ -368,6 +370,7 @@ pub(crate) fn calculate_visual_lines_for_spans(
         scx,
         hovered_link_range,
         font_size,
+        text_system,
         &TextStyle::default(),
     );
     calculate_visual_lines_with_atoms(
@@ -912,11 +915,12 @@ pub(crate) fn calculate_table_row_height_cached(
                             sum_h += seg_h;
                         }
                         InlineFlowSegment::Image(img) => {
-                            sum_h += image_card_total_height(
+                            sum_h += image_card_total_height_with_hint(
                                 &img.url,
                                 doc_path,
                                 inner_cell_w,
                                 base_font_size,
+                                img.size_hint,
                             );
                         }
                     }

@@ -635,11 +635,12 @@ pub fn get_line_layout_height(
                         flow_h += seg_h;
                     }
                     crate::markdown::InlineFlowSegment::Image(img) => {
-                        flow_h += crate::editor::render::image::image_card_total_height(
+                        flow_h += crate::editor::render::image::image_card_total_height_with_hint(
                             &img.url,
                             lcx.doc_path,
                             available_w,
                             lcx.font_size,
+                            img.size_hint,
                         );
                     }
                 }

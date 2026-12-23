@@ -10337,3 +10337,130 @@ fn soft_wrap_boundary_positions_caret_ime_and_navigation_on_next_row(
         });
     });
 }
+
+#[gpui::test]
+fn inline_html_scaled_variants_and_entities_shape_map_and_disclose(cx: &mut gpui::TestAppContext) {
+    use super::{Editor, RenderMode};
+    use crate::buffer::{Position, TextBuffer};
+    use crate::editor::shaping::runs::{
+        raw_col_to_visible_byte_with_selection, visible_byte_to_raw_col_with_selection,
+    };
+    use crate::markdown::{BlockKind, InlineTextVariant};
+
+    let md = [
+        "CO<sub>2</sub> &mdash; 10<sup>&minus;5</sup> <kbd>Ctrl</kbd>",
+        "",
+        "| 参数 | 范围 |",
+        "| --- | --- |",
+        "| 学习率 | 3 &times; 10<sup>−5</sup>—10<sup>−2</sup> |",
+        "",
+        "Tail",
+    ]
+    .join("\n");
+
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut ed = Editor::new_with_buffer(TextBuffer::from_str(&md, None), cx);
+        ed.buffer_mut()
+            .set_cursor(Position::new(SourceLine::new(6), 0));
+        ed.render_mode = RenderMode::LivePreview;
+        let _ = window;
+        ed
+    });
+
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+        editor.read_with(cx, |ed, _| {
+            let layout = ed.layout_snapshot();
+            let line0 = layout.parsed_lines.row(0).unwrap();
+            let sub_span = line0.spans.iter().find(|s| s.text == "2").unwrap();
+            assert_eq!(sub_span.text_variant, Some(InlineTextVariant::Sub));
+            assert!(sub_span.uses_inline_atom(false, 0, false));
+            assert!(!sub_span.uses_inline_atom(true, sub_span.group_range.0, false));
+
+            let mdash = line0.spans.iter().find(|s| s.text == "&mdash;").unwrap();
+            assert!(!mdash.uses_inline_atom(false, 0, false));
+            assert!(mdash.is_collapsed_entity(false, 0, false));
+            assert_eq!(mdash.rendered_text(false, 0, false), "\u{2014}");
+
+            // Cursor mapping across collapsed scaled overlay and entity snaps cleanly.
+            let mid_sub = (sub_span.span_range.0 + sub_span.span_range.1) / 2;
+            let vis_byte = raw_col_to_visible_byte_with_selection(
+                mid_sub,
+                &line0.spans,
+                false,
+                0,
+                false,
+                false,
+            );
+            let mapped_back = visible_byte_to_raw_col_with_selection(
+                vis_byte,
+                &line0.spans,
+                false,
+                0,
+                false,
+                line0.raw_text.chars().count(),
+                false,
+            );
+            assert!(mapped_back == sub_span.group_range.0 || mapped_back == sub_span.group_range.1);
+
+            // Table cell painted with multiple <sup> overlays and entity
+            let table_row = layout.parsed_lines.row(4).unwrap();
+            assert!(matches!(table_row.kind, BlockKind::Table { .. }));
+            assert!(
+                ed.painted_cell_geometry(SourceLine::new(4), 1, false)
+                    .is_some()
+            );
+            let _ = window;
+        });
+    });
+}
+
+#[test]
+fn inline_html_img_inactive_height_honors_size_hint() {
+    let url = "https://example.com/inline-html-size-hint-test.svg";
+    crate::http::mark_url_loaded_with_size(url, Some((600, 600)));
+
+    let line = format!(r#"<img src="{url}" alt="Logo" width="120" height="120" />"#);
+    let lines = vec![line];
+    let parsed = MarkdownScanner::scan_document(&lines).remove(0);
+    let font_size = crate::config::UserPreferences::DEFAULT_EDITOR_FONT_SIZE;
+    let lcx = LineLayoutContext {
+        content_width: px(800.0),
+        mode: super::RenderMode::LivePreview,
+        is_active: false,
+        is_selected: false,
+        cursor_col: 0,
+        is_selection_disclosure: false,
+        ime_preedit_cols: None,
+        is_separator: None,
+        is_folded: false,
+        soft_wrap: true,
+        text_system: None,
+        doc_path: None,
+        font_size,
+        line_height: 1.6,
+        indent_px: px(0.0),
+        quote_content_indent_px: px(0.0),
+        math_block_editing: false,
+        mermaid_block_editing: false,
+        math_block_tail_min_height: px(0.0),
+    };
+    let h = get_line_layout_height(&lines, 0, &parsed, lcx);
+    let expected = crate::editor::render::image::image_card_total_height_with_hint(
+        url,
+        None,
+        px(800.0),
+        font_size,
+        Some((Some(120), Some(120))),
+    );
+    assert!(
+        (f32::from(h) - f32::from(expected)).abs() < 40.0,
+        "expected inactive HTML img height close to {expected:?}, got {h:?}"
+    );
+    assert!(h < px(250.0), "HTML img height ignored size_hint: {h:?}");
+}

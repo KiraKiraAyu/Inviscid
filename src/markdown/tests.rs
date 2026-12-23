@@ -3242,3 +3242,121 @@ fn fence_backtick_counts_require_at_least_opening_ticks() {
     ));
     assert_eq!(parsed_six[3].kind, BlockKind::Paragraph);
 }
+
+#[test]
+fn inline_html_covers_scripts_styles_links_images_comments_and_entities() {
+    use crate::markdown::InlineTextVariant;
+
+    // Issue #8 body and table cells
+    let phi = parse_inline_spans("φ<sub>g,j</sub>(t)", 0);
+    let sub_span = phi.iter().find(|s| s.text == "g,j").unwrap();
+    assert_eq!(sub_span.text_variant, Some(InlineTextVariant::Sub));
+    assert_eq!(sub_span.rendered_text(false, 0, false), "\u{fffc}");
+    assert_eq!(sub_span.rendered_text(true, 1, false), "g,j");
+    assert_eq!(sub_span.group_range, (1, 15));
+
+    let cell = parse_inline_spans("3 × 10<sup>−5</sup>—10<sup>−2</sup>", 0);
+    let sups: Vec<&str> = cell
+        .iter()
+        .filter(|s| s.marker.is_none() && s.text_variant == Some(InlineTextVariant::Sup))
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(sups, vec!["−5", "−2"]);
+
+    // Nested Markdown + HTML formatting
+    let nested = parse_inline_spans("**10<sup>−5</sup>** [H<sub>2</sub>O](https://example.com)", 0);
+    let bold_sup = nested.iter().find(|s| s.text == "−5").unwrap();
+    assert!(bold_sup.is_bold);
+    assert_eq!(bold_sup.text_variant, Some(InlineTextVariant::Sup));
+    let link_sub = nested.iter().find(|s| s.text == "2").unwrap();
+    assert!(link_sub.is_link);
+    assert_eq!(link_sub.link_url.as_deref(), Some("https://example.com"));
+    assert_eq!(link_sub.text_variant, Some(InlineTextVariant::Sub));
+
+    // HTML anchor with href + id, plus styling tags
+    let rich = parse_inline_spans(
+        r#"<a id="ref" href="https://example.com"><b>bold</b></a> <mark>hi</mark> <u>u</u> <kbd>Ctrl</kbd> <small>s</small> <code>&lt;x&gt;</code> <!-- hidden -->"#,
+        0,
+    );
+    let anchor_open = rich.iter().find(|s| s.marker == Some(MarkerKind::Link)).unwrap();
+    assert_eq!(anchor_open.anchor_id(), Some("ref"));
+    assert!(rich.iter().any(|s| s.text == "bold" && s.is_link && s.is_bold));
+    assert!(rich.iter().any(|s| s.text == "hi" && s.is_mark));
+    assert!(rich.iter().any(|s| s.text == "u" && s.is_underline));
+    assert!(
+        rich.iter()
+            .any(|s| s.text == "Ctrl" && s.text_variant == Some(InlineTextVariant::Kbd))
+    );
+    assert!(
+        rich.iter()
+            .any(|s| s.text == "s" && s.text_variant == Some(InlineTextVariant::Small))
+    );
+    assert!(rich.iter().any(|s| s.text == "&lt;x&gt;" && s.is_code));
+    let comment = rich
+        .iter()
+        .find(|s| s.marker == Some(MarkerKind::Comment))
+        .unwrap();
+    assert!(!comment.is_visible(false, 0, false));
+    assert!(comment.is_visible(true, comment.group_range.0, false));
+
+    // HTML img with size hints
+    let img_spans = parse_inline_spans(r#"<img src="pic.png" alt="a &gt; b" width="240" height="120">"#, 0);
+    let imgs = collect_inline_images(&img_spans);
+    assert_eq!(imgs.len(), 1);
+    assert_eq!(imgs[0].url, "pic.png");
+    assert_eq!(imgs[0].alt, "a > b");
+    assert_eq!(imgs[0].size_hint, Some((Some(240), Some(120))));
+
+    // Entities disclose raw source when caret enters
+    let ent = parse_inline_spans("a&mdash;b `&times;` \\&lt;", 0);
+    let mdash = ent.iter().find(|s| s.text == "&mdash;").unwrap();
+    assert_eq!(mdash.rendered_text(false, 0, false), "\u{2014}");
+    assert_eq!(mdash.rendered_text(true, mdash.group_range.0, false), "&mdash;");
+    assert!(ent.iter().any(|s| s.text == "&times;" && s.is_code && s.entity_decoded.is_none()));
+    assert!(!ent.iter().any(|s| s.text == "&lt;" && s.entity_decoded.is_some()));
+
+    // Strict allowlist keeps generics, disallowed attrs, and unclosed tags literal
+    let raw = parse_inline_spans(
+        r#"Vec<String> <sup class="x">1</sup> <sup>unclosed"#,
+        0,
+    );
+    assert!(raw.iter().all(|s| s.text_variant.is_none() && s.marker.is_none()));
+}
+
+#[test]
+fn sibling_images_inside_html_style_or_link_keep_distinct_identities() {
+    let diff = parse_inline_spans(
+        r#"<small><img src="a.png" alt="A"><img src="b.png" alt="B"></small>"#,
+        0,
+    );
+    let diff_imgs = collect_inline_images(&diff);
+    assert_eq!(diff_imgs.len(), 2);
+    assert_eq!((diff_imgs[0].url.as_str(), diff_imgs[0].alt.as_str()), ("a.png", "A"));
+    assert_eq!((diff_imgs[1].url.as_str(), diff_imgs[1].alt.as_str()), ("b.png", "B"));
+    assert_ne!(diff_imgs[0].group_range, diff_imgs[1].group_range);
+
+    let same = parse_inline_spans(
+        r#"<small><img src="same.png" alt="First"><img src="same.png" alt="Second"></small>"#,
+        0,
+    );
+    let same_imgs = collect_inline_images(&same);
+    assert_eq!(same_imgs.len(), 2);
+    assert_eq!(
+        (same_imgs[0].url.as_str(), same_imgs[0].alt.as_str()),
+        ("same.png", "First")
+    );
+    assert_eq!(
+        (same_imgs[1].url.as_str(), same_imgs[1].alt.as_str()),
+        ("same.png", "Second")
+    );
+    assert_ne!(same_imgs[0].group_range, same_imgs[1].group_range);
+
+    let linked = parse_inline_spans(
+        "[![A](same.png)](https://example.com) [![B](same.png)](https://example.com)",
+        0,
+    );
+    let linked_imgs = collect_inline_images(&linked);
+    assert_eq!(linked_imgs.len(), 2);
+    assert_eq!(linked_imgs[0].alt, "A");
+    assert_eq!(linked_imgs[1].alt, "B");
+}

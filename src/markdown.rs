@@ -1,4 +1,5 @@
 pub(crate) mod editing;
+pub(crate) mod html;
 pub(crate) mod indent;
 pub(crate) mod inline;
 pub(crate) mod link;
@@ -21,7 +22,7 @@ pub use editing::{
 };
 
 pub(crate) use indent::*;
-pub use inline::parse_inline_spans;
+pub use inline::{InlinePresentation, InlineTextVariant, parse_inline_spans};
 pub(crate) use inline::*;
 pub use link::{LinkTarget, classify_link_target};
 pub(crate) use link::*;

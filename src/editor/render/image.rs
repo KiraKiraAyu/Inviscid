@@ -39,21 +39,62 @@ pub(crate) fn unique_image_element_id(line_idx: usize, col_start: usize) -> u64 
 }
 
 /// Computes the rendered `(width, height, has_known_dimensions)` of an image card
-/// scaled by editor zoom (`base_font_size / 15.0`) and constrained to `max_width`.
-pub(crate) fn image_card_display_size(
+/// scaled by editor zoom (`base_font_size / 15.0`), constrained to `max_width`,
+/// and honoring explicit HTML `width`/`height` hints when present.
+pub(crate) fn image_card_display_size_with_hint(
     url: &str,
     doc_path: Option<&std::path::Path>,
     max_width: Pixels,
     base_font_size: f32,
+    size_hint: Option<(Option<u32>, Option<u32>)>,
 ) -> (Pixels, Pixels, bool) {
     let max_w = max_width.max(px(1.0));
     let scale =
         (base_font_size / crate::config::UserPreferences::DEFAULT_EDITOR_FONT_SIZE).max(0.1);
-    if crate::http::is_url_loaded(url) {
-        if let Some((w, h)) = crate::http::read_cache(|cache| {
+    let cached_dims = if crate::http::is_url_loaded(url) {
+        crate::http::read_cache(|cache| {
             cache.get_size(&crate::http::image_size_key(url, doc_path))
-        }) && w > 0
-        {
+        })
+        .filter(|(w, h)| *w > 0 && *h > 0)
+    } else {
+        None
+    };
+
+    if let Some((hint_w, hint_h)) = size_hint {
+        match (hint_w, hint_h) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                let scaled_w = (w as f32) * scale;
+                let display_w = px(scaled_w.min(f32::from(max_w))).max(px(1.0));
+                let display_h = px((h as f32) * scale * (f32::from(display_w) / scaled_w))
+                    .max(px(1.0));
+                return (display_w, display_h, true);
+            }
+            (Some(w), None) if w > 0 => {
+                let scaled_w = (w as f32) * scale;
+                let display_w = px(scaled_w.min(f32::from(max_w))).max(px(1.0));
+                let display_h = if let Some((cw, ch)) = cached_dims {
+                    px((ch as f32) * f32::from(display_w) / (cw as f32)).max(px(1.0))
+                } else {
+                    px((140.0 * scale).round()).max(px(1.0))
+                };
+                return (display_w, display_h, cached_dims.is_some());
+            }
+            (None, Some(h)) if h > 0 => {
+                let scaled_h = (h as f32) * scale;
+                if let Some((cw, ch)) = cached_dims {
+                    let nat_w = scaled_h * (cw as f32) / (ch as f32);
+                    let display_w = px(nat_w.min(f32::from(max_w))).max(px(1.0));
+                    let display_h = px(scaled_h * (f32::from(display_w) / nat_w)).max(px(1.0));
+                    return (display_w, display_h, true);
+                }
+                return (max_w, px(scaled_h).max(px(1.0)), true);
+            }
+            _ => {}
+        }
+    }
+
+    if crate::http::is_url_loaded(url) {
+        if let Some((w, h)) = cached_dims {
             let scaled_w = (w as f32) * scale;
             let display_w = px(scaled_w.min(f32::from(max_w))).max(px(1.0));
             let display_h = px((h as f32) * f32::from(display_w) / (w as f32));
@@ -76,7 +117,19 @@ pub(crate) fn image_card_total_height(
     max_width: Pixels,
     base_font_size: f32,
 ) -> Pixels {
-    let (_, img_h, _) = image_card_display_size(url, doc_path, max_width, base_font_size);
+    image_card_total_height_with_hint(url, doc_path, max_width, base_font_size, None)
+}
+
+#[inline]
+pub(crate) fn image_card_total_height_with_hint(
+    url: &str,
+    doc_path: Option<&std::path::Path>,
+    max_width: Pixels,
+    base_font_size: f32,
+    size_hint: Option<(Option<u32>, Option<u32>)>,
+) -> Pixels {
+    let (_, img_h, _) =
+        image_card_display_size_with_hint(url, doc_path, max_width, base_font_size, size_hint);
     img_h + IMAGE_CARD_MARGIN_Y * 2.0
 }
 
@@ -90,8 +143,13 @@ pub(crate) fn inline_image_cards_total_height(
     images
         .iter()
         .map(|image| {
-            image_card_total_height(&image.url, doc_path, available_w, base_font_size)
-                + IMAGE_SOURCE_GAP
+            image_card_total_height_with_hint(
+                &image.url,
+                doc_path,
+                available_w,
+                base_font_size,
+                image.size_hint,
+            ) + IMAGE_SOURCE_GAP
         })
         .fold(px(0.0), |total, height| total + height)
 }
@@ -107,6 +165,7 @@ pub(super) fn render_image_line(
     let fallback_ref = InlineImageRef {
         alt: alt.to_string(),
         url: url.to_string(),
+        size_hint: None,
         group_range: (0, parsed.raw_text.chars().count()),
         span_indices: 0..parsed.spans.len(),
     };
@@ -194,6 +253,7 @@ fn render_mixed_flow_content_with_fallback(
                 None,
                 &img_ref.alt,
                 &img_ref.url,
+                img_ref.size_hint,
                 img_ref.group_range,
                 spec.available_width,
                 lrc.font_size,
@@ -221,6 +281,7 @@ fn render_mixed_flow_content_with_fallback(
                 None,
                 &fallback.alt,
                 &fallback.url,
+                fallback.size_hint,
                 fallback.group_range,
                 spec.available_width,
                 lrc.font_size,
@@ -264,6 +325,7 @@ fn render_mixed_flow_content_with_fallback(
                         None,
                         &img_ref.alt,
                         &img_ref.url,
+                        img_ref.size_hint,
                         img_ref.group_range,
                         spec.available_width,
                         lrc.font_size,
@@ -300,6 +362,7 @@ pub(crate) fn render_image_preview_card(
     cell_idx: Option<usize>,
     alt: &str,
     url: &str,
+    size_hint: Option<(Option<u32>, Option<u32>)>,
     group_range: (usize, usize),
     max_width: Pixels,
     base_font_size: f32,
@@ -331,7 +394,7 @@ pub(crate) fn render_image_preview_card(
         .into();
 
     let (display_w, display_h, has_dims) =
-        image_card_display_size(url, doc_path, max_width, base_font_size);
+        image_card_display_size_with_hint(url, doc_path, max_width, base_font_size, size_hint);
     let mut img_element = img(image_source)
         .id(ElementId::NamedInteger("editor_img".into(), elem_id))
         .w(display_w)

@@ -8,7 +8,6 @@ use crate::buffer::LineSource;
 use crate::markdown::{
     BlockKind, BlockPrefix, InlineSpan, MarkdownScanner, MarkerKind, ParsedLine, SyntaxToken,
     TableAlignment, collect_indexed_headings, parse_block_prefix, strip_quote_prefix,
-    unescape_ascii_punctuation,
 };
 use crate::math::MathSvg;
 
@@ -288,7 +287,7 @@ fn render_body_html(
             BlockKind::Image { alt, url } => {
                 state.close_leaf_containers();
                 state.out.push_str("<figure class=\"image-block\">");
-                write_img_tag(&mut state.out, "", url, alt, doc_path, &mut embedder);
+                write_img_tag(&mut state.out, "", url, alt, None, doc_path, &mut embedder);
                 state.out.push_str("</figure>\n");
                 idx += 1;
             }
@@ -729,6 +728,7 @@ fn write_img_tag(
     class_name: &str,
     raw_url: &str,
     alt: &str,
+    size_hint: Option<(Option<u32>, Option<u32>)>,
     doc_path: Option<&Path>,
     embedder: &mut ImageEmbedder,
 ) {
@@ -739,7 +739,126 @@ fn write_img_tag(
     if let Some(src) = embedder.resolve_image_src(raw_url, doc_path) {
         let _ = write!(out, " src=\"{}\"", escape_html(&src));
     }
-    let _ = write!(out, " alt=\"{}\">", escape_html(alt));
+    let _ = write!(out, " alt=\"{}\"", escape_html(alt));
+    if let Some((w, h)) = size_hint {
+        if let Some(w) = w {
+            let _ = write!(out, " width=\"{w}\"");
+        }
+        if let Some(h) = h {
+            let _ = write!(out, " height=\"{h}\"");
+        }
+    }
+    out.push('>');
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HtmlStyleFlags {
+    variant: Option<crate::markdown::InlineTextVariant>,
+    mark: bool,
+    underline: bool,
+    strikethrough: bool,
+    bold: bool,
+    italic: bool,
+}
+
+impl HtmlStyleFlags {
+    fn from_presentation(pres: crate::markdown::InlinePresentation) -> Self {
+        Self {
+            variant: pres.variant,
+            mark: pres.mark,
+            underline: pres.underline,
+            strikethrough: pres.strikethrough,
+            bold: pres.bold,
+            italic: pres.italic,
+        }
+    }
+
+    fn close_all(&mut self, out: &mut String) {
+        if self.italic {
+            out.push_str("</em>");
+        }
+        if self.bold {
+            out.push_str("</strong>");
+        }
+        if self.strikethrough {
+            out.push_str("</del>");
+        }
+        if self.underline {
+            out.push_str("</u>");
+        }
+        if self.mark {
+            out.push_str("</mark>");
+        }
+        if let Some(v) = self.variant {
+            out.push_str(v.html_tags().1);
+        }
+        *self = Self::default();
+    }
+
+    fn transition_to(&mut self, out: &mut String, next: Self) {
+        if *self == next {
+            return;
+        }
+        let close_variant = self.variant != next.variant;
+        let close_mark = close_variant || self.mark != next.mark;
+        let close_underline = close_mark || self.underline != next.underline;
+        let close_strike = close_underline || self.strikethrough != next.strikethrough;
+        let close_bold = close_strike || self.bold != next.bold;
+        let close_italic = close_bold || self.italic != next.italic;
+
+        if close_italic && self.italic {
+            out.push_str("</em>");
+            self.italic = false;
+        }
+        if close_bold && self.bold {
+            out.push_str("</strong>");
+            self.bold = false;
+        }
+        if close_strike && self.strikethrough {
+            out.push_str("</del>");
+            self.strikethrough = false;
+        }
+        if close_underline && self.underline {
+            out.push_str("</u>");
+            self.underline = false;
+        }
+        if close_mark && self.mark {
+            out.push_str("</mark>");
+            self.mark = false;
+        }
+        if close_variant
+            && let Some(v) = self.variant.take()
+        {
+            out.push_str(v.html_tags().1);
+        }
+
+        if self.variant != next.variant
+            && let Some(v) = next.variant
+        {
+            out.push_str(v.html_tags().0);
+            self.variant = Some(v);
+        }
+        if !self.mark && next.mark {
+            out.push_str("<mark>");
+            self.mark = true;
+        }
+        if !self.underline && next.underline {
+            out.push_str("<u>");
+            self.underline = true;
+        }
+        if !self.strikethrough && next.strikethrough {
+            out.push_str("<del>");
+            self.strikethrough = true;
+        }
+        if !self.bold && next.bold {
+            out.push_str("<strong>");
+            self.bold = true;
+        }
+        if !self.italic && next.italic {
+            out.push_str("<em>");
+            self.italic = true;
+        }
+    }
 }
 
 fn render_inline_spans_html(
@@ -749,34 +868,39 @@ fn render_inline_spans_html(
 ) -> String {
     let mut out = String::new();
     let mut active_link: Option<String> = None;
+    let mut active_style = HtmlStyleFlags::default();
     let mut idx = 0;
 
     while idx < spans.len() {
         let span = &spans[idx];
 
-        if span.is_image
-            && let Some(raw_url) = span.image_url.as_deref()
-        {
+        if let Some(img) = crate::markdown::collect_image_at(spans, idx) {
+            active_style.close_all(&mut out);
             close_active_link(&mut out, &mut active_link);
-            let group = span.group_range;
-            let mut alt = String::new();
-            let mut scan = idx;
-            while scan < spans.len() && spans[scan].is_image && spans[scan].group_range == group {
-                if !spans[scan].is_marker() {
-                    alt.push_str(&spans[scan].text);
-                }
-                scan += 1;
-            }
-            let alt = unescape_ascii_punctuation(&alt);
-            write_img_tag(&mut out, "inline-image", raw_url, &alt, doc_path, embedder);
-            idx = scan;
+            write_img_tag(
+                &mut out,
+                "inline-image",
+                &img.url,
+                &img.alt,
+                img.size_hint,
+                doc_path,
+                embedder,
+            );
+            idx = img.span_indices.end;
             continue;
         }
 
         if let Some(marker) = span.marker {
+            if marker == MarkerKind::Comment {
+                idx += 1;
+                continue;
+            }
             if marker == MarkerKind::Link {
+                active_style.close_all(&mut out);
                 close_active_link(&mut out, &mut active_link);
-            } else if let Some(id) = span.anchor_id() {
+            }
+            if let Some(id) = span.anchor_id() {
+                active_style.close_all(&mut out);
                 let _ = write!(out, "<a id=\"{}\"></a>", escape_html(id));
             }
             idx += 1;
@@ -790,6 +914,7 @@ fn render_inline_spans_html(
         };
 
         if active_link.as_deref() != target_link {
+            active_style.close_all(&mut out);
             close_active_link(&mut out, &mut active_link);
             if let Some(href) = target_link {
                 let _ = write!(out, "<a href=\"{}\">", escape_html(href));
@@ -798,8 +923,10 @@ fn render_inline_spans_html(
         }
 
         if span.is_hard_break {
+            active_style.close_all(&mut out);
             out.push_str("<br>");
         } else if let Some(math) = &span.math {
+            active_style.close_all(&mut out);
             let (width_em, height_em) = math.rendered.size_em();
             let svg = strip_svg_xml_prolog(math.rendered.svg_str());
             let class_name = if math.is_display {
@@ -813,12 +940,19 @@ fn render_inline_spans_html(
                 escape_html(&math.tex)
             );
         } else {
-            write_styled_inline_text(&mut out, span);
+            let pres = span.presentation();
+            active_style.transition_to(&mut out, HtmlStyleFlags::from_presentation(pres));
+            if pres.code {
+                let _ = write!(out, "<code>{}</code>", escape_html(span.display_text()));
+            } else {
+                out.push_str(&escape_html(span.display_text()));
+            }
         }
 
         idx += 1;
     }
 
+    active_style.close_all(&mut out);
     close_active_link(&mut out, &mut active_link);
     out
 }
@@ -826,33 +960,6 @@ fn render_inline_spans_html(
 fn close_active_link(out: &mut String, active_link: &mut Option<String>) {
     if active_link.take().is_some() {
         out.push_str("</a>");
-    }
-}
-
-fn write_styled_inline_text(out: &mut String, span: &InlineSpan) {
-    let escaped = escape_html(&span.text);
-    if span.is_code {
-        let _ = write!(out, "<code>{escaped}</code>");
-        return;
-    }
-    if span.is_strikethrough {
-        out.push_str("<del>");
-    }
-    if span.is_bold {
-        out.push_str("<strong>");
-    }
-    if span.is_italic {
-        out.push_str("<em>");
-    }
-    out.push_str(&escaped);
-    if span.is_italic {
-        out.push_str("</em>");
-    }
-    if span.is_bold {
-        out.push_str("</strong>");
-    }
-    if span.is_strikethrough {
-        out.push_str("</del>");
     }
 }
 
@@ -983,6 +1090,66 @@ mod tests {
         assert!(html.contains("one<br>two <code>&lt;br&gt;</code>"));
         assert!(html.contains("甲<br>乙"));
         assert!(html.contains("&lt;br class=&#39;x&#39;&gt;"));
+    }
+
+    #[test]
+    fn html_inline_tags_and_entities_export_safely() {
+        let md = [
+            "φ<sub>g,j</sub>(t) and 10<sup>&minus;5</sup>",
+            "<mark>hi</mark> <u>u</u> <ins>ins</ins> <kbd>Ctrl</kbd> <small>s</small> <!-- gone -->",
+            r#"<a id="top" href="https://example.com?a=1&amp;b=2"><b>go</b></a>"#,
+            r#"<img src="https://example.com/a.png" alt="a &gt; b" width="200" height="100">"#,
+            r#"&lt;script&gt; <sup class="x">bad</sup> Vec<String>"#,
+        ]
+        .join("\n\n");
+        let buffer = TextBuffer::from_str(&md, None);
+        let options = ExportOptions {
+            title: "Inline HTML",
+            doc_path: None,
+            theme: &DEFAULT_THEME,
+        };
+        let html = render_markdown_to_html(&buffer, &options);
+        assert!(html.contains("φ<sub>g,j</sub>(t)"));
+        assert!(html.contains("10<sup>−5</sup>"));
+        assert!(html.contains("<mark>hi</mark>"));
+        assert!(html.contains("<u>u</u>"));
+        assert!(html.contains("<u>ins</u>"));
+        assert!(html.contains("<kbd>Ctrl</kbd>"));
+        assert!(html.contains("<small>s</small>"));
+        assert!(!html.contains("<!-- gone -->"));
+        assert!(html.contains(r#"<a id="top"></a><a href="https://example.com?a=1&amp;b=2"><strong>go</strong></a>"#));
+        assert!(html.contains(r#"<img class="inline-image" src="https://example.com/a.png" alt="a &gt; b" width="200" height="100">"#));
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("&lt;sup class=&quot;x&quot;&gt;bad&lt;/sup&gt;"));
+        assert!(html.contains("Vec&lt;String&gt;"));
+    }
+
+    #[test]
+    fn html_export_keeps_sibling_images_distinct_and_preserves_styles_around_code() {
+        let md = [
+            r#"<small><img src="https://example.com/a.png" alt="A"><img src="https://example.com/b.png" alt="B"></small>"#,
+            r#"<small><img src="https://example.com/same.png" alt="First"><img src="https://example.com/same.png" alt="Second"></small>"#,
+            r#"<u><code>x</code></u> <mark><code>y</code></mark> <sup><code>z</code></sup> **`w`** <code>a</code><code>b</code>"#,
+        ]
+        .join("\n\n");
+        let buffer = TextBuffer::from_str(&md, None);
+        let options = ExportOptions {
+            title: "Nested Inline HTML",
+            doc_path: None,
+            theme: &DEFAULT_THEME,
+        };
+        let html = render_markdown_to_html(&buffer, &options);
+        assert!(html.contains(
+            r#"<img class="inline-image" src="https://example.com/a.png" alt="A"><img class="inline-image" src="https://example.com/b.png" alt="B">"#
+        ));
+        assert!(html.contains(
+            r#"<img class="inline-image" src="https://example.com/same.png" alt="First"><img class="inline-image" src="https://example.com/same.png" alt="Second">"#
+        ));
+        assert!(html.contains("<u><code>x</code></u>"));
+        assert!(html.contains("<mark><code>y</code></mark>"));
+        assert!(html.contains("<sup><code>z</code></sup>"));
+        assert!(html.contains("<strong><code>w</code></strong>"));
+        assert!(html.contains("<code>a</code><code>b</code>"));
     }
 
     #[test]
