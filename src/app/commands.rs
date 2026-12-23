@@ -1008,13 +1008,16 @@ pub fn install_staged_update(cx: &mut App) {
             return;
         };
         match crate::updater::apply_staged_update(&staged) {
-            Ok(outcome) => match crate::updater::relaunch_updated_app(&outcome.relaunch_path) {
-                Ok(()) => cx.quit(),
-                Err(err) => {
-                    mgr.mark_apply_failed(format!("Failed to relaunch updated app: {err}"));
-                    cx.refresh_windows();
+            Ok(outcome) => {
+                crate::app::single_instance::release(cx);
+                match crate::updater::relaunch_updated_app(&outcome.relaunch_path) {
+                    Ok(()) => cx.quit(),
+                    Err(err) => {
+                        mgr.mark_apply_failed(format!("Failed to relaunch updated app: {err}"));
+                        cx.refresh_windows();
+                    }
                 }
-            },
+            }
             Err(err) => {
                 mgr.mark_apply_failed(err.to_string());
                 cx.refresh_windows();

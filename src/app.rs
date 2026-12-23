@@ -15,6 +15,7 @@ pub mod project_panel;
 pub(crate) mod search_panel;
 pub mod settings;
 mod sidebar_view;
+pub mod single_instance;
 pub mod status_bar;
 pub mod tab_bar;
 pub(crate) mod title_bar;

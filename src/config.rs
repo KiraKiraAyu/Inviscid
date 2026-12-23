@@ -640,7 +640,7 @@ impl AppConfig {
     }
 
     /// Standard system state path (`%LOCALAPPDATA%/inviscid/state.toml` or `~/.local/share/inviscid/state.toml`).
-    fn state_path() -> Option<PathBuf> {
+    pub(crate) fn state_path() -> Option<PathBuf> {
         dirs::data_local_dir()
             .or_else(dirs::data_dir)
             .or_else(dirs::config_dir)

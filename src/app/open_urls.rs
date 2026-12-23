@@ -379,6 +379,52 @@ fn open_external_path(
     }
 }
 
+/// Activates an existing [`InviscidWindow`], or opens one if none are currently open.
+pub fn activate_or_open_window(cx: &mut App) {
+    let windows = open_inviscid_windows(cx);
+    if windows.is_empty() {
+        handle_reopen(cx);
+        return;
+    }
+    let target = cx
+        .active_window()
+        .and_then(|handle| handle.downcast::<InviscidWindow>())
+        .filter(|handle| windows.contains(handle))
+        .or_else(|| windows.last().copied());
+    if let Some(handle) = target {
+        let _ = handle.update(cx, |_app, window, _cx| {
+            window.activate_window();
+        });
+        cx.activate(true);
+    }
+}
+
+/// Handles a launch payload forwarded from a secondary process instance.
+pub fn handle_single_instance_payload(
+    payload: crate::app::single_instance::LaunchPayload,
+    cx: &mut App,
+) {
+    let paths = parse_open_urls(payload.paths);
+    if paths.is_empty() {
+        activate_or_open_window(cx);
+    } else {
+        open_external_paths(paths, cx);
+    }
+}
+
+/// Spawns a foreground loop that routes forwarded single-instance payloads into the running app.
+pub fn start_single_instance_loop(
+    mut rx: UnboundedReceiver<crate::app::single_instance::LaunchPayload>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        while let Some(payload) = rx.next().await {
+            let _ = cx.update(|cx| handle_single_instance_payload(payload, cx));
+        }
+    })
+    .detach();
+}
+
 /// Handles macOS Dock / reopen events by opening a window if none are currently open.
 pub fn handle_reopen(cx: &mut App) {
     let state = cx.default_global::<ExternalOpenState>();
@@ -929,6 +975,104 @@ mod tests {
                     crate::fs::workspace_index::FileTreeEntryKind::CollocatedDocument
                 )]
             );
+        });
+    }
+
+    #[gpui::test]
+    fn single_instance_payload_opens_tab_in_existing_workspace_without_new_window(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let ws_dir = dir.path().join("workspace");
+        let outside_dir = dir.path().join("outside");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let existing_file = ws_dir.join("existing.md");
+        let inside_file = ws_dir.join("inside.md");
+        let outside_file = outside_dir.join("outside.md");
+        for (p, body) in [
+            (&existing_file, "# Existing"),
+            (&inside_file, "# Inside"),
+            (&outside_file, "# Outside"),
+        ] {
+            std::fs::write(p, body).unwrap();
+        }
+
+        init_test_globals(cx, None);
+
+        let ws_dir_for_win = ws_dir.clone();
+        let win_task = cx.update(|cx| {
+            cx.open_window(gpui::WindowOptions::default(), move |_, cx| {
+                cx.new(|cx| InviscidWindow::new_with_file(ws_dir_for_win, cx))
+            })
+        });
+        let win_handle = cx.foreground_executor().block_test(win_task).unwrap();
+        cx.update(|cx| {
+            win_handle
+                .update(cx, |app, window, cx| {
+                    app.workspace()
+                        .update(cx, |ws, cx| ws.open_file(existing_file.clone(), cx));
+                    window.activate_window();
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+
+        // 1. File inside the open workspace opens as a new tab in the same window.
+        cx.update(|cx| {
+            handle_single_instance_payload(
+                crate::app::single_instance::LaunchPayload {
+                    paths: vec![inside_file.to_string_lossy().into_owned()],
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(open_inviscid_windows(cx).len(), 1);
+            let ws = win_handle.read(cx).unwrap().workspace().read(cx);
+            assert_eq!(ws.tabs().len(), 2);
+            assert_eq!(
+                ws.active_editor().and_then(|e| e.read(cx).file_path()),
+                Some(inside_file.as_path())
+            );
+            assert_eq!(ws.root_dir(), Some(ws_dir.as_path()));
+        });
+
+        // 2. File outside the open workspace opens as an isolated tab in the same window.
+        cx.update(|cx| {
+            handle_single_instance_payload(
+                crate::app::single_instance::LaunchPayload {
+                    paths: vec![outside_file.to_string_lossy().into_owned()],
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(open_inviscid_windows(cx).len(), 1);
+            let ws = win_handle.read(cx).unwrap().workspace().read(cx);
+            assert_eq!(ws.tabs().len(), 3);
+            assert_eq!(
+                ws.active_editor().and_then(|e| e.read(cx).file_path()),
+                Some(outside_file.as_path())
+            );
+            assert_eq!(ws.root_dir(), Some(ws_dir.as_path()));
+        });
+
+        // 3. Empty payload keeps the existing window without creating a new one.
+        cx.update(|cx| {
+            handle_single_instance_payload(
+                crate::app::single_instance::LaunchPayload { paths: vec![] },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(open_inviscid_windows(cx).len(), 1);
+            let ws = win_handle.read(cx).unwrap().workspace().read(cx);
+            assert_eq!(ws.tabs().len(), 3);
         });
     }
 }

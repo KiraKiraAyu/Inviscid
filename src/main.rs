@@ -12,7 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn main() {
-    let initial_cli_paths = app::open_urls::collect_cli_paths(std::env::args());
+    let mut initial_cli_paths = app::open_urls::collect_cli_paths(std::env::args());
+    let (single_instance_guard, mut single_instance_rx) =
+        match app::single_instance::acquire_or_forward(&initial_cli_paths) {
+            app::single_instance::SingleInstanceOutcome::Forwarded => return,
+            app::single_instance::SingleInstanceOutcome::Primary(guard, rx) => (guard, rx),
+        };
     let (open_urls_tx, open_urls_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
 
     let application = gpui_platform::application().with_assets(Assets);
@@ -24,6 +29,7 @@ fn main() {
     });
 
     application.run(move |cx: &mut App| {
+        cx.set_global(single_instance_guard);
         cx.set_http_client(Arc::new(UreqClient::new()));
 
         // Load embedded fonts into text system
@@ -55,9 +61,14 @@ fn main() {
 
         cx.on_app_quit(|cx| {
             inviscid::app::lifecycle::persist_all_windows_state_sync(cx);
+            inviscid::app::single_instance::release(cx);
             async {}
         })
         .detach();
+
+        while let Ok(payload) = single_instance_rx.try_recv() {
+            initial_cli_paths.extend(app::open_urls::parse_open_urls(payload.paths));
+        }
 
         let startup_grace = cfg!(target_os = "macos").then_some(Duration::from_millis(50));
         app::open_urls::start_external_open_pipeline(
@@ -66,5 +77,6 @@ fn main() {
             startup_grace,
             cx,
         );
+        app::open_urls::start_single_instance_loop(single_instance_rx, cx);
     });
 }
