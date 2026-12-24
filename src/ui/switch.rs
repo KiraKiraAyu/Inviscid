@@ -68,13 +68,6 @@ impl RenderOnce for Switch {
                     .when(is_checked, |this| this.ml(SwitchMetrics::THUMB_TRAVEL)),
             )
             .cursor_pointer()
-            .hover(|s| {
-                if is_checked {
-                    s.bg(theme.btn_primary_hover)
-                } else {
-                    s.bg(theme.btn_hover)
-                }
-            })
             .when_some(self.on_click, |this, on_click| {
                 this.on_click(move |event, window, cx| on_click(event, window, cx))
             })

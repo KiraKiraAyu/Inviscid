@@ -90,7 +90,7 @@ impl Render for DraggedTab {
                         .w(px(5.0))
                         .h(px(5.0))
                         .rounded_full()
-                        .bg(theme.inline_code_fg),
+                        .bg(theme.text_accent),
                 )
             })
             .when(self.is_pinned, |this| {
@@ -816,7 +816,7 @@ impl Render for TabBar {
                                         .w(px(5.0))
                                         .h(px(5.0))
                                         .rounded_full()
-                                        .bg(theme.inline_code_fg),
+                                        .bg(theme.text_accent),
                                 )
                             })
                             .child(if is_pinned {

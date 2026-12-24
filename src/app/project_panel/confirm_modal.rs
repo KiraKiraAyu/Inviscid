@@ -243,8 +243,6 @@ pub fn render_confirm_modal(
                                 .text_size(FontSize::SM)
                                 .font_weight(FontWeight::MEDIUM)
                                 .rounded(Radius::MD)
-                                .border_1()
-                                .border_color(theme.border)
                                 .flex()
                                 .items_center()
                                 .justify_center()

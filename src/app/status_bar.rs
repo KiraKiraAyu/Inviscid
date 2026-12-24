@@ -448,7 +448,7 @@ impl Render for StatusBar {
                                 .w(Spacing::SMD)
                                 .h(Spacing::SMD)
                                 .rounded_full()
-                                .bg(theme.inline_code_fg)
+                                .bg(theme.text_accent)
                                 .into_any_element()
                         } else {
                             Icon::new(IconName::Check)
