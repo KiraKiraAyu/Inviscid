@@ -187,6 +187,10 @@ define_messages! {
     // Settings - Appearance
     SettingsUiFontSize => "settings_ui_font_size",
     SettingsUiFontSizeDesc => "settings_ui_font_size_desc",
+    SettingsTabWidthMode => "settings_tab_width_mode",
+    SettingsTabWidthModeDesc => "settings_tab_width_mode_desc",
+    SettingsTabWidthModeAuto => "settings_tab_width_mode_auto",
+    SettingsTabWidthModeFixed => "settings_tab_width_mode_fixed",
     SettingsEditorRoundedCorners => "settings_editor_rounded_corners",
     SettingsEditorRoundedCornersDesc => "settings_editor_rounded_corners_desc",
     SettingsEditorEdgeRoundedCorners => "settings_editor_edge_rounded_corners",

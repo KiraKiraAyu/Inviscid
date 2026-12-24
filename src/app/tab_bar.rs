@@ -1,7 +1,8 @@
 use crate::app::project_panel::DraggedProjectEntry;
+use crate::config::TabWidthMode;
 use crate::i18n::{ActiveLocale, TextKey};
 use crate::theme::{DEFAULT_THEME, ThemeManager};
-use crate::ui::{FontSize, Icon, IconName, IconSize, Radius, Spacing};
+use crate::ui::{FontSize, Icon, IconName, IconSize, OverflowFade, Radius, Spacing};
 use gpui::prelude::*;
 use gpui::*;
 use std::path::PathBuf;
@@ -212,6 +213,8 @@ fn render_tab_concave_fillet(side: FilletSide, color: Hsla) -> impl IntoElement 
 
 impl TabBar {
     pub const HEIGHT: Pixels = px(35.0);
+    pub const FIXED_TAB_WIDTH: Pixels = px(180.0);
+    const OVERFLOW_FADE_WIDTH: Pixels = px(18.0);
 
     /// Returns `(flush_left, flush_right)` indicating whether the active tab's left or right
     /// edge touches the tab viewport boundary, so the canvas drops the matching top corner radius.
@@ -525,6 +528,10 @@ impl Render for TabBar {
             .try_global::<ThemeManager>()
             .map(|m| m.theme())
             .unwrap_or(&DEFAULT_THEME);
+        let tab_width_mode = cx
+            .try_global::<crate::config::AppConfig>()
+            .map(|cfg| cfg.tab_width_mode)
+            .unwrap_or_default();
         let active_tab_idx = self.active_tab_idx;
 
         let this_weak = cx.entity().downgrade();
@@ -614,11 +621,13 @@ impl Render for TabBar {
                             None
                         };
                         let inactive_hover = theme.btn_hover.opacity(0.55);
+                        let inactive_hover_solid = theme.bg_app.blend(inactive_hover);
                         let hover_bg = if is_active {
                             theme.bg_editor
                         } else {
-                            inactive_hover
+                            inactive_hover_solid
                         };
+                        let use_fixed_width = tab_width_mode == TabWidthMode::Fixed && !is_pinned;
                         let accent = theme.text_accent;
                         let dragged_tab = DraggedTab {
                             ix: tab_idx,
@@ -629,6 +638,64 @@ impl Render for TabBar {
                             is_read_only: meta.is_read_only,
                             is_search_tab,
                         };
+                        let text_color = if is_active {
+                            theme.text_primary
+                        } else {
+                            theme.text_muted
+                        };
+                        let text_row = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(Spacing::SMD)
+                            .child(
+                                div()
+                                    .text_size(FontSize::SM)
+                                    .line_height(relative(1.0))
+                                    .whitespace_nowrap()
+                                    .flex()
+                                    .items_center()
+                                    .text_color(text_color)
+                                    .child(fname),
+                            )
+                            .when(meta.is_loading, |this| {
+                                this.child(
+                                    div()
+                                        .text_size(FontSize::CAPTION)
+                                        .whitespace_nowrap()
+                                        .text_color(theme.text_muted)
+                                        .child(loading_label),
+                                )
+                            })
+                            .children(dir_hint.map(|hint| {
+                                div()
+                                    .text_size(FontSize::CAPTION)
+                                    .line_height(relative(1.0))
+                                    .whitespace_nowrap()
+                                    .flex()
+                                    .items_center()
+                                    .text_color(theme.text_muted)
+                                    .child(hint)
+                            }));
+                        let content_el = if use_fixed_width {
+                            let fade = OverflowFade::new(
+                                text_row,
+                                if is_active {
+                                    theme.bg_editor
+                                } else {
+                                    theme.bg_app
+                                },
+                                Self::OVERFLOW_FADE_WIDTH,
+                            );
+                            let fade = if is_active {
+                                fade
+                            } else {
+                                fade.group_hover_bg("tab", inactive_hover_solid)
+                            };
+                            fade.into_any_element()
+                        } else {
+                            text_row.into_any_element()
+                        };
                         div()
                             .id(ElementId::NamedInteger("tab_item".into(), tab_idx as u64))
                             .flex_none()
@@ -637,9 +704,14 @@ impl Render for TabBar {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_center()
-                            .px(Spacing::MDS)
-                            .gap(Spacing::SMD)
+                            .when(use_fixed_width, |this| {
+                                this.w(Self::FIXED_TAB_WIDTH).justify_between()
+                            })
+                            .when(!use_fixed_width, |this| {
+                                this.justify_center().gap(Spacing::SMD)
+                            })
+                            .pl(Spacing::MDS)
+                            .pr(Spacing::SM)
                             .when(is_active, |this| {
                                 this.h(Self::HEIGHT)
                                     .pb(px(1.0))
@@ -664,7 +736,7 @@ impl Render for TabBar {
                                     .mb(px(6.0))
                                     .rounded(inactive_tab_radius)
                                     .bg(transparent_black())
-                                    .hover(move |s| s.bg(inactive_hover))
+                                    .hover(move |s| s.bg(inactive_hover_solid))
                             })
                             .cursor_pointer()
                             .on_drag(dragged_tab, |dragged, _offset, _window, cx| {
@@ -757,61 +829,48 @@ impl Render for TabBar {
                             )
                             .when(meta.is_read_only, |this| {
                                 this.child(
-                                    Icon::new(IconName::Lock).size(IconSize::Indicator).color(
-                                        if is_active {
-                                            theme.text_secondary
-                                        } else {
-                                            theme.text_muted
-                                        },
-                                    ),
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .when(use_fixed_width, |this| this.mr(Spacing::SMD))
+                                        .child(
+                                            Icon::new(IconName::Lock)
+                                                .size(IconSize::Indicator)
+                                                .color(if is_active {
+                                                    theme.text_secondary
+                                                } else {
+                                                    theme.text_muted
+                                                }),
+                                        ),
                                 )
                             })
                             .when(is_search_tab, |this| {
                                 this.child(
-                                    Icon::new(IconName::Search).size(IconSize::Indicator).color(
-                                        if is_active {
-                                            theme.text_secondary
-                                        } else {
-                                            theme.text_muted
-                                        },
-                                    ),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_size(FontSize::SM)
-                                    .line_height(relative(1.0))
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .text_color(if is_active {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_muted
-                                    })
-                                    .child(fname),
-                            )
-                            .when(meta.is_loading, |this| {
-                                this.child(
                                     div()
-                                        .text_size(FontSize::CAPTION)
-                                        .text_color(theme.text_muted)
-                                        .child(loading_label),
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .when(use_fixed_width, |this| this.mr(Spacing::SMD))
+                                        .child(
+                                            Icon::new(IconName::Search)
+                                                .size(IconSize::Indicator)
+                                                .color(if is_active {
+                                                    theme.text_secondary
+                                                } else {
+                                                    theme.text_muted
+                                                }),
+                                        ),
                                 )
                             })
-                            .children(dir_hint.map(|hint| {
-                                div()
-                                    .text_size(FontSize::CAPTION)
-                                    .line_height(relative(1.0))
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .text_color(theme.text_muted)
-                                    .child(hint)
-                            }))
+                            .child(content_el)
                             .when(is_d, |this| {
                                 this.child(
                                     div()
+                                        .flex_none()
+                                        .when(use_fixed_width, |this| {
+                                            this.ml(Spacing::XXS).mr(Spacing::XS)
+                                        })
                                         .w(px(5.0))
                                         .h(px(5.0))
                                         .rounded_full()
@@ -848,7 +907,7 @@ impl Render for TabBar {
                             } else {
                                 div()
                                     .id(ElementId::NamedInteger("tab_close".into(), tab_idx as u64))
-                                    .ml(Spacing::XS)
+                                    .when(!use_fixed_width, |this| this.ml(Spacing::XS))
                                     .flex_none()
                                     .w(IconSize::Medium.pixels())
                                     .h(IconSize::Medium.pixels())
@@ -1132,6 +1191,113 @@ mod tests {
         tab_bar.update(cx, |tb, cx| {
             tb.sync(tabs.clone(), 0, false, px(100.0), cx);
             assert!(tb.active_tab_edge_flush().0);
+        });
+    }
+
+    fn make_tab(title: &str, is_pinned: bool) -> TabMeta {
+        TabMeta {
+            is_loading: false,
+            title: title.to_string(),
+            is_dirty: false,
+            dir_hint: None,
+            is_pinned,
+            is_read_only: false,
+            has_file_path: true,
+            supports_editing: true,
+            can_open_containing_folder: false,
+        }
+    }
+
+    #[gpui::test]
+    fn test_tab_bar_fixed_width_applies_only_to_unpinned_tabs(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let cfg = crate::config::AppConfig {
+                preferences: crate::config::UserPreferences {
+                    tab_width_mode: TabWidthMode::Fixed,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            cx.set_global(ThemeManager::from_config(&cfg));
+            cx.set_global(cfg);
+        });
+
+        let tabs = vec![
+            make_tab("a.md", false),
+            make_tab(
+                "a_very_long_document_title_that_must_overflow_the_fixed_tab_width.md",
+                false,
+            ),
+            make_tab("p.md", true),
+        ];
+        let (tab_bar, cx) = cx.add_window_view(|window, _cx| {
+            window.activate_window();
+            TabBar::new(tabs, 0)
+        });
+        cx.run_until_parked();
+
+        tab_bar.read_with(cx, |tb, _| {
+            let b0 = tb
+                .scroll_handle()
+                .bounds_for_item(0)
+                .expect("short unpinned tab bounds");
+            let b1 = tb
+                .scroll_handle()
+                .bounds_for_item(1)
+                .expect("long unpinned tab bounds");
+            let b2 = tb
+                .scroll_handle()
+                .bounds_for_item(2)
+                .expect("pinned tab bounds");
+
+            assert_eq!(b0.size.width, TabBar::FIXED_TAB_WIDTH);
+            assert_eq!(b1.size.width, TabBar::FIXED_TAB_WIDTH);
+            assert!(
+                b2.size.width < TabBar::FIXED_TAB_WIDTH,
+                "pinned tab should stay compact instead of fixed width, got {:?}",
+                b2.size.width
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn test_tab_bar_auto_width_sizes_to_title(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let cfg = crate::config::AppConfig::default();
+            assert_eq!(cfg.tab_width_mode, TabWidthMode::Auto);
+            cx.set_global(ThemeManager::from_config(&cfg));
+            cx.set_global(cfg);
+        });
+
+        let tabs = vec![
+            make_tab("a.md", false),
+            make_tab(
+                "a_very_long_document_title_that_expands_naturally_in_auto_mode.md",
+                false,
+            ),
+        ];
+        let (tab_bar, cx) = cx.add_window_view(|window, _cx| {
+            window.activate_window();
+            TabBar::new(tabs, 0)
+        });
+        cx.run_until_parked();
+
+        tab_bar.read_with(cx, |tb, _| {
+            let b0 = tb
+                .scroll_handle()
+                .bounds_for_item(0)
+                .expect("short tab bounds");
+            let b1 = tb
+                .scroll_handle()
+                .bounds_for_item(1)
+                .expect("long tab bounds");
+
+            assert!(
+                b1.size.width > b0.size.width,
+                "long tab ({:?}) should be wider than short tab ({:?}) in Auto mode",
+                b1.size.width,
+                b0.size.width
+            );
         });
     }
 }

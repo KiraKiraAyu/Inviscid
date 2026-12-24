@@ -377,6 +377,15 @@ impl EditorWidth {
     }
 }
 
+/// Horizontal tab width behavior in the tab bar.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TabWidthMode {
+    #[default]
+    Auto,
+    Fixed,
+}
+
 /// User-configurable preferences persisted in `config.toml`.
 ///
 /// # Note
@@ -388,6 +397,7 @@ pub struct UserPreferences {
     pub language: crate::i18n::LanguagePreference,
     pub theme: String,
     pub ui_font_size: f32,
+    pub tab_width_mode: TabWidthMode,
     pub restore_workspace: bool,
     pub collocated_mode: bool,
     pub auto_save: bool,
@@ -449,6 +459,7 @@ impl Default for UserPreferences {
             language: crate::i18n::LanguagePreference::default(),
             theme: Self::DEFAULT_THEME.to_string(),
             ui_font_size: Self::DEFAULT_UI_FONT_SIZE,
+            tab_width_mode: TabWidthMode::default(),
             restore_workspace: true,
             collocated_mode: false,
             auto_save: false,
@@ -1678,5 +1689,37 @@ mod tests {
             reloaded.session.skipped_update_version.as_deref(),
             Some("0.2.0-beta.1")
         );
+    }
+
+    #[test]
+    fn test_tab_width_mode_defaults_auto_and_roundtrips_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let state_path = dir.path().join("state.toml");
+
+        assert_eq!(UserPreferences::default().tab_width_mode, TabWidthMode::Auto);
+
+        // Missing field in legacy TOML falls back to Auto.
+        fs::write(&cfg_path, "theme = \"Nord\"\n").unwrap();
+        let legacy = AppConfig::load_from_paths(cfg_path.clone(), state_path.clone());
+        assert_eq!(legacy.tab_width_mode, TabWidthMode::Auto);
+
+        // Fixed round-trips through TOML as "fixed".
+        let mut cfg = legacy;
+        cfg.tab_width_mode = TabWidthMode::Fixed;
+        cfg.save_preferences();
+        let raw = fs::read_to_string(&cfg_path).unwrap();
+        assert!(raw.contains("tab_width_mode = \"fixed\""));
+        let reloaded = AppConfig::load_from_paths(cfg_path.clone(), state_path.clone());
+        assert_eq!(reloaded.tab_width_mode, TabWidthMode::Fixed);
+
+        // Auto round-trips through TOML as "auto".
+        let mut cfg = reloaded;
+        cfg.tab_width_mode = TabWidthMode::Auto;
+        cfg.save_preferences();
+        let raw = fs::read_to_string(&cfg_path).unwrap();
+        assert!(raw.contains("tab_width_mode = \"auto\""));
+        let reloaded = AppConfig::load_from_paths(cfg_path, state_path);
+        assert_eq!(reloaded.tab_width_mode, TabWidthMode::Auto);
     }
 }

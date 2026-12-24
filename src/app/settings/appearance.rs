@@ -9,11 +9,12 @@ use gpui::*;
 use super::SettingsWindow;
 use super::bounds::UI_FONT_SIZE_BOUNDS;
 use super::persistence::update_config_all_windows;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, TabWidthMode};
 use crate::i18n::{ActiveLocale, TextKey};
 use crate::theme::ThemeManager;
 use crate::ui::{
-    FontSize, Icon, IconName, IconSize, SelectableRow, SettingRow, Spacing, Stepper, Switch,
+    FontSize, Icon, IconName, IconSize, OptionPill, SelectableRow, SettingRow, Spacing, Stepper,
+    Switch,
 };
 
 impl SettingsWindow {
@@ -36,6 +37,7 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(Spacing::MDS)
                     .child(self.ui_font_size_row(cx))
+                    .child(self.tab_width_mode_row(cx))
                     .child(self.editor_rounded_corners_row(cx))
                     .when(rounded_corners, |this| {
                         this.child(self.editor_edge_rounded_corners_row(cx))
@@ -123,6 +125,40 @@ impl SettingsWindow {
                 })),
         )
         .description(cx.tf(TextKey::SettingsUiFontSizeDesc, &[("bounds", &bounds)]))
+    }
+
+    fn tab_width_mode_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = cx.global::<AppConfig>().tab_width_mode;
+        let options = [
+            (
+                "tab_width_mode_auto",
+                TextKey::SettingsTabWidthModeAuto,
+                TabWidthMode::Auto,
+            ),
+            (
+                "tab_width_mode_fixed",
+                TextKey::SettingsTabWidthModeFixed,
+                TabWidthMode::Fixed,
+            ),
+        ];
+
+        SettingRow::new(
+            cx.t(TextKey::SettingsTabWidthMode).to_string(),
+            div()
+                .flex()
+                .flex_row()
+                .gap(Spacing::XS)
+                .children(options.into_iter().map(|(id, label_key, mode)| {
+                    div().debug_selector(move || id.to_string()).child(
+                        OptionPill::new(id, cx.t(label_key).to_string(), current == mode).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                update_config_all_windows(cx, |cfg| cfg.tab_width_mode = mode)
+                            }),
+                        ),
+                    )
+                })),
+        )
+        .description(cx.t(TextKey::SettingsTabWidthModeDesc).to_string())
     }
 
     fn editor_rounded_corners_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -307,6 +343,53 @@ mod tests {
             cx.debug_bounds("toggle_editor_edge_rounded_corners")
                 .is_none(),
             "edge rounded corners toggle must not render when editor_rounded_corners is off"
+        );
+        let _ = settings;
+    }
+
+    #[gpui::test]
+    fn test_settings_tab_width_mode_defaults_auto_and_switches_via_pills(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let cfg = AppConfig::default();
+            assert_eq!(
+                cfg.tab_width_mode,
+                TabWidthMode::Auto,
+                "tab_width_mode must default to Auto"
+            );
+            cx.set_global(ThemeManager::from_config(&cfg));
+            cx.set_global(cfg);
+        });
+
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            window.activate_window();
+            let mut s = SettingsWindow::new(cx);
+            s.set_category(SettingsCategory::Appearance, cx);
+            s
+        });
+        cx.run_until_parked();
+
+        let fixed_pos = cx
+            .debug_bounds("tab_width_mode_fixed")
+            .expect("fixed tab width pill should be visible")
+            .center();
+        cx.simulate_click(fixed_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| cx.global::<AppConfig>().tab_width_mode),
+            TabWidthMode::Fixed
+        );
+
+        let auto_pos = cx
+            .debug_bounds("tab_width_mode_auto")
+            .expect("auto tab width pill should be visible")
+            .center();
+        cx.simulate_click(auto_pos, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| cx.global::<AppConfig>().tab_width_mode),
+            TabWidthMode::Auto
         );
         let _ = settings;
     }

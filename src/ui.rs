@@ -9,6 +9,7 @@ mod markdown_view;
 mod menu_item;
 pub(crate) mod motion;
 mod option_pill;
+mod overflow_fade;
 mod selectable_row;
 mod setting_row;
 mod setting_text_field;
@@ -40,6 +41,7 @@ pub(crate) use motion::{
     schedule_vsync_scroll_frame, start_cursor_animation, start_scroll_animation_with_event,
 };
 pub use option_pill::OptionPill;
+pub use overflow_fade::OverflowFade;
 pub(crate) use selectable_row::SelectableRow;
 pub use setting_row::SettingRow;
 pub use setting_text_field::{SettingTextField, SettingTextFieldEvent};

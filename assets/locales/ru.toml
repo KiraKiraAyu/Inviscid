@@ -79,6 +79,10 @@ settings_grammar_url_placeholder = "https://... (пусто для офлайн)
 
 settings_ui_font_size = "Размер шрифта UI"
 settings_ui_font_size_desc = "Масштаб текста и элементов управления интерфейса ({bounds})."
+settings_tab_width_mode = "Ширина вкладок"
+settings_tab_width_mode_desc = "Подстраивать ширину вкладок по заголовку или использовать фиксированную ширину с затуханием при переполнении."
+settings_tab_width_mode_auto = "Авто"
+settings_tab_width_mode_fixed = "Фиксированная"
 settings_editor_rounded_corners = "Скруглённые углы редактора"
 settings_editor_rounded_corners_desc = "Скруглять углы области редактирования и вкладок рядом с боковыми панелями."
 settings_editor_edge_rounded_corners = "Скругление у края окна"
