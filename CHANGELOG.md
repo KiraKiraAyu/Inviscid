@@ -5,15 +5,25 @@ All notable changes to Inviscid will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.4] - 2026-12-24
 
 ### Added
 
+- Added a Tab Width setting (`Auto` / `Fixed`) in Appearance preferences.
+- Added allowlisted inline HTML parsing and rendering in Live Preview ([#8](https://github.com/KiraKiraAyu/Inviscid/issues/8)), including rendering HTML hard breaks (`<br>`) in prose and table cells as well as previewing and navigating to empty HTML anchors ([#13](https://github.com/KiraKiraAyu/Inviscid/pull/13)).
+- Supported in-document anchor links and relative file links ([#7](https://github.com/KiraKiraAyu/Inviscid/issues/7)).
 - Supported CJK-friendly emphasis (`*`, `**`) and GFM strikethrough (`~~`) flanking rules per `tats-u/markdown-cjk-friendly`, allowing markers directly adjacent to CJK punctuation (such as `「」`, `（）`, `“”`) and CJK characters to open and close without requiring extra spaces (while preserving standard CommonMark behavior for `_`/`__` and non-CJK text).
-- Added a zero-dependency Unicode 18.0.0 character classification module (`src/markdown/unicode.rs`) for exact CommonMark 0.31.2 whitespace (`Zs` + `TAB`/`LF`/`FF`/`CR`) and punctuation/symbol (`P`/`S`) matching, CJK character detection (East Asian Width `W`/`F`/`H` excluding default emoji presentation, plus `Hangul`), and IVS/SVS variation sequence handling.
+
+### Changed
+
+- Tightened horizontal tab padding and refined minor UI styling.
 
 ### Fixed
 
+- Routed external file opens to the already running instance via single-instance IPC instead of spawning duplicate windows.
+- Displayed `Inviscid` instead of `inviscid.exe` in Windows Default Apps (Works on next update or re-installation).
+- Only showed link cursor and underline styling while holding `Ctrl`/`Cmd`.
+- Fixed cursor not automatically displayed when switching content searches.
 - Fixed click-to-caret and link hover offsets inside Markdown table cells containing inline styles (bold, italic, inline code, strikethrough, links) by reusing the painted cell geometry and shared per-row metrics instead of separate fallback calculations.
 - Fixed inline math positioning, baseline alignment, and row-height calculation inside tables and wrapped paragraphs so tall formulas expand only the visual row that contains them and stay aligned with surrounding text without overlapping adjacent rows.
 - Fixed soft-wrap boundary attribution so carets, IME candidate windows, clicks at the start of a wrapped row, and vertical arrow navigation (`ArrowDown` / `ArrowUp`) consistently place boundary positions at the start of the next visual row rather than the end of the previous row (preventing vertical navigation from getting stuck on column 0).
