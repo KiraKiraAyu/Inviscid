@@ -638,8 +638,7 @@ impl Render for TabBar {
                             .flex_row()
                             .items_center()
                             .justify_center()
-                            .pl(Spacing::LG)
-                            .pr(Spacing::MDS)
+                            .px(Spacing::MDS)
                             .gap(Spacing::SMD)
                             .when(is_active, |this| {
                                 this.h(Self::HEIGHT)
