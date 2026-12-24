@@ -523,7 +523,7 @@ mod unix_impl {
             if shutdown.load(Ordering::Acquire) {
                 break;
             }
-            let Ok(mut stream) = stream else {
+            let Ok(stream) = stream else {
                 break;
             };
             if shutdown.load(Ordering::Acquire) {
@@ -531,7 +531,6 @@ mod unix_impl {
             }
             let mut raw = Vec::new();
             if stream
-                .by_ref()
                 .take(MAX_PAYLOAD_BYTES as u64)
                 .read_to_end(&mut raw)
                 .is_ok()
