@@ -3950,8 +3950,8 @@ mod tests {
 
     #[gpui::test]
     fn test_open_link_target_in_document_fragments_and_warnings(cx: &mut TestAppContext) {
-        use crate::markdown::LinkTarget;
         use super::OutlineActiveLineSource;
+        use crate::markdown::LinkTarget;
         init_globals(cx);
 
         let dir = tempfile::tempdir().unwrap();
@@ -4050,8 +4050,8 @@ mod tests {
 
     #[gpui::test]
     fn test_open_link_target_relative_files_and_fragments(cx: &mut TestAppContext) {
-        use crate::markdown::LinkTarget;
         use super::OutlineActiveLineSource;
+        use crate::markdown::LinkTarget;
         init_globals(cx);
 
         let dir = tempfile::tempdir().unwrap();
@@ -4104,7 +4104,8 @@ mod tests {
             crate::notifications::global_store()
                 .snapshot()
                 .iter()
-                .any(|m| m.id > before_missing && m.level == crate::notifications::MessageLevel::Warn)
+                .any(|m| m.id > before_missing
+                    && m.level == crate::notifications::MessageLevel::Warn)
         );
 
         // Percent-encoded relative path with fragment opens the target tab and jumps after load.

@@ -987,7 +987,9 @@ mod math_render_geometry_tests {
             size.height,
             px(math.height_milli_em as f32 * 16.0 * 1.2 / 1000.0)
         );
-        assert!((f32::from(metrics.ascent + metrics.descent) - f32::from(size.height)).abs() < 1e-4);
+        assert!(
+            (f32::from(metrics.ascent + metrics.descent) - f32::from(size.height)).abs() < 1e-4
+        );
     }
 
     #[test]

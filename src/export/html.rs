@@ -826,9 +826,7 @@ impl HtmlStyleFlags {
             out.push_str("</mark>");
             self.mark = false;
         }
-        if close_variant
-            && let Some(v) = self.variant.take()
-        {
+        if close_variant && let Some(v) = self.variant.take() {
             out.push_str(v.html_tags().1);
         }
 
@@ -1117,7 +1115,9 @@ mod tests {
         assert!(html.contains("<kbd>Ctrl</kbd>"));
         assert!(html.contains("<small>s</small>"));
         assert!(!html.contains("<!-- gone -->"));
-        assert!(html.contains(r#"<a id="top"></a><a href="https://example.com?a=1&amp;b=2"><strong>go</strong></a>"#));
+        assert!(html.contains(
+            r#"<a id="top"></a><a href="https://example.com?a=1&amp;b=2"><strong>go</strong></a>"#
+        ));
         assert!(html.contains(r#"<img class="inline-image" src="https://example.com/a.png" alt="a &gt; b" width="200" height="100">"#));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("&lt;sup class=&quot;x&quot;&gt;bad&lt;/sup&gt;"));

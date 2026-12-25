@@ -1116,8 +1116,8 @@ impl Editor {
                     this.handle_mouse_move(event, window, cx);
                 }),
             )
-            .on_modifiers_changed(cx.listener(
-                |this, event: &ModifiersChangedEvent, window, cx| {
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
                     if this.is_dragging || this.scroll.is_scrollbar_dragging || cx.has_active_drag()
                     {
                         return;
@@ -1125,8 +1125,8 @@ impl Editor {
                     if let Some(mouse_pos) = this.last_mouse_pos {
                         this.update_hovered_link(mouse_pos, &event.modifiers, window, cx);
                     }
-                },
-            ))
+                }),
+            )
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered {
                     let mut changed = false;

@@ -35,7 +35,13 @@ pub(crate) fn aligned_position_in_wrapped_line(
     bounds_width: Pixels,
     text_align: TextAlign,
 ) -> Option<(Point<Pixels>, Pixels)> {
-    row_metrics.aligned_position_for_index(wrapped_line, target_byte, origin, bounds_width, text_align)
+    row_metrics.aligned_position_for_index(
+        wrapped_line,
+        target_byte,
+        origin,
+        bounds_width,
+        text_align,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -54,8 +60,7 @@ fn push_visual_row_quads(
         if range.start < row.byte_end && range.end >= row.byte_start {
             let seg_start = range.start.max(row.byte_start);
             let seg_end = range.end.min(row.byte_end);
-            let row_origin_x =
-                row_metrics.row_origin_x(origin.x, align_bounds_width, row, align);
+            let row_origin_x = row_metrics.row_origin_x(origin.x, align_bounds_width, row, align);
             let x1 = layout.x_for_index(seg_start) - row.x_start;
             let x2 = if seg_end == row.byte_end && tail != RangeTail::Clipped {
                 (layout.x_for_index(seg_end) - row.x_start + px(8.0)).max(x1 + px(4.0))
@@ -420,13 +425,15 @@ pub(crate) fn collect_and_layout_scaled_text_paints(
                     std::slice::from_ref(&style.run),
                     None,
                 );
-                let x_in_row = wrapped_line.unwrapped_layout.x_for_index(visible_byte) - row.x_start;
-                let row_x = row_metrics.row_origin_x(origin.x, content_width, row, text_align)
-                    + x_in_row;
+                let x_in_row =
+                    wrapped_line.unwrapped_layout.x_for_index(visible_byte) - row.x_start;
+                let row_x =
+                    row_metrics.row_origin_x(origin.x, content_width, row, text_align) + x_in_row;
                 let row_baseline_y = origin.y + row.y_offset + row.baseline_offset_y;
                 let target_baseline_y = row_baseline_y + font_size * variant.baseline_shift_em();
                 let paint_line_height = (shaped_line.ascent + shaped_line.descent).max(px(1.0));
-                let paint_origin = point(row_x + style.pad_x, target_baseline_y - shaped_line.ascent);
+                let paint_origin =
+                    point(row_x + style.pad_x, target_baseline_y - shaped_line.ascent);
                 let badge = style.badge.map(|(bg, border)| {
                     (
                         Bounds::new(
@@ -655,7 +662,9 @@ pub fn render_shaped_line_slice(
             );
             let math_height = math_runs
                 .iter()
-                .map(|(math, _)| super::row_metrics::math_render_metrics(&math.rendered, font_size).height)
+                .map(|(math, _)| {
+                    super::row_metrics::math_render_metrics(&math.rendered, font_size).height
+                })
                 .fold(px(0.0), Pixels::max);
             WrappedRowMetrics::fallback_block_height(est_lines, line_height, math_height)
         }
@@ -1077,9 +1086,13 @@ pub fn render_shaped_cell_slice(
                     && cursor_opacity > 0.01
                 {
                     let (caret_w, caret_h) = calculate_caret_size(font_size, line_height);
-                    let caret_x =
-                        align_quad_origin_x(bounds.origin.x, bounds.size.width, px(0.0), text_align)
-                            .round();
+                    let caret_x = align_quad_origin_x(
+                        bounds.origin.x,
+                        bounds.size.width,
+                        px(0.0),
+                        text_align,
+                    )
+                    .round();
                     let caret_y = (bounds.origin.y + (bounds.size.height - caret_h) / 2.0).round();
                     Some(Bounds::new(
                         point(caret_x, caret_y),

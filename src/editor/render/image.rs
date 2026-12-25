@@ -52,10 +52,8 @@ pub(crate) fn image_card_display_size_with_hint(
     let scale =
         (base_font_size / crate::config::UserPreferences::DEFAULT_EDITOR_FONT_SIZE).max(0.1);
     let cached_dims = if crate::http::is_url_loaded(url) {
-        crate::http::read_cache(|cache| {
-            cache.get_size(&crate::http::image_size_key(url, doc_path))
-        })
-        .filter(|(w, h)| *w > 0 && *h > 0)
+        crate::http::read_cache(|cache| cache.get_size(&crate::http::image_size_key(url, doc_path)))
+            .filter(|(w, h)| *w > 0 && *h > 0)
     } else {
         None
     };
@@ -65,8 +63,8 @@ pub(crate) fn image_card_display_size_with_hint(
             (Some(w), Some(h)) if w > 0 && h > 0 => {
                 let scaled_w = (w as f32) * scale;
                 let display_w = px(scaled_w.min(f32::from(max_w))).max(px(1.0));
-                let display_h = px((h as f32) * scale * (f32::from(display_w) / scaled_w))
-                    .max(px(1.0));
+                let display_h =
+                    px((h as f32) * scale * (f32::from(display_w) / scaled_w)).max(px(1.0));
                 return (display_w, display_h, true);
             }
             (Some(w), None) if w > 0 => {

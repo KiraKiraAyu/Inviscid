@@ -1,4 +1,4 @@
-﻿use super::inline::{parse_inline_spans, parse_inline_spans_with_render};
+use super::inline::{parse_inline_spans, parse_inline_spans_with_render};
 use super::prefix::is_fence_line;
 use super::types::{TableAlignment, TableCell};
 use crate::buffer::{LineSource, SourceLine};
@@ -282,10 +282,7 @@ pub fn is_last_table_row(lines: &(impl LineSource + ?Sized), row_line: SourceLin
     }
     let next = lines.source_line(SourceLine::new(next_idx));
     let trimmed = next.trim_start();
-    !next.contains('|')
-        || trimmed.is_empty()
-        || trimmed.starts_with('#')
-        || is_fence_line(trimmed)
+    !next.contains('|') || trimmed.is_empty() || trimmed.starts_with('#') || is_fence_line(trimmed)
 }
 
 pub fn build_empty_table_row(num_columns: usize) -> String {

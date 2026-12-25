@@ -112,14 +112,15 @@ impl Editor {
                     self.painted_cell_geometry(pos.line, cell_idx, is_disclosure_cell)
                     && let Some(wl) = painted.wrapped_line.as_deref()
                 {
-                    let target_byte = crate::editor::shaping::raw_col_to_visible_byte_with_selection(
-                        pos.col,
-                        &cell.spans,
-                        painted.is_disclosure_cell,
-                        painted.disclosure_col,
-                        false,
-                        painted.is_selection_disclosure,
-                    );
+                    let target_byte =
+                        crate::editor::shaping::raw_col_to_visible_byte_with_selection(
+                            pos.col,
+                            &cell.spans,
+                            painted.is_disclosure_cell,
+                            painted.disclosure_col,
+                            false,
+                            painted.is_selection_disclosure,
+                        );
                     if let Some((pt, _)) = painted.row_metrics.aligned_position_for_index(
                         wl,
                         target_byte,
@@ -182,14 +183,15 @@ impl Editor {
                     &window.text_style(),
                 );
                 if let Some(wl) = shaped.wrapped_line.as_deref() {
-                    let target_byte = crate::editor::shaping::raw_col_to_visible_byte_with_selection(
-                        pos.col,
-                        &cell.spans,
-                        is_disclosure_cell,
-                        disclosure_pos.col,
-                        false,
-                        self.is_selection_disclosure(),
-                    );
+                    let target_byte =
+                        crate::editor::shaping::raw_col_to_visible_byte_with_selection(
+                            pos.col,
+                            &cell.spans,
+                            is_disclosure_cell,
+                            disclosure_pos.col,
+                            false,
+                            self.is_selection_disclosure(),
+                        );
                     if let Some((pt, _)) = shaped.row_metrics.aligned_position_for_index(
                         wl,
                         target_byte,
@@ -253,14 +255,15 @@ impl Editor {
                 if let Some(painted) =
                     self.painted_cell_geometry(pos.line, cell_idx, is_disclosure_cell)
                 {
-                    let target_byte = crate::editor::shaping::raw_col_to_visible_byte_with_selection(
-                        pos.col,
-                        &cell.spans,
-                        painted.is_disclosure_cell,
-                        painted.disclosure_col,
-                        false,
-                        painted.is_selection_disclosure,
-                    );
+                    let target_byte =
+                        crate::editor::shaping::raw_col_to_visible_byte_with_selection(
+                            pos.col,
+                            &cell.spans,
+                            painted.is_disclosure_cell,
+                            painted.disclosure_col,
+                            false,
+                            painted.is_selection_disclosure,
+                        );
                     let v_idx = painted
                         .row_metrics
                         .row_for_byte(target_byte)
@@ -311,14 +314,15 @@ impl Editor {
                     &window.text_style(),
                 );
                 if shaped.wrapped_line.is_some() {
-                    let target_byte = crate::editor::shaping::raw_col_to_visible_byte_with_selection(
-                        pos.col,
-                        &cell.spans,
-                        is_disclosure_cell,
-                        disclosure_pos.col,
-                        false,
-                        self.is_selection_disclosure(),
-                    );
+                    let target_byte =
+                        crate::editor::shaping::raw_col_to_visible_byte_with_selection(
+                            pos.col,
+                            &cell.spans,
+                            is_disclosure_cell,
+                            disclosure_pos.col,
+                            false,
+                            self.is_selection_disclosure(),
+                        );
                     let v_idx = shaped
                         .row_metrics
                         .row_for_byte(target_byte)
@@ -387,7 +391,9 @@ impl Editor {
                 let boxes = crate::editor::shaping::compute_table_cell_boxes(row_w, cells.len());
                 let cell_idx = self
                     .find_table_cell_at_x(source_line, screen_x, cells.len())
-                    .unwrap_or_else(|| crate::editor::shaping::table_cell_index_for_x(&boxes, goal_x));
+                    .unwrap_or_else(|| {
+                        crate::editor::shaping::table_cell_index_for_x(&boxes, goal_x)
+                    });
                 let cell = &cells[cell_idx];
                 let disclosure_pos = self.disclosure_position();
                 let is_disclosure_line = disclosure_pos.line == source_line;
@@ -681,11 +687,10 @@ impl Editor {
                 layout.indent_px(cursor.line),
             )
             .max(px(100.0));
-            let inner_cell_w =
-                crate::editor::shaping::compute_table_cell_boxes(row_w, cells.len())[cell_idx]
-                    .inner_width;
-            let is_last_row =
-                crate::markdown::table::is_last_table_row(&self.buffer, cursor.line);
+            let inner_cell_w = crate::editor::shaping::compute_table_cell_boxes(row_w, cells.len())
+                [cell_idx]
+                .inner_width;
+            let is_last_row = crate::markdown::table::is_last_table_row(&self.buffer, cursor.line);
             let quote_top = parsed
                 .quote
                 .filter(|q| q.is_start)

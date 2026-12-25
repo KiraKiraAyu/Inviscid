@@ -8622,7 +8622,8 @@ fn table_inline_styles_click_and_link_hit_testing_match_painted_geometry(
     use crate::config::AppConfig;
     use crate::editor::Editor;
     use crate::editor::shaping::{
-        TableLayoutInfo, calculate_table_cell_col_from_point, raw_col_to_visible_byte_with_selection,
+        TableLayoutInfo, calculate_table_cell_col_from_point,
+        raw_col_to_visible_byte_with_selection,
     };
     use crate::markdown::BlockKind;
     use crate::theme::{DEFAULT_THEME, ThemeManager};
@@ -8745,7 +8746,10 @@ fn table_inline_styles_click_and_link_hit_testing_match_painted_geometry(
                 )
                 .unwrap();
             let hovered = ed
-                .get_link_at_point(point(link_pt.x + px(2.0), link_pt.y + link_row_h * 0.5), window)
+                .get_link_at_point(
+                    point(link_pt.x + px(2.0), link_pt.y + link_row_h * 0.5),
+                    window,
+                )
                 .expect("link in wrapped centered table cell must hover");
             assert_eq!(hovered.url, "https://example.org");
             let link_row = c1.row_metrics.row_for_byte(link_byte).unwrap();
@@ -8825,8 +8829,7 @@ fn table_inline_styles_click_and_link_hit_testing_match_painted_geometry(
     //    AND cursor inside cell 1's `**加粗内容**` (so only that group is disclosed).
     cx.update(|window, cx| {
         editor.update(cx, |ed, _| {
-            ed.buffer_mut()
-                .set_cursor(Position::new(row3, c0_plain_o));
+            ed.buffer_mut().set_cursor(Position::new(row3, c0_plain_o));
         });
         window.refresh();
         window.draw(cx).clear(cx);
@@ -8836,12 +8839,20 @@ fn table_inline_styles_click_and_link_hit_testing_match_painted_geometry(
             // Keyboard nav X matches painted cell X.
             let c0 = ed.painted_cell_geometry(row3, 0, true).unwrap();
             let vp = ed.viewport_bounds_val();
-            let container_x = vp.origin.x + (vp.size.width - ed.content_width(vp.size.width)).max(px(0.0)) / 2.0;
+            let container_x =
+                vp.origin.x + (vp.size.width - ed.content_width(vp.size.width)).max(px(0.0)) / 2.0;
             let expected_x = c0
                 .row_metrics
                 .aligned_position_for_index(
                     c0.wrapped_line.as_deref().unwrap(),
-                    raw_col_to_visible_byte_with_selection(c0_plain_o, &cells[0].spans, true, c0_plain_o, false, false),
+                    raw_col_to_visible_byte_with_selection(
+                        c0_plain_o,
+                        &cells[0].spans,
+                        true,
+                        c0_plain_o,
+                        false,
+                        false,
+                    ),
                     c0.origin,
                     c0.text_bounds.size.width,
                     c0.text_align,
@@ -8850,15 +8861,19 @@ fn table_inline_styles_click_and_link_hit_testing_match_painted_geometry(
                 .0
                 .x
                 - container_x;
-            assert!((f32::from(ed.get_pixel_x_for_col(Position::new(row3, c0_plain_o), window)) - f32::from(expected_x)).abs() < 0.5);
+            assert!(
+                (f32::from(ed.get_pixel_x_for_col(Position::new(row3, c0_plain_o), window))
+                    - f32::from(expected_x))
+                .abs()
+                    < 0.5
+            );
         });
     });
 
     let c1_in_bold = cells[1].col_range.0 + "前缀 **加".chars().count();
     cx.update(|window, cx| {
         editor.update(cx, |ed, _| {
-            ed.buffer_mut()
-                .set_cursor(Position::new(row3, c1_in_bold));
+            ed.buffer_mut().set_cursor(Position::new(row3, c1_in_bold));
         });
         window.refresh();
         window.draw(cx).clear(cx);
@@ -9199,12 +9214,7 @@ fn wrapped_paragraph_tall_inline_math_expands_only_formula_row(cx: &mut gpui::Te
                 window,
             );
             ed.painted_lines.borrow_mut().clear();
-            let fallback_col = ed.get_col_for_pixel_coords(
-                line,
-                px(24.0),
-                after_row_idx,
-                window,
-            );
+            let fallback_col = ed.get_col_for_pixel_coords(line, px(24.0), after_row_idx, window);
             assert_eq!(fallback_col, expected_col.col);
         });
     });
@@ -10061,7 +10071,11 @@ fn soft_wrap_boundary_positions_caret_ime_and_navigation_on_next_row(
             let rows = painted.row_metrics.rows();
             assert_eq!(rows[1].byte_start, boundary_byte);
             assert_eq!(
-                painted.row_metrics.row_for_byte(boundary_byte).unwrap().row_idx,
+                painted
+                    .row_metrics
+                    .row_for_byte(boundary_byte)
+                    .unwrap()
+                    .row_idx,
                 1
             );
 
@@ -10084,7 +10098,10 @@ fn soft_wrap_boundary_positions_caret_ime_and_navigation_on_next_row(
                 painted.text_bounds.origin.x + px(0.5),
                 painted.text_bounds.origin.y + rows[1].y_offset + rows[1].height * 0.5,
             );
-            assert_eq!(ed.find_pos_for_mouse_point(click_row1_start, window), boundary_pos);
+            assert_eq!(
+                ed.find_pos_for_mouse_point(click_row1_start, window),
+                boundary_pos
+            );
 
             // Cached navigation and IME bounds at the exact soft-wrap boundary.
             ed.buffer_mut().set_cursor(boundary_pos);
@@ -10217,7 +10234,10 @@ fn soft_wrap_boundary_positions_caret_ime_and_navigation_on_next_row(
             let parsed = MarkdownScanner::scan_source(&[math_line.to_string()]);
             let math_runs = collect_math_runs(&parsed[0].spans, false, 0, false, false);
             let formula_byte = math_runs[0].1.start;
-            assert!(!wl.wrap_boundaries.is_empty(), "expected formula line to wrap");
+            assert!(
+                !wl.wrap_boundaries.is_empty(),
+                "expected formula line to wrap"
+            );
             let b0 = wl.wrap_boundaries[0];
             let wrap_byte = wl.unwrapped_layout.runs[b0.run_ix].glyphs[b0.glyph_ix].index;
             assert_eq!(
@@ -10227,7 +10247,11 @@ fn soft_wrap_boundary_positions_caret_ime_and_navigation_on_next_row(
             let rows = painted.row_metrics.rows();
             assert!(rows[1].height > painted.line_height);
             assert_eq!(
-                painted.row_metrics.row_for_byte(formula_byte).unwrap().row_idx,
+                painted
+                    .row_metrics
+                    .row_for_byte(formula_byte)
+                    .unwrap()
+                    .row_idx,
                 1
             );
             let (caret_pt, caret_h) = painted

@@ -133,7 +133,8 @@ impl Element for OverflowFadeElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let content_bounds = window.layout_bounds(*content_layout_id);
-        let overflowing = OverflowFade::is_overflowing(content_bounds.size.width, bounds.size.width);
+        let overflowing =
+            OverflowFade::is_overflowing(content_bounds.size.width, bounds.size.width);
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.content.prepaint(window, cx);
@@ -185,11 +186,22 @@ mod tests {
         }
 
         impl Render for Probe {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 let inner_w = if self.wide { px(240.0) } else { px(60.0) };
-                div().w(px(120.0)).h(px(24.0)).flex().flex_row().child(
-                    OverflowFade::new(div().w(inner_w).h(px(16.0)), black(), px(24.0)),
-                )
+                div()
+                    .w(px(120.0))
+                    .h(px(24.0))
+                    .flex()
+                    .flex_row()
+                    .child(OverflowFade::new(
+                        div().w(inner_w).h(px(16.0)),
+                        black(),
+                        px(24.0),
+                    ))
             }
         }
 

@@ -2503,7 +2503,11 @@ fn cjk_friendly_emphasis_and_strikethrough_rules() {
         ("漢\u{FE00}**\"x\"**", "\"x\"", "漢\u{FE00}\"x\""),
     ] {
         let spans = parse_inline_spans(input, 0);
-        assert_eq!(visible(&spans), expected_visible, "visible text for {input:?}");
+        assert_eq!(
+            visible(&spans),
+            expected_visible,
+            "visible text for {input:?}"
+        );
         let expect_bold = input.contains("**");
         assert!(
             spans.iter().any(|s| {
@@ -2567,7 +2571,10 @@ fn cjk_friendly_emphasis_and_strikethrough_rules() {
         is_commonmark_whitespace, is_ideographic_vs, is_non_emoji_svs,
     };
     for s in ['€', '≈', '→', '★', '😀', '「', '」'] {
-        assert!(is_commonmark_punctuation(Some(s)), "expected punct/symbol for {s:?}");
+        assert!(
+            is_commonmark_punctuation(Some(s)),
+            "expected punct/symbol for {s:?}"
+        );
     }
     for non_p in ['呵', '々', '〇', '\u{3000}', 'a'] {
         assert!(
@@ -2575,8 +2582,20 @@ fn cjk_friendly_emphasis_and_strikethrough_rules() {
             "did not expect punct/symbol for {non_p:?}"
         );
     }
-    for ws in [None, Some(' '), Some('\t'), Some('\n'), Some('\x0C'), Some('\r'), Some('\u{00A0}'), Some('\u{3000}')] {
-        assert!(is_commonmark_whitespace(ws), "expected whitespace for {ws:?}");
+    for ws in [
+        None,
+        Some(' '),
+        Some('\t'),
+        Some('\n'),
+        Some('\x0C'),
+        Some('\r'),
+        Some('\u{00A0}'),
+        Some('\u{3000}'),
+    ] {
+        assert!(
+            is_commonmark_whitespace(ws),
+            "expected whitespace for {ws:?}"
+        );
     }
     for non_ws in ['\x0B', '\u{0085}', '\u{2028}', '\u{2029}', 'a'] {
         assert!(
@@ -2584,7 +2603,9 @@ fn cjk_friendly_emphasis_and_strikethrough_rules() {
             "did not expect whitespace for {non_ws:?}"
         );
     }
-    for cjk in ['呵', '「', '」', '〰', '〽', '🈂', '🈷', '㊗', '㊙', '가', 'ᅡ'] {
+    for cjk in [
+        '呵', '「', '」', '〰', '〽', '🈂', '🈷', '㊗', '㊙', '가', 'ᅡ',
+    ] {
         assert!(is_cjk_char(cjk), "expected CJK for {cjk:?}");
     }
     for non_cjk in ['a', '😀', '⌚', '✅', '\u{FE0F}'] {
@@ -3131,7 +3152,10 @@ fn inline_html_covers_scripts_styles_links_images_comments_and_entities() {
     assert_eq!(sups, vec!["−5", "−2"]);
 
     // Nested Markdown + HTML formatting
-    let nested = parse_inline_spans("**10<sup>−5</sup>** [H<sub>2</sub>O](https://example.com)", 0);
+    let nested = parse_inline_spans(
+        "**10<sup>−5</sup>** [H<sub>2</sub>O](https://example.com)",
+        0,
+    );
     let bold_sup = nested.iter().find(|s| s.text == "−5").unwrap();
     assert!(bold_sup.is_bold);
     assert_eq!(bold_sup.text_variant, Some(InlineTextVariant::Sup));
@@ -3145,9 +3169,15 @@ fn inline_html_covers_scripts_styles_links_images_comments_and_entities() {
         r#"<a id="ref" href="https://example.com"><b>bold</b></a> <mark>hi</mark> <u>u</u> <kbd>Ctrl</kbd> <small>s</small> <code>&lt;x&gt;</code> <!-- hidden -->"#,
         0,
     );
-    let anchor_open = rich.iter().find(|s| s.marker == Some(MarkerKind::Link)).unwrap();
+    let anchor_open = rich
+        .iter()
+        .find(|s| s.marker == Some(MarkerKind::Link))
+        .unwrap();
     assert_eq!(anchor_open.anchor_id(), Some("ref"));
-    assert!(rich.iter().any(|s| s.text == "bold" && s.is_link && s.is_bold));
+    assert!(
+        rich.iter()
+            .any(|s| s.text == "bold" && s.is_link && s.is_bold)
+    );
     assert!(rich.iter().any(|s| s.text == "hi" && s.is_mark));
     assert!(rich.iter().any(|s| s.text == "u" && s.is_underline));
     assert!(
@@ -3167,7 +3197,10 @@ fn inline_html_covers_scripts_styles_links_images_comments_and_entities() {
     assert!(comment.is_visible(true, comment.group_range.0, false));
 
     // HTML img with size hints
-    let img_spans = parse_inline_spans(r#"<img src="pic.png" alt="a &gt; b" width="240" height="120">"#, 0);
+    let img_spans = parse_inline_spans(
+        r#"<img src="pic.png" alt="a &gt; b" width="240" height="120">"#,
+        0,
+    );
     let imgs = collect_inline_images(&img_spans);
     assert_eq!(imgs.len(), 1);
     assert_eq!(imgs[0].url, "pic.png");
@@ -3178,16 +3211,25 @@ fn inline_html_covers_scripts_styles_links_images_comments_and_entities() {
     let ent = parse_inline_spans("a&mdash;b `&times;` \\&lt;", 0);
     let mdash = ent.iter().find(|s| s.text == "&mdash;").unwrap();
     assert_eq!(mdash.rendered_text(false, 0, false), "\u{2014}");
-    assert_eq!(mdash.rendered_text(true, mdash.group_range.0, false), "&mdash;");
-    assert!(ent.iter().any(|s| s.text == "&times;" && s.is_code && s.entity_decoded.is_none()));
-    assert!(!ent.iter().any(|s| s.text == "&lt;" && s.entity_decoded.is_some()));
+    assert_eq!(
+        mdash.rendered_text(true, mdash.group_range.0, false),
+        "&mdash;"
+    );
+    assert!(
+        ent.iter()
+            .any(|s| s.text == "&times;" && s.is_code && s.entity_decoded.is_none())
+    );
+    assert!(
+        !ent.iter()
+            .any(|s| s.text == "&lt;" && s.entity_decoded.is_some())
+    );
 
     // Strict allowlist keeps generics, disallowed attrs, and unclosed tags literal
-    let raw = parse_inline_spans(
-        r#"Vec<String> <sup class="x">1</sup> <sup>unclosed"#,
-        0,
+    let raw = parse_inline_spans(r#"Vec<String> <sup class="x">1</sup> <sup>unclosed"#, 0);
+    assert!(
+        raw.iter()
+            .all(|s| s.text_variant.is_none() && s.marker.is_none())
     );
-    assert!(raw.iter().all(|s| s.text_variant.is_none() && s.marker.is_none()));
 }
 
 #[test]
@@ -3198,8 +3240,14 @@ fn sibling_images_inside_html_style_or_link_keep_distinct_identities() {
     );
     let diff_imgs = collect_inline_images(&diff);
     assert_eq!(diff_imgs.len(), 2);
-    assert_eq!((diff_imgs[0].url.as_str(), diff_imgs[0].alt.as_str()), ("a.png", "A"));
-    assert_eq!((diff_imgs[1].url.as_str(), diff_imgs[1].alt.as_str()), ("b.png", "B"));
+    assert_eq!(
+        (diff_imgs[0].url.as_str(), diff_imgs[0].alt.as_str()),
+        ("a.png", "A")
+    );
+    assert_eq!(
+        (diff_imgs[1].url.as_str(), diff_imgs[1].alt.as_str()),
+        ("b.png", "B")
+    );
     assert_ne!(diff_imgs[0].group_range, diff_imgs[1].group_range);
 
     let same = parse_inline_spans(

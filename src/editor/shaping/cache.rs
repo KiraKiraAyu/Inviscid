@@ -234,9 +234,7 @@ pub(crate) fn shape_line_or_cached(
             wrapped_line: Some(Arc::new(wrapped_line)),
         }
     } else {
-        CachedShapedLine {
-            wrapped_line: None,
-        }
+        CachedShapedLine { wrapped_line: None }
     };
 
     if let Some(cache) = cache {

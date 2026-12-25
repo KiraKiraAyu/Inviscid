@@ -238,7 +238,13 @@ fn compute_span_run_style(
     scx: &LineShapingContext<'_>,
     hovered_link_range: Option<(usize, usize)>,
     base_style: &TextStyle,
-) -> (Font, Hsla, Option<Hsla>, Option<UnderlineStyle>, Option<StrikethroughStyle>) {
+) -> (
+    Font,
+    Hsla,
+    Option<Hsla>,
+    Option<UnderlineStyle>,
+    Option<StrikethroughStyle>,
+) {
     let pres = span.presentation();
     let mut font = base_style.font();
     let mut color = scx.override_color.unwrap_or(scx.theme.text_primary);
@@ -246,11 +252,7 @@ fn compute_span_run_style(
     let mut strikethrough = None;
     let mut underline = None;
 
-    if scx.is_source
-        || scx.is_monospace
-        || pres.uses_monospace()
-        || span.syntax_token.is_some()
-    {
+    if scx.is_source || scx.is_monospace || pres.uses_monospace() || span.syntax_token.is_some() {
         font.family = crate::platform::platform_monospace_font().into();
     } else {
         font.family = crate::platform::platform_ui_font().into();
@@ -485,9 +487,8 @@ fn build_line_runs_impl(
                     fs,
                     base_style,
                 );
-                let is_mono = scx.is_source
-                    || scx.is_monospace
-                    || span.presentation().uses_monospace();
+                let is_mono =
+                    scx.is_source || scx.is_monospace || span.presentation().uses_monospace();
                 measure_scaled_text_width(span.display_text(), &scaled_style, text_system, is_mono)
             } else {
                 px(0.0)

@@ -1697,7 +1697,10 @@ mod tests {
         let cfg_path = dir.path().join("config.toml");
         let state_path = dir.path().join("state.toml");
 
-        assert_eq!(UserPreferences::default().tab_width_mode, TabWidthMode::Auto);
+        assert_eq!(
+            UserPreferences::default().tab_width_mode,
+            TabWidthMode::Auto
+        );
 
         // Missing field in legacy TOML falls back to Auto.
         fs::write(&cfg_path, "theme = \"Nord\"\n").unwrap();

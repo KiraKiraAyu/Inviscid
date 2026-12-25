@@ -14,7 +14,10 @@ pub(crate) struct MathRenderMetrics {
 }
 
 #[inline]
-pub(crate) fn math_render_metrics(math: &crate::math::MathSvg, font_size: Pixels) -> MathRenderMetrics {
+pub(crate) fn math_render_metrics(
+    math: &crate::math::MathSvg,
+    font_size: Pixels,
+) -> MathRenderMetrics {
     let scale = f32::from(font_size) * crate::math::MATH_SCALE / 1000.0;
     let width = px(math.width_milli_em as f32 * scale);
     let height = px(math.height_milli_em as f32 * scale);
@@ -362,10 +365,9 @@ impl WrappedRowMetrics {
         let in_row_x = (screen_point.x - row_ox).max(px(0.0));
         // Use unit dummy line_height so `WrappedLine::_index_for_position` selects `row.row_idx`
         // exactly regardless of variable row heights or floating-point rounding.
-        match wrapped_line.closest_index_for_position(
-            point(in_row_x, px(row.row_idx as f32 + 0.5)),
-            px(1.0),
-        ) {
+        match wrapped_line
+            .closest_index_for_position(point(in_row_x, px(row.row_idx as f32 + 0.5)), px(1.0))
+        {
             Ok(idx) | Err(idx) => idx,
         }
     }

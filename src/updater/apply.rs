@@ -743,8 +743,8 @@ mod tests {
     fn test_windows_shell_metadata_sync() {
         use windows::Win32::Foundation::ERROR_SUCCESS;
         use windows::Win32::System::Registry::{
-            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_OPTION_NON_VOLATILE, REG_SZ,
-            RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+            RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
         };
         use windows::core::PCWSTR;
 
@@ -794,11 +794,19 @@ mod tests {
         let mui_key = create_key(&mui_subkey);
         let exe_path = Path::new(r"\\?\C:\Users\Test\AppData\Local\Programs\Inviscid\inviscid.exe");
         let plain_exe = r"C:\Users\Test\AppData\Local\Programs\Inviscid\inviscid.exe";
-        set_sz(mui_key, &format!("{plain_exe}.FriendlyAppName"), "inviscid.exe");
+        set_sz(
+            mui_key,
+            &format!("{plain_exe}.FriendlyAppName"),
+            "inviscid.exe",
+        );
         set_sz(mui_key, &format!("{plain_exe}.ApplicationCompany"), "Old");
         set_sz(mui_key, r"C:\Other\app.exe.FriendlyAppName", "KeepMe");
 
-        assert!(invalidate_mui_cache_at(HKEY_CURRENT_USER, &mui_subkey, exe_path));
+        assert!(invalidate_mui_cache_at(
+            HKEY_CURRENT_USER,
+            &mui_subkey,
+            exe_path
+        ));
         assert!(win_reg::read_sz(mui_key, &format!("{plain_exe}.FriendlyAppName")).is_none());
         assert!(win_reg::read_sz(mui_key, &format!("{plain_exe}.ApplicationCompany")).is_none());
         assert_eq!(

@@ -22,10 +22,10 @@ pub use editing::{
 };
 
 pub(crate) use indent::*;
-pub use inline::{InlinePresentation, InlineTextVariant, parse_inline_spans};
 pub(crate) use inline::*;
-pub use link::{LinkTarget, classify_link_target};
+pub use inline::{InlinePresentation, InlineTextVariant, parse_inline_spans};
 pub(crate) use link::*;
+pub use link::{LinkTarget, classify_link_target};
 pub(crate) use outline::*;
 pub use outline::{OutlineItem, collect_outline};
 pub(crate) use prefix::*;

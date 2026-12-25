@@ -650,9 +650,12 @@ pub(crate) fn find_link_in_painted_text(
         return None;
     }
     let row = geom.row_metrics.row_for_y(screen_point.y - geom.origin.y);
-    let row_ox =
-        geom.row_metrics
-            .row_origin_x(geom.origin.x, geom.text_bounds.size.width, row, geom.text_align);
+    let row_ox = geom.row_metrics.row_origin_x(
+        geom.origin.x,
+        geom.text_bounds.size.width,
+        row,
+        geom.text_align,
+    );
     if screen_point.x < row_ox || screen_point.x > row_ox + row.width + px(4.0) {
         return None;
     }
@@ -731,7 +734,10 @@ fn find_link_at_spans(
     );
     let bounds_w = lcx.wrap_width.unwrap_or_else(|| wrapped_line.width());
     let geom = PaintedTextGeometryRef {
-        text_bounds: Bounds::new(point(px(0.0), px(0.0)), size(bounds_w, row_metrics.total_height())),
+        text_bounds: Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(bounds_w, row_metrics.total_height()),
+        ),
         origin: point(px(0.0), px(0.0)),
         text_align: lcx.text_align,
         wrapped_line: Some(wrapped_line),

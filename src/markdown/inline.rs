@@ -1790,13 +1790,11 @@ fn parse_inline_chars_internal(
                         }
                     }
                     super::html::HtmlOpenTag::Style(style_tag) => {
-                        if let Some((close_start, close_end)) =
-                            super::html::find_matching_close_tag(
-                                chars,
-                                parsed_tag.open_end,
-                                parsed_tag.tag_name,
-                            )
-                            && parsed_tag.open_end < close_start
+                        if let Some((close_start, close_end)) = super::html::find_matching_close_tag(
+                            chars,
+                            parsed_tag.open_end,
+                            parsed_tag.tag_name,
+                        ) && parsed_tag.open_end < close_start
                         {
                             flush_normal(&mut normal_buffer, normal_start, i, &mut pieces);
                             let inner_start = parsed_tag.open_end;

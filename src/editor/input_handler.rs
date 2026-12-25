@@ -199,29 +199,30 @@ impl EntityInputHandler for Editor {
                 .map(|marked| self.buffer.utf16_offset_to_pos(marked.end))
                 .filter(|pos| pos.line == start_pos.line)
                 .unwrap_or(start_pos);
-            let range_ime_bounds = |pos_for_col: &mut dyn FnMut(usize) -> (Point<Pixels>, Pixels)| {
-                let (start_cursor_pos, _) = pos_for_col(start_pos.col);
-                let width = if !range_utf16.is_empty() {
-                    let end_pos = self.buffer.utf16_offset_to_pos(range_utf16.end);
-                    if end_pos.line == start_pos.line && end_pos.col >= start_pos.col {
-                        let (end_cursor_pos, _) = pos_for_col(end_pos.col);
-                        if (end_cursor_pos.y - start_cursor_pos.y).abs() < px(1.0) {
-                            (end_cursor_pos.x - start_cursor_pos.x).abs().max(px(1.5))
+            let range_ime_bounds =
+                |pos_for_col: &mut dyn FnMut(usize) -> (Point<Pixels>, Pixels)| {
+                    let (start_cursor_pos, _) = pos_for_col(start_pos.col);
+                    let width = if !range_utf16.is_empty() {
+                        let end_pos = self.buffer.utf16_offset_to_pos(range_utf16.end);
+                        if end_pos.line == start_pos.line && end_pos.col >= start_pos.col {
+                            let (end_cursor_pos, _) = pos_for_col(end_pos.col);
+                            if (end_cursor_pos.y - start_cursor_pos.y).abs() < px(1.0) {
+                                (end_cursor_pos.x - start_cursor_pos.x).abs().max(px(1.5))
+                            } else {
+                                px(1.5)
+                            }
                         } else {
                             px(1.5)
                         }
                     } else {
                         px(1.5)
+                    };
+                    let (anchor, anchor_row_h) = pos_for_col(anchor_pos.col);
+                    Bounds {
+                        origin: anchor,
+                        size: size(width, anchor_row_h),
                     }
-                } else {
-                    px(1.5)
                 };
-                let (anchor, anchor_row_h) = pos_for_col(anchor_pos.col);
-                Bounds {
-                    origin: anchor,
-                    size: size(width, anchor_row_h),
-                }
-            };
 
             if self.render_mode == RenderMode::LivePreview
                 && let crate::markdown::BlockKind::Table {
