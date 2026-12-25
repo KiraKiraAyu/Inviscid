@@ -1120,7 +1120,9 @@ mod tests {
             let workspace = app.read(cx).workspace().clone();
             workspace.update(cx, |workspace, cx| workspace.new_tab(cx));
             let editor = workspace.read(cx).active_editor().unwrap().clone();
-            editor.update(cx, |editor, _| editor.begin_loading("loading.md".into()));
+            editor.update(cx, |editor, cx| {
+                editor.begin_loading("loading.md".into(), cx)
+            });
             app.update(cx, |app, cx| {
                 app.set_active_menu(Some(ActiveMenu::File), cx);
             });

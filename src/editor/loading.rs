@@ -6,9 +6,35 @@ mod session;
 pub(super) use session::source_window;
 pub(crate) use session::{CancelSession, DocumentSession, PreparedSnapshot};
 
+const LOADING_INDICATOR_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
+fn publication_ready_for_initial_viewport(
+    windows: &std::collections::VecDeque<super::window_cache::WindowEntry>,
+    target_line: usize,
+    will_be_loading: bool,
+    line_count: usize,
+) -> bool {
+    if line_count == 0 {
+        return !will_be_loading;
+    }
+    let line = target_line.min(line_count - 1);
+    if let Some(win) = windows.iter().find(|win| win.range.contains(&line)) {
+        win.quality != super::window_cache::WindowQuality::SourceStub
+    } else {
+        !will_be_loading
+    }
+}
+
 impl Editor {
     pub fn is_loading(&self) -> bool {
         self.is_loading
+    }
+
+    pub(crate) fn is_waiting_for_initial_viewport(&self) -> bool {
+        self.load_error.is_none()
+            && ((self.is_loading && self.buffer.is_empty())
+                || (self.render_mode == super::RenderMode::LivePreview
+                    && !self.initial_viewport_ready))
     }
 
     #[cfg(test)]
@@ -18,11 +44,11 @@ impl Editor {
 
     pub(crate) fn new_loading(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut editor = Self::new(cx);
-        editor.begin_loading(path);
+        editor.begin_loading(path, cx);
         editor
     }
 
-    pub(crate) fn begin_loading(&mut self, path: PathBuf) {
+    pub(crate) fn begin_loading(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.display_map = super::DisplayMap::new();
         if let Some(session) = self.background_session.take() {
             session.cancel();
@@ -42,7 +68,21 @@ impl Editor {
         self.buffer.set_file_path(Some(path));
         self.load_error = None;
         self.is_loading = true;
+        self.initial_viewport_ready = false;
+        self.show_loading_indicator = false;
         self.pending_open_position = None;
+        self.loading_indicator_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(LOADING_INDICATOR_DELAY)
+                .await;
+            let _ = this.update(cx, |editor, cx| {
+                if editor.is_waiting_for_initial_viewport() && !editor.show_loading_indicator {
+                    editor.show_loading_indicator = true;
+                    editor.loading_indicator_task = None;
+                    cx.notify();
+                }
+            });
+        }));
         self.invalidate_layout_cache();
     }
 
@@ -94,6 +134,7 @@ impl Editor {
                 }
                 let has_disk_buffer = file.buffer.is_some();
                 let finishing = self.is_loading && file.complete;
+                let will_be_loading = self.is_loading && !finishing;
                 if self.is_loading
                     && let Some(buffer) = file.buffer
                 {
@@ -119,7 +160,7 @@ impl Editor {
                             Default::default()
                         }
                     });
-                let changed_ranges: Vec<_> = file
+                let mut changed_ranges: Vec<_> = file
                     .windows
                     .iter()
                     .filter(|new_win| {
@@ -130,16 +171,25 @@ impl Editor {
                     })
                     .map(|win| win.range.clone())
                     .collect();
+                for old_win in &previous_windows {
+                    if !file
+                        .windows
+                        .iter()
+                        .any(|new_win| new_win.range == old_win.range)
+                    {
+                        changed_ranges.push(old_win.range.clone());
+                    }
+                }
                 self.background_session = Some(session.clone());
                 self.prepared_document = Some(Arc::new(PreparedSnapshot {
                     revision: self.buffer.revision(),
                     structure_epoch: self.buffer.structure_epoch(),
                     session: session.clone(),
                     windows: file.windows,
-                    optimistic: self.is_loading && !file.complete,
+                    optimistic: will_be_loading,
                     is_dark_theme: file.is_dark_theme,
                 }));
-                if !self.is_loading && file.is_dark_theme != self.is_dark_theme {
+                if !will_be_loading && file.is_dark_theme != self.is_dark_theme {
                     session.submit_target(&self.buffer, None, self.is_dark_theme, true);
                 }
                 {
@@ -151,9 +201,10 @@ impl Editor {
                         && cache.lines_len == self.buffer.line_count()
                         && cache.metrics.len() == self.buffer.line_count()
                         && cache.parsed_lines.is_windowed()
-                        && (self.is_loading || file.is_dark_theme == self.is_dark_theme)
+                        && (will_be_loading || file.is_dark_theme == self.is_dark_theme)
                     {
                         let cache = Arc::make_mut(&mut cache);
+                        cache.from_loading = will_be_loading;
                         cache.parsed_lines =
                             super::parsed_line_store::ParsedLineStore::windowed(&self.buffer)
                                 .with_theme(self.is_dark_theme)
@@ -190,8 +241,27 @@ impl Editor {
                         self.open_at_position(position, cx);
                     }
                 }
+                let target_line = if self.is_loading {
+                    0
+                } else {
+                    self.buffer.cursor_pos().line.index()
+                };
+                let became_viewport_ready = !self.initial_viewport_ready
+                    && self.prepared_document.as_ref().is_some_and(|snapshot| {
+                        publication_ready_for_initial_viewport(
+                            &snapshot.windows,
+                            target_line,
+                            self.is_loading,
+                            self.buffer.line_count(),
+                        )
+                    });
+                if became_viewport_ready {
+                    self.initial_viewport_ready = true;
+                    self.show_loading_indicator = false;
+                    self.loading_indicator_task = None;
+                }
                 if !emit_document_events && !has_disk_buffer {
-                    if !changed_ranges.is_empty() {
+                    if !changed_ranges.is_empty() || became_viewport_ready {
                         cx.notify();
                     }
                     return;
@@ -204,6 +274,9 @@ impl Editor {
                     format!("Failed to load file {:?}: {error}", self.buffer.file_path()),
                 );
                 self.is_loading = false;
+                self.initial_viewport_ready = true;
+                self.show_loading_indicator = false;
+                self.loading_indicator_task = None;
                 let err_str = error.to_string();
                 self.load_error = Some({
                     use crate::i18n::{ActiveLocale, TextKey};
@@ -221,6 +294,38 @@ impl Editor {
             cx.emit(EditorEvent::CursorMoved);
         }
         cx.notify();
+    }
+
+    pub(crate) fn on_session_closed(
+        &mut self,
+        session: &Arc<DocumentSession>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .background_session
+            .as_ref()
+            .is_none_or(|active| Arc::ptr_eq(active, session))
+        {
+            return;
+        }
+        if !self.initial_viewport_ready {
+            if let Some(snapshot) = &mut self.prepared_document
+                && snapshot
+                    .windows
+                    .iter()
+                    .any(|w| w.quality == super::window_cache::WindowQuality::SourceStub)
+            {
+                let mut next = (**snapshot).clone();
+                next.windows
+                    .retain(|w| w.quality != super::window_cache::WindowQuality::SourceStub);
+                self.prepared_document = Some(Arc::new(next));
+                self.invalidate_layout_cache();
+            }
+            self.initial_viewport_ready = true;
+            self.show_loading_indicator = false;
+            self.loading_indicator_task = None;
+            cx.notify();
+        }
     }
 }
 
@@ -248,6 +353,7 @@ fn listen_to_session(
     cx.spawn(async move |this, cx| {
         use futures::StreamExt;
         let _keep_alive = keep_running_work;
+        let mut aborted = false;
         while updates.next().await.is_some() {
             let Some(result) = session.take() else {
                 continue;
@@ -266,8 +372,14 @@ fn listen_to_session(
                 })
                 .unwrap_or(false);
             if !keep_running {
+                aborted = true;
                 break;
             }
+        }
+        if !aborted {
+            let _ = this.update(cx, |editor, cx| {
+                editor.on_session_closed(&session, cx);
+            });
         }
     })
 }

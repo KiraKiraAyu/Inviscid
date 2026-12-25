@@ -210,6 +210,9 @@ pub struct Editor {
     background_session: Option<Arc<loading::DocumentSession>>,
     prepared_document: Option<Arc<loading::PreparedSnapshot>>,
     is_loading: bool,
+    initial_viewport_ready: bool,
+    show_loading_indicator: bool,
+    loading_indicator_task: Option<Task<()>>,
     pending_open_position: Option<Position>,
     load_error: Option<String>,
     pub(in crate::editor) buffer: TextBuffer,
@@ -741,6 +744,9 @@ impl Editor {
             background_session: None,
             prepared_document: None,
             is_loading: false,
+            initial_viewport_ready: true,
+            show_loading_indicator: false,
+            loading_indicator_task: None,
             pending_open_position: None,
             load_error: None,
             buffer,
@@ -1354,7 +1360,7 @@ impl Editor {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Result<(), std::io::Error> {
-        self.begin_loading(path.clone());
+        self.begin_loading(path.clone(), cx);
         cx.emit(EditorEvent::TitleChanged);
         cx.emit(EditorEvent::ExternalChangeChanged(self.external_change));
         cx.notify();
@@ -1820,14 +1826,6 @@ impl Render for Editor {
         }
 
         if let Some(config) = cx.try_global::<crate::config::AppConfig>() {
-            if !self.has_explicit_render_mode {
-                let target_mode = config.default_render_mode;
-                if self.render_mode != target_mode {
-                    self.normalize_cursor_for_mode(target_mode);
-                    self.render_mode = target_mode;
-                }
-            }
-
             let mut layout_changed = prev_dark != self.is_dark_theme;
             if (self.font_size - config.editor_font_size).abs() > f32::EPSILON {
                 self.font_size = config.editor_font_size;
@@ -1891,7 +1889,13 @@ impl Render for Editor {
 
         let theme = cx.theme();
 
-        if self.is_loading && self.buffer.is_empty() {
+        if !self.is_editable() {
+            return self
+                .render_unsupported_file_prompt(theme)
+                .into_any_element();
+        }
+
+        if self.is_waiting_for_initial_viewport() {
             return div()
                 .size_full()
                 .track_focus(&self.focus_handle)
@@ -1899,13 +1903,7 @@ impl Render for Editor {
                 .items_center()
                 .justify_center()
                 .text_color(theme.text_muted)
-                .child("Loading...")
-                .into_any_element();
-        }
-
-        if !self.is_editable() {
-            return self
-                .render_unsupported_file_prompt(theme)
+                .when(self.show_loading_indicator, |el| el.child("Loading..."))
                 .into_any_element();
         }
 

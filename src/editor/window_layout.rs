@@ -49,9 +49,17 @@ impl Editor {
             .then(|| crate::markdown::mermaid_block_range_with_projection(&projection, active))
             .flatten();
         let initial = !current.parsed_lines.is_windowed();
+        let prepared_snapshot = self.prepared_document.clone().filter(|snapshot| {
+            snapshot.revision == self.buffer.revision()
+                && snapshot.structure_epoch == self.buffer.structure_epoch()
+                && (self.is_loading || snapshot.is_dark_theme == self.is_dark_theme)
+        });
         let delta = self.buffer.last_edit_delta();
         let incremental = !same_buffer
             && !initial
+            && !self.is_loading
+            && !current.from_loading
+            && prepared_snapshot.is_none()
             && current.buffer_revision.wrapping_add(1) == self.buffer.revision()
             && delta.is_some_and(|delta| {
                 current.lines_len.saturating_sub(delta.old_line_count) + delta.new_line_count
@@ -170,11 +178,7 @@ impl Editor {
                 ParsedLineStore::windowed(&self.buffer)
                     .with_theme(self.is_dark_theme)
                     .with_session(self.background_session.clone())
-                    .with_prepared(self.prepared_document.clone().filter(|snapshot| {
-                        snapshot.revision == self.buffer.revision()
-                            && snapshot.structure_epoch == self.buffer.structure_epoch()
-                            && (self.is_loading || snapshot.is_dark_theme == self.is_dark_theme)
-                    }))
+                    .with_prepared(prepared_snapshot)
             }
         } else if theme_changed {
             prev_parsed_lines.update_theme(self.is_dark_theme)
@@ -380,6 +384,7 @@ impl Editor {
         cache.line_height = self.line_height;
         cache.soft_wrap = self.soft_wrap;
         cache.is_dark_theme = self.is_dark_theme;
+        cache.from_loading = self.is_loading;
         cache.space_width = self.space_width();
         cache.quote_projection = projection;
         #[cfg(test)]

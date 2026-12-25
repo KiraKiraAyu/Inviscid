@@ -397,7 +397,9 @@ mod tests {
             workspace.update(cx, |workspace, cx| workspace.new_tab(cx));
             let editor = workspace.read(cx).active_editor().unwrap().clone();
             // Park loading independently of file I/O so the menu must work before EOF.
-            editor.update(cx, |editor, _| editor.begin_loading("loading.md".into()));
+            editor.update(cx, |editor, cx| {
+                editor.begin_loading("loading.md".into(), cx)
+            });
             window.blur(cx);
             editor
         });

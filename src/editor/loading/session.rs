@@ -59,6 +59,7 @@ struct WorkTarget {
 struct SessionState {
     latest: Option<io::Result<Publication>>,
     requested: Range<usize>,
+    request_pending: bool,
     target: Option<WorkTarget>,
     windows: VecDeque<CachedWindow>,
     last_published_revision: Option<(u64, u64)>,
@@ -103,7 +104,8 @@ impl DocumentSession {
         Arc::new(Self {
             state: Mutex::new(SessionState {
                 latest: None,
-                requested: 0..WINDOW_ROWS * 2,
+                requested: 0..WINDOW_ROWS,
+                request_pending: false,
                 target: None,
                 windows: VecDeque::new(),
                 last_published_revision: None,
@@ -125,8 +127,9 @@ impl DocumentSession {
         let start = range.start / WINDOW_ROWS * WINDOW_ROWS;
         let end = range.end.div_ceil(WINDOW_ROWS) * WINDOW_ROWS;
         let mut state = self.state.lock();
-        if state.requested != (start..end) {
+        if state.requested != (start..end) || !state.request_pending {
             state.requested = start..end;
+            state.request_pending = true;
             drop(state);
             self.work.notify();
         }
@@ -248,7 +251,8 @@ impl DocumentSession {
         buffer: TextBuffer,
         complete: bool,
         disk_hash: u64,
-        previous_tail: usize,
+        previous_line_count: usize,
+        content_changed: bool,
     ) {
         if self.cancelled.load(Ordering::Acquire) {
             return;
@@ -264,13 +268,18 @@ impl DocumentSession {
         let revision = buffer.revision();
         let line_count = buffer.line_count();
         let mut state = self.state.lock();
-        if reset_optimistic_cache {
+        let immutable_before = if reset_optimistic_cache {
             state.windows.clear();
+            0
+        } else if !content_changed {
+            line_count
         } else {
+            let previous_tail = previous_line_count.saturating_sub(1);
             state
                 .windows
                 .retain(|cached| cached.window.range.end < previous_tail);
-        }
+            previous_tail
+        };
         let is_dark_theme = state.is_dark_theme;
         state.target = Some(WorkTarget {
             source: source.clone(),
@@ -281,11 +290,7 @@ impl DocumentSession {
             complete,
             is_dark_theme,
             disk_hash,
-            immutable_before: if reset_optimistic_cache {
-                0
-            } else {
-                previous_tail
-            },
+            immutable_before,
         });
         let range = clamp_request(&state.requested, line_count);
         let mut windows: VecDeque<PreparedWindow> = state
@@ -323,6 +328,7 @@ impl DocumentSession {
             let Some(target) = state.target.clone() else {
                 return;
             };
+            let fulfill_request = std::mem::take(&mut state.request_pending);
             let range = clamp_request(&state.requested, target.source.line_count());
             let already_covered = state.windows.iter_mut().any(|cached| {
                 let covers = cached.window.range.start <= range.start
@@ -331,7 +337,10 @@ impl DocumentSession {
                     && cached.is_dark_theme == target.is_dark_theme
                     && ((cached.revision == target.revision
                         && cached.structure_epoch == target.structure_epoch)
-                        || (target.from_disk && cached.window.range.end < target.immutable_before));
+                        || (target.from_disk
+                            && (cached.window.range.end < target.immutable_before
+                                || (cached.window.range.end == target.immutable_before
+                                    && target.immutable_before == target.source.line_count()))));
                 covers
                     && (!(images || syntax)
                         || !cached
@@ -340,9 +349,10 @@ impl DocumentSession {
                             .any(|res| res.changed(images, syntax)))
             });
             if already_covered {
-                if !target.from_disk
-                    && state.last_published_revision
-                        != Some((target.revision, target.structure_epoch))
+                if fulfill_request
+                    || (!target.from_disk
+                        && state.last_published_revision
+                            != Some((target.revision, target.structure_epoch)))
                 {
                     let windows: VecDeque<PreparedWindow> = state
                         .windows
@@ -402,13 +412,24 @@ impl DocumentSession {
         let Some(current) = state.target.clone() else {
             return;
         };
+        let optimistic_invalidated = current.from_disk
+            && current.complete
+            && !target.complete
+            && current.index.has_unclosed_blocks();
         let still_valid = current.is_dark_theme == target.is_dark_theme
+            && !optimistic_invalidated
             && ((current.revision == target.revision
                 && current.structure_epoch == target.structure_epoch)
-                || (current.from_disk && scanned_range.end < current.immutable_before));
+                || (current.from_disk
+                    && (scanned_range.end < current.immutable_before
+                        || (scanned_range.end == current.immutable_before
+                            && current.immutable_before == current.source.line_count()))));
         if !still_valid {
             return;
         }
+        let covered_request = clamp_request(&state.requested, current.source.line_count());
+        let satisfies_request = scanned_range.start <= covered_request.start
+            && scanned_range.end >= covered_request.end;
         state
             .windows
             .retain(|cached| cached.window.range != scanned_range);
@@ -423,6 +444,9 @@ impl DocumentSession {
             is_dark_theme: target.is_dark_theme,
             resources,
         });
+        if satisfies_request {
+            state.request_pending = false;
+        }
         while state.windows.len() > MAX_WINDOWS {
             state.windows.pop_front();
         }
@@ -468,8 +492,8 @@ impl DocumentSession {
                 result => result?,
             };
             let complete = count == 0;
-            let previous_tail = stream.buffer.line_count().saturating_sub(1);
-            stream
+            let previous_line_count = stream.buffer.line_count();
+            let content_changed = stream
                 .push(&bytes[..count], complete)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             if complete {
@@ -481,7 +505,8 @@ impl DocumentSession {
                 stream.buffer.clone(),
                 complete,
                 stream.disk_hash(),
-                previous_tail,
+                previous_line_count,
+                content_changed,
             );
             first = false;
             if complete {
@@ -1293,6 +1318,272 @@ mod tests {
         assert!(Arc::ptr_eq(&shifted_before, &shifted_after.rows));
         session.cancel();
         worker.join().unwrap().unwrap();
+    }
+
+    #[gpui::test]
+    fn loading_completion_after_source_stub_frame_adopts_full_prepared_snapshot(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let config = crate::config::AppConfig::default();
+            cx.set_global(crate::theme::ThemeManager::from_config(&config));
+            cx.set_global(config);
+        });
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| crate::editor::Editor::new_loading("stuck.md".into(), cx));
+        editor.update(cx, |editor, cx| {
+            let session = DocumentSession::new(false);
+            let mut stream = StreamingBuffer::new(Some("stuck.md".into()));
+            stream.push(b"# Title\nbody\n", false).unwrap();
+            let source_snapshot = stream.buffer.source_snapshot();
+            let index = source_snapshot.structure_index();
+            let stub = source_window(&source_snapshot, &index, 0..stream.buffer.line_count());
+            editor.install_publication(
+                &session,
+                Ok(Publication {
+                    buffer: Some(stream.buffer.clone()),
+                    revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
+                    windows: VecDeque::from([stub]),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: false,
+                    disk_hash: stream.disk_hash(),
+                }),
+                cx,
+            );
+            // Frame 1 touches layout_snapshot() while still loading with a SourceStub window.
+            let frame1 = editor.layout_snapshot();
+            assert_eq!(
+                frame1.parsed_lines.row(0).unwrap().kind,
+                BlockKind::Paragraph
+            );
+
+            // EOF finishes with a trailing byte bump (rev k -> k+1) and a Full prepared window.
+            stream.push(b"!", true).unwrap();
+            let (range, rows) =
+                MarkdownScanner::scan_window(&stream.buffer, 0..stream.buffer.line_count());
+            editor.install_publication(
+                &session,
+                Ok(Publication {
+                    buffer: Some(stream.buffer.clone()),
+                    revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
+                    windows: VecDeque::from([PreparedWindow {
+                        range,
+                        rows: Arc::new(rows),
+                        quality: WindowQuality::Full,
+                    }]),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: true,
+                    disk_hash: stream.disk_hash(),
+                }),
+                cx,
+            );
+            let frame2 = editor.layout_snapshot();
+            assert_eq!(
+                frame2.parsed_lines.row(0).unwrap().kind,
+                BlockKind::Heading { level: 1 }
+            );
+            session.cancel();
+        });
+    }
+
+    #[test]
+    fn eof_preserves_full_window_without_reverting_to_source_stub() {
+        struct PausedEofReader {
+            first_done: mpsc::Sender<()>,
+            resume: mpsc::Receiver<()>,
+            step: usize,
+        }
+        impl Read for PausedEofReader {
+            fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                self.step += 1;
+                if self.step == 1 {
+                    let text = b"# Title\nbody\n";
+                    bytes[..text.len()].copy_from_slice(text);
+                    Ok(text.len())
+                } else {
+                    self.first_done.send(()).unwrap();
+                    self.resume.recv().unwrap();
+                    Ok(0)
+                }
+            }
+        }
+
+        let session = DocumentSession::new(false);
+        let (first_done, first_done_rx) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        let worker_session = session.clone();
+        let worker = std::thread::spawn(move || {
+            futures::executor::block_on(worker_session.read_and_prepare(
+                PausedEofReader {
+                    first_done,
+                    resume: resume_rx,
+                    step: 0,
+                },
+                "small-eof.md".into(),
+            ))
+        });
+        first_done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let initial_full = loop {
+            if let Some(Ok(pub_item)) = session.take()
+                && let Some(win) = pub_item.windows.iter().find(|w| {
+                    w.quality == WindowQuality::Full
+                        && w.range == (0..3)
+                        && matches!(w.rows[0].kind, BlockKind::Heading { level: 1 })
+                })
+            {
+                break win.rows.clone();
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        resume.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(Ok(pub_item)) = session.take() {
+                assert!(
+                    pub_item
+                        .windows
+                        .iter()
+                        .all(|w| w.quality != WindowQuality::SourceStub),
+                    "EOF must not revert an already-parsed Full window to SourceStub"
+                );
+                if pub_item.complete {
+                    let win = pub_item
+                        .windows
+                        .iter()
+                        .find(|w| w.range == (0..3))
+                        .expect("full window preserved across EOF");
+                    assert_eq!(win.quality, WindowQuality::Full);
+                    assert!(Arc::ptr_eq(&win.rows, &initial_full));
+                    break;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        session.cancel();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn request_republishes_already_covered_full_window() {
+        let session = DocumentSession::new(false);
+        let worker_session = session.clone();
+        let worker = std::thread::spawn(move || {
+            futures::executor::block_on(
+                worker_session
+                    .read_and_prepare(io::Cursor::new("# Title\nbody\n"), "repub.md".into()),
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(Ok(pub_item)) = session.take()
+                && pub_item.complete
+                && pub_item
+                    .windows
+                    .iter()
+                    .any(|w| w.quality == WindowQuality::Full && w.range == (0..3))
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        while session.take().is_some() {}
+        session.request(0..64);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let republished = loop {
+            if let Some(Ok(pub_item)) = session.take() {
+                break pub_item;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let win = republished
+            .windows
+            .iter()
+            .find(|w| w.range == (0..3))
+            .expect("republished full window");
+        assert_eq!(win.quality, WindowQuality::Full);
+        assert_eq!(win.rows[0].kind, BlockKind::Heading { level: 1 });
+        session.cancel();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[gpui::test]
+    fn initial_viewport_waits_for_full_window_and_delays_loading_indicator(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let config = crate::config::AppConfig::default();
+            cx.set_global(crate::theme::ThemeManager::from_config(&config));
+            cx.set_global(config);
+        });
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| crate::editor::Editor::new_loading("slow.md".into(), cx));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.is_waiting_for_initial_viewport());
+            assert!(!editor.show_loading_indicator);
+        });
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(160));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.is_waiting_for_initial_viewport());
+            assert!(editor.show_loading_indicator);
+        });
+
+        let session = DocumentSession::new(false);
+        let mut stream = StreamingBuffer::new(Some("slow.md".into()));
+        stream.push(b"# Title\nbody\n", false).unwrap();
+        let source_snapshot = stream.buffer.source_snapshot();
+        let index = source_snapshot.structure_index();
+        let stub = source_window(&source_snapshot, &index, 0..stream.buffer.line_count());
+        editor.update(cx, |editor, cx| {
+            editor.install_publication(
+                &session,
+                Ok(Publication {
+                    buffer: Some(stream.buffer.clone()),
+                    revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
+                    windows: VecDeque::from([stub]),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: false,
+                    disk_hash: stream.disk_hash(),
+                }),
+                cx,
+            );
+            assert!(editor.is_waiting_for_initial_viewport());
+            assert!(editor.show_loading_indicator);
+
+            let (range, rows) =
+                MarkdownScanner::scan_window(&stream.buffer, 0..stream.buffer.line_count());
+            editor.install_publication(
+                &session,
+                Ok(Publication {
+                    buffer: Some(stream.buffer.clone()),
+                    revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
+                    windows: VecDeque::from([PreparedWindow {
+                        range,
+                        rows: Arc::new(rows),
+                        quality: WindowQuality::Full,
+                    }]),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: true,
+                    disk_hash: stream.disk_hash(),
+                }),
+                cx,
+            );
+            assert!(!editor.is_waiting_for_initial_viewport());
+            assert!(!editor.show_loading_indicator);
+            session.cancel();
+        });
     }
 }
 

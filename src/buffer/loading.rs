@@ -22,7 +22,7 @@ impl StreamingBuffer {
         }
     }
 
-    pub fn push(&mut self, bytes: &[u8], eof: bool) -> Result<(), Utf8Error> {
+    pub fn push(&mut self, bytes: &[u8], eof: bool) -> Result<bool, Utf8Error> {
         use std::hash::Hasher;
         self.hash.write(bytes);
         self.pending.extend_from_slice(bytes);
@@ -59,6 +59,9 @@ impl StreamingBuffer {
             normalized.push('\r');
             self.pending_cr = false;
         }
+        if normalized.is_empty() && ending == self.buffer.line_ending {
+            return Ok(false);
+        }
         let previous = &self.buffer;
         let mut rope = previous.rope.clone();
         rope.insert(rope.len_chars(), &normalized);
@@ -79,7 +82,7 @@ impl StreamingBuffer {
         next.line_index_cache = previous.line_index_cache.clone();
         drop(next.line_index());
         self.buffer = next;
-        Ok(())
+        Ok(true)
     }
 
     pub fn disk_hash(&self) -> u64 {

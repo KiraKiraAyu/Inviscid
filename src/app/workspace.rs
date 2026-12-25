@@ -632,6 +632,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             let _session_work = session_work;
+            let mut aborted = false;
             while updates.next().await.is_some() {
                 let Some(result) = session.take() else {
                     continue;
@@ -689,8 +690,18 @@ impl Workspace {
                     });
                 }
                 if !keep_running {
+                    aborted = true;
                     break;
                 }
+            }
+            if !aborted {
+                let _ = this.update(cx, |_workspace, cx| {
+                    if let Some(editor) = editor.upgrade() {
+                        editor.update(cx, |editor, cx| {
+                            editor.on_session_closed(&session, cx);
+                        });
+                    }
+                });
             }
         })
     }
@@ -1310,8 +1321,8 @@ impl Workspace {
 
         if is_current_empty_and_untitled {
             if let Some(active_editor) = self.active_editor().cloned() {
-                active_editor.update(cx, |editor, _| {
-                    editor.begin_loading(path.clone());
+                active_editor.update(cx, |editor, cx| {
+                    editor.begin_loading(path.clone(), cx);
                 });
                 let task = Self::spawn_file_load_with_fragment(
                     path.clone(),
@@ -2641,8 +2652,8 @@ mod tests {
         let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
 
         // Simulate an editor that is still streaming from disk with an empty buffer.
-        editor.update(cx, |ed, _| {
-            ed.begin_loading(missing_or_slow);
+        editor.update(cx, |ed, cx| {
+            ed.begin_loading(missing_or_slow, cx);
         });
         cx.update(|window, cx| ws.update(cx, |ws, cx| ws.toggle_outline_panel(window, cx)));
 

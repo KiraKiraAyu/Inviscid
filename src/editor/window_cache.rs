@@ -50,13 +50,18 @@ impl EditWindowPatch {
     pub fn shift_or_invalidate(&self, windows: &mut VecDeque<WindowEntry>) {
         if self.structural {
             let cut = self.local_new_range.start;
-            windows.retain(|window| window.range.end <= cut);
+            windows.retain(|window| {
+                window.quality != WindowQuality::SourceStub && window.range.end <= cut
+            });
             return;
         }
         let line_delta = self.line_delta();
         let dirty_old = self.dirty_old_range();
         let mut updated = VecDeque::with_capacity(windows.len());
         while let Some(mut window) = windows.pop_front() {
+            if window.quality == WindowQuality::SourceStub {
+                continue;
+            }
             if window.range.end <= dirty_old.start {
                 updated.push_back(window);
             } else if window.range.start >= dirty_old.end {
@@ -98,6 +103,9 @@ impl EditWindowPatch {
         let mut updated = VecDeque::with_capacity(windows.len() + 1);
 
         while let Some(mut window) = windows.pop_front() {
+            if window.quality == WindowQuality::SourceStub {
+                continue;
+            }
             if window.range.end <= dirty_old.start {
                 updated.push_back(window);
                 continue;
@@ -158,11 +166,7 @@ impl EditWindowPatch {
                         } else {
                             WindowQuality::Full
                         };
-                        window.quality = if window.quality == WindowQuality::SourceStub {
-                            patch_quality
-                        } else {
-                            window.quality.min(patch_quality)
-                        };
+                        window.quality = window.quality.min(patch_quality);
                         debug_assert_eq!(window.rows.len(), window.range.len());
 
                         if window.rows.len() > max_len {
@@ -195,5 +199,56 @@ impl EditWindowPatch {
         }
         *windows = updated;
         (total_scanned, rescanned_ranges)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::TextBuffer;
+    use crate::editor::loading::source_window;
+
+    #[test]
+    fn apply_edit_and_shift_drop_source_stub_instead_of_promoting_quality() {
+        let mut lines = vec!["# Title".to_string()];
+        for i in 1..19 {
+            lines.push(format!("line {i}"));
+        }
+        lines.push("end".to_string());
+        let text = lines.join("\n");
+        let mut buffer = TextBuffer::from_str(&text, None);
+        let stub = source_window(
+            &buffer.source_snapshot(),
+            &buffer.line_index().structure_snapshot(),
+            0..buffer.line_count(),
+        );
+        assert_eq!(stub.quality, WindowQuality::SourceStub);
+
+        buffer.set_cursor(crate::buffer::Position::new(
+            crate::buffer::SourceLine::new(19),
+            3,
+        ));
+        buffer.insert_text("!");
+        let delta = buffer.last_edit_delta().unwrap();
+        let patch = EditWindowPatch {
+            delta,
+            structural: false,
+            local_new_range: 18..20,
+            is_code_interior: false,
+            code_close: None,
+        };
+
+        let mut windows = VecDeque::from([stub.clone()]);
+        patch.apply_edit(
+            &mut windows,
+            &buffer.source_snapshot(),
+            &buffer.line_index().structure_snapshot(),
+            false,
+        );
+        assert!(windows.is_empty());
+
+        let mut windows = VecDeque::from([stub]);
+        patch.shift_or_invalidate(&mut windows);
+        assert!(windows.is_empty());
     }
 }
