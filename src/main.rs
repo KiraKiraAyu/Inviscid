@@ -48,6 +48,8 @@ fn main() {
         // Bind default and configured keybindings
         app::actions::apply_configured_keys(&config, cx);
         cx.set_global(config);
+        app::actions::register_global_actions(cx);
+        app::sync_native_menus(cx);
         cx.set_global(UpdateManager::new(AppConfig::updates_cache_dir()));
         app::commands::start_update_event_pump(cx);
         app::commands::schedule_startup_update_check(cx);

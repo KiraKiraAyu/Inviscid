@@ -277,6 +277,7 @@ fn render_inviscid_dropdown(cx: &mut App) -> impl IntoElement {
     let about_label = cx.t(TextKey::MenuAboutInviscid).to_string();
     let check_updates_label = cx.t(TextKey::CheckForUpdates).to_string();
     let settings_label = cx.t(TextKey::MenuSettings).to_string();
+    let exit_label = cx.t(TextKey::MenuExit).to_string();
     render_menu_dropdown(
         210.0,
         vec![
@@ -311,9 +312,49 @@ fn render_inviscid_dropdown(cx: &mut App) -> impl IntoElement {
                 },
             )
             .into_any_element(),
+            render_menu_separator(cx).into_any_element(),
+            render_menu_item(
+                "menu_exit",
+                "menu_item_Exit",
+                exit_label,
+                display_keystroke_for("Quit", cx),
+                |_, window, cx| {
+                    window.dispatch_action(crate::app::actions::Quit.boxed_clone(), cx);
+                },
+            )
+            .into_any_element(),
         ],
         cx,
     )
+}
+
+/// Synchronizes the platform native menu bar (e.g. the macOS top menu bar) with the active
+/// locale and keymap so app-level commands such as Quit remain reachable even when no window is
+/// open.
+pub fn sync_native_menus(cx: &App) {
+    cx.set_menus(vec![
+        gpui::Menu::new("Inviscid").items(vec![
+            gpui::MenuItem::action(
+                cx.t(TextKey::MenuAboutInviscid).to_string(),
+                crate::app::actions::OpenAbout,
+            ),
+            gpui::MenuItem::action(
+                cx.t(TextKey::CheckForUpdates).to_string(),
+                crate::app::actions::CheckForUpdates,
+            ),
+            gpui::MenuItem::separator(),
+            gpui::MenuItem::action(
+                cx.t(TextKey::MenuSettings).to_string(),
+                crate::app::actions::OpenSettings,
+            ),
+            gpui::MenuItem::separator(),
+            gpui::MenuItem::action(cx.t(TextKey::MenuExit).to_string(), Quit),
+        ]),
+        gpui::Menu::new(cx.t(TextKey::MenuFile).to_string()).items(vec![gpui::MenuItem::action(
+            cx.t(TextKey::MenuNewWindow).to_string(),
+            NewWindow,
+        )]),
+    ]);
 }
 
 fn render_file_dropdown(can_export: bool, cx: &mut App) -> impl IntoElement {
@@ -427,16 +468,6 @@ fn render_file_dropdown(can_export: bool, cx: &mut App) -> impl IntoElement {
                 TextKey::MenuCloseWorkspace,
                 "CloseWorkspace",
                 CloseWorkspace.boxed_clone(),
-                false,
-                cx,
-            ),
-            render_menu_separator(cx).into_any_element(),
-            item(
-                "menu_exit",
-                "menu_item_Exit",
-                TextKey::MenuExit,
-                "Quit",
-                Quit.boxed_clone(),
                 false,
                 cx,
             ),

@@ -1059,3 +1059,135 @@ fn test_cli_single_file_open_does_not_overwrite_saved_workspace() {
         );
     });
 }
+
+#[test]
+fn inviscid_menu_contains_exit_at_bottom_and_file_menu_omits_it() {
+    use inviscid::app::ActiveMenu;
+
+    let mut tcx = TestAppContext::single();
+    init_test_globals(&mut tcx);
+    let (app, cx) = tcx.add_window_view(|_, cx| InviscidWindow::new(cx));
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_active_menu(Some(ActiveMenu::Inviscid), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let settings_bounds = cx
+        .debug_bounds("menu_item_Settings")
+        .expect("Settings item should appear in Inviscid menu");
+    let exit_bounds = cx
+        .debug_bounds("menu_item_Exit")
+        .expect("Exit item should appear in Inviscid menu");
+    assert!(
+        exit_bounds.origin.y > settings_bounds.bottom(),
+        "Exit item ({exit_bounds:?}) should sit below Settings ({settings_bounds:?}) with a separator"
+    );
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_active_menu(Some(ActiveMenu::File), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("menu_item_Exit").is_none(),
+        "Exit item should no longer appear in File menu"
+    );
+}
+
+#[test]
+fn native_menus_include_quit_and_refresh_on_locale_change() {
+    use gpui::OwnedMenuItem;
+    use inviscid::i18n::{LanguagePreference, LocaleId, LocaleManager};
+
+    let mut tcx = TestAppContext::single();
+    init_test_globals(&mut tcx);
+
+    tcx.update(|cx| {
+        cx.set_global(LocaleManager::new(
+            LanguagePreference::Locale(LocaleId::En),
+            None,
+        ));
+        inviscid::app::sync_native_menus(cx);
+
+        let menus = cx.get_menus().expect("TestPlatform should record menus");
+        let app_menu = menus
+            .iter()
+            .find(|menu| menu.name.as_ref() == "Inviscid")
+            .expect("native menus should include Inviscid app menu");
+        assert!(app_menu.items.len() >= 2);
+        assert!(matches!(
+            &app_menu.items[app_menu.items.len() - 2],
+            OwnedMenuItem::Separator
+        ));
+        match app_menu.items.last().unwrap() {
+            OwnedMenuItem::Action { name, action, .. } => {
+                assert_eq!(name, "Exit");
+                assert!(action.as_any().is::<Quit>());
+            }
+            _ => panic!("last item in Inviscid menu should be Quit action"),
+        }
+
+        cx.set_global(LocaleManager::new(
+            LanguagePreference::Locale(LocaleId::ZhHans),
+            None,
+        ));
+        inviscid::app::sync_native_menus(cx);
+
+        let menus = cx.get_menus().expect("TestPlatform should record menus");
+        let app_menu = menus
+            .iter()
+            .find(|menu| menu.name.as_ref() == "Inviscid")
+            .expect("native menus should include Inviscid app menu");
+        match app_menu.items.last().unwrap() {
+            OwnedMenuItem::Action { name, action, .. } => {
+                assert_eq!(name, "退出");
+                assert!(action.as_any().is::<Quit>());
+            }
+            _ => panic!("last item in Inviscid menu should be Quit action"),
+        }
+    });
+}
+
+#[test]
+fn global_actions_work_without_open_windows() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let cfg_path = temp_dir.path().join("config.toml");
+    let state_path = temp_dir.path().join("state.toml");
+
+    let mut tcx = TestAppContext::single();
+    tcx.update(|cx| {
+        let config = AppConfig::load_from_paths(cfg_path, state_path.clone());
+        cx.set_global(ThemeManager::from_config(&config));
+        cx.set_global(config);
+        inviscid::app::actions::bind_default_bindings(cx);
+        inviscid::app::actions::register_global_actions(cx);
+
+        assert_eq!(cx.windows().len(), 0);
+        assert!(!state_path.exists());
+        // TestPlatform::quit is a no-op that never invokes on_app_quit, so verify the global Quit
+        // handler ran commands::quit -> request_graceful_quit -> persist_all_windows_state_sync.
+        cx.dispatch_action(&Quit);
+    });
+    tcx.run_until_parked();
+    assert!(
+        state_path.exists(),
+        "Quit global handler should persist session state even with zero open windows"
+    );
+
+    tcx.update(|cx| {
+        cx.dispatch_action(&OpenAbout);
+    });
+    tcx.run_until_parked();
+    tcx.update(|cx| {
+        assert_eq!(
+            cx.windows().len(),
+            1,
+            "OpenAbout global handler should open window when none exist"
+        );
+    });
+}

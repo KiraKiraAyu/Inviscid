@@ -134,6 +134,7 @@ impl SettingsWindow {
             let detected = crate::platform::detect_system_locale();
             crate::i18n::set_global_locale(cx, LocaleManager::new(preference, detected.as_deref()));
         }
+        crate::app::sync_native_menus(cx);
         update_config_all_windows(cx, |cfg| cfg.language = preference);
     }
 

@@ -3,6 +3,20 @@ use crate::app::{InviscidWindow, commands};
 use gpui::prelude::*;
 use gpui::{Context, Div};
 
+/// Registers global action handlers so window-independent app commands remain reachable when a
+/// secondary window is focused or when no `InviscidWindow` is open (e.g. macOS background state).
+///
+/// Window-level listeners registered via [`attach_app_actions`] run first during bubble dispatch
+/// and stop propagation by default, so an active `InviscidWindow` still runs its own menu-closing
+/// wrapper without double-firing the global handler.
+pub fn register_global_actions(cx: &mut gpui::App) {
+    cx.on_action(|_: &Quit, cx| commands::quit(cx));
+    cx.on_action(|_: &NewWindow, cx| commands::new_window(cx));
+    cx.on_action(|_: &OpenAbout, cx| commands::open_about_window(cx));
+    cx.on_action(|_: &CheckForUpdates, cx| commands::check_for_updates(cx));
+    cx.on_action(|_: &OpenSettings, cx| commands::open_settings_window(cx));
+}
+
 /// Binds every app-level action on the root element.
 ///
 /// They all stay on the root because the keymap binds them with the app-wide key context: an

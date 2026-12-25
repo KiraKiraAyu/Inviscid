@@ -75,6 +75,7 @@ impl SettingsWindow {
         apply_configured_keys(&cfg, cx);
         cfg.persist_preferences_async(cx.background_executor());
         cx.set_global(cfg);
+        crate::app::sync_native_menus(cx);
         self.active_input = None;
         // Menus in other windows render shortcut hints straight from the keymap.
         cx.refresh_windows();

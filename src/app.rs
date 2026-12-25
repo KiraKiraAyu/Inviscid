@@ -24,7 +24,7 @@ pub mod workspace;
 
 pub use about::AboutWindow;
 pub(crate) use image_cache::{BoundedImageCache, bounded_image_cache};
-pub use menu::ActiveMenu;
+pub use menu::{ActiveMenu, sync_native_menus};
 pub use message_history::MessageHistoryWindow;
 pub(crate) use outline_panel::{OutlinePanel, OutlinePanelEvent};
 pub use project_panel::ProjectPanel;
