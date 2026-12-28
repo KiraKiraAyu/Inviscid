@@ -5,6 +5,23 @@ All notable changes to Inviscid will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.5] - 2026-12-28
+
+### Added
+
+-
+
+### Changed
+
+- Moved the Exit button from "File" to under "Inviscid".
+- Renamed the `Editor Width` setting label and its `Full` preset to `Max Width` and `Unlimited` across all locales to match actual behavior.
+
+### Fixed
+
+- Fixed scrolling jitter during the loading of extremely large documents.
+- Fixed excessively high memory when opening extremely large documents.
+- Fixed live rendering degrading to raw source code display with no way to recover.
+
 ## [0.1.4] - 2026-12-24
 
 ### Added
