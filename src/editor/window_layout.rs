@@ -65,6 +65,14 @@ impl Editor {
                 current.lines_len.saturating_sub(delta.old_line_count) + delta.new_line_count
                     == self.buffer.line_count()
             });
+        let streaming_append = !same_buffer
+            && !initial
+            && !incremental
+            && current.from_loading
+            && same_view
+            && !theme_changed
+            && self.buffer.line_count() >= current.lines_len
+            && (self.is_loading || !self.buffer.line_index().structure().has_unclosed_blocks());
         let anchor = current.metrics.viewport_anchor_line(
             self.scroll.anchor_line,
             self.scroll.current_scroll_top + self.layout_scroll_adjustment.get(),
@@ -167,6 +175,7 @@ impl Editor {
             });
         }
         let prev_revision = current.buffer_revision;
+        let prev_lines_len = current.lines_len;
         let prev_parsed_lines = current.parsed_lines.clone();
         drop(current);
         let next_parsed_lines = if !same_buffer {
@@ -184,6 +193,12 @@ impl Editor {
             prev_parsed_lines.update_theme(self.is_dark_theme)
         } else {
             prev_parsed_lines.clone()
+        };
+        let streaming_stable_end = prev_lines_len.saturating_sub(2);
+        let streaming_changed_ranges = if streaming_append {
+            next_parsed_lines.preserve_stable_windows_from(&prev_parsed_lines, streaming_stable_end)
+        } else {
+            Vec::new()
         };
         if !same_buffer {
             if incremental
@@ -216,13 +231,23 @@ impl Editor {
                                 .is_some_and(|(old_row, new_row)| *old_row == *new_row)
                     },
                 );
+            } else if streaming_append {
+                let mut shaped = self.shaped_rows.borrow_mut();
+                shaped.advance_streaming_revision(
+                    prev_revision,
+                    self.buffer.revision(),
+                    streaming_stable_end,
+                );
+                for range in &streaming_changed_ranges {
+                    shaped.invalidate_range(range.clone());
+                }
             } else {
                 self.shaped_rows.borrow_mut().clear();
             }
         } else if !same_view || theme_changed {
             self.shaped_rows.borrow_mut().clear();
         }
-        let reset_metrics = initial || (!same_buffer && !incremental);
+        let reset_metrics = initial || (!same_buffer && !incremental && !streaming_append);
         if !self.is_loading
             && let Some(session) = &self.background_session
             && (reset_metrics
@@ -253,17 +278,36 @@ impl Editor {
         }
         let mut cached = self.layout_cache.borrow_mut();
         let cache = Arc::make_mut(&mut cached);
-        if initial || (!same_buffer && !incremental) || !same_view {
+        if initial || (!same_buffer && !incremental && !streaming_append) || !same_view {
             cache.metrics = LineMetrics::estimated(
                 self.buffer.line_count(),
                 px(self.font_size * self.line_height),
             );
             #[cfg(test)]
-            if initial || (!same_buffer && !incremental) {
+            if initial || (!same_buffer && !incremental && !streaming_append) {
                 self.layout_stats.update(|mut stats| {
                     stats.full_rebuilds += 1;
                     stats
                 });
+            }
+        } else if streaming_append {
+            let old_len = cache.metrics.len();
+            let new_len = self.buffer.line_count();
+            let tail_dirty = old_len.saturating_sub(2);
+            if tail_dirty < old_len {
+                cache.metrics.invalidate_measured(tail_dirty..old_len);
+            }
+            if new_len > old_len {
+                cache
+                    .metrics
+                    .splice_estimated(old_len..old_len, new_len - old_len);
+            }
+            for range in &streaming_changed_ranges {
+                let start = range.start.min(new_len);
+                let end = range.end.min(new_len);
+                if start < end {
+                    cache.metrics.invalidate_measured(start..end);
+                }
             }
         } else if incremental {
             let delta = delta.unwrap();

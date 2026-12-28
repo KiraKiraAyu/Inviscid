@@ -303,6 +303,7 @@ pub enum EditorEvent {
     DirtyChanged(bool),
     ExternalChangeChanged(ExternalChangeState),
     TitleChanged,
+    DocumentStreamed,
     CursorMoved,
     ScrollChanged,
     OpenContainingFolderAsWorkspace(PathBuf),

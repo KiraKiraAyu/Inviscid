@@ -1585,6 +1585,151 @@ mod tests {
             session.cancel();
         });
     }
+
+    #[gpui::test]
+    fn streaming_append_preserves_measured_heights_and_scroll_position_without_jitter(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let config = crate::config::AppConfig::default();
+            cx.set_global(crate::theme::ThemeManager::from_config(&config));
+            cx.set_global(config);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            crate::editor::Editor::new_loading("huge-scroll.md".into(), cx)
+        });
+        editor.update(cx, |editor, cx| {
+            use gpui::{Bounds, point, px, size};
+            editor.viewport_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0)));
+            let session = DocumentSession::new(false);
+            let mut stream = StreamingBuffer::new(Some("huge-scroll.md".into()));
+            let mut chunk1 = String::new();
+            for i in 0..120 {
+                if i % 10 == 0 {
+                    chunk1.push_str(&format!("# Heading {i}\n"));
+                } else {
+                    chunk1.push_str("A moderately long paragraph line that adds real measured height in live preview mode.\n");
+                }
+            }
+            stream.push(chunk1.as_bytes(), false).unwrap();
+            let (range, rows) =
+                MarkdownScanner::scan_window(&stream.buffer, 0..stream.buffer.line_count());
+            editor.install_publication(
+                &session,
+                Ok(Publication {
+                    buffer: Some(stream.buffer.clone()),
+                    revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
+                    windows: VecDeque::from([PreparedWindow {
+                        range,
+                        rows: Arc::new(rows),
+                        quality: WindowQuality::Full,
+                    }]),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: false,
+                    disk_hash: stream.disk_hash(),
+                }),
+                cx,
+            );
+            editor.prepare_viewport_layout();
+            let scroll_target = editor.layout_snapshot().metrics.top(45).unwrap();
+            let max_scroll = editor.get_max_scroll_top();
+            editor.scroll.set_direct(scroll_target, max_scroll);
+            editor.prepare_viewport_layout();
+
+            let first_line = editor.first_visible_source_line().unwrap();
+            assert!(first_line.index() >= 40);
+            let bounds_y = editor
+                .line_screen_bounds(first_line, editor.viewport_bounds)
+                .origin
+                .y;
+            let scroll_top = editor.scroll.current_scroll_top;
+            let full_rebuilds = editor.layout_stats.get().full_rebuilds;
+
+            // Stream multiple appended chunks, including skipped/coalesced revisions.
+            for batch in 0..3 {
+                let mut text = String::new();
+                for j in 0..1000 {
+                    if batch == 1 && j == 380 {
+                        text.push_str("# Streamed Heading\n");
+                    } else {
+                        text.push_str("streamed paragraph content line\n");
+                    }
+                }
+                if batch == 1 {
+                    // Simulate coalesced revision jump before UI installs the publication.
+                    stream.push(&text.as_bytes()[..text.len() / 2], false).unwrap();
+                    stream.push(&text.as_bytes()[text.len() / 2..], false).unwrap();
+                } else {
+                    stream.push(text.as_bytes(), false).unwrap();
+                }
+                let source_snapshot = stream.buffer.source_snapshot();
+                let index = source_snapshot.structure_index().optimistic();
+                let tail_stub = source_window(
+                    &source_snapshot,
+                    &index,
+                    0..WINDOW_ROWS.min(stream.buffer.line_count()),
+                );
+                editor.install_publication(
+                    &session,
+                    Ok(Publication {
+                        buffer: Some(stream.buffer.clone()),
+                        revision: stream.buffer.revision(),
+                        structure_epoch: stream.buffer.structure_epoch(),
+                        windows: VecDeque::from([tail_stub]),
+                        is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                        complete: false,
+                        disk_hash: stream.disk_hash(),
+                    }),
+                    cx,
+                );
+                editor.prepare_viewport_layout();
+                assert_eq!(editor.first_visible_source_line(), Some(first_line));
+                assert_eq!(
+                    editor
+                        .line_screen_bounds(first_line, editor.viewport_bounds)
+                        .origin
+                        .y,
+                    bounds_y
+                );
+                assert_eq!(editor.scroll.current_scroll_top, scroll_top);
+                assert_eq!(editor.layout_stats.get().full_rebuilds, full_rebuilds);
+            }
+
+            // Uncached region accessed while still streaming parses via UiDeferred, not SourceStub.
+            let uncached_heading = editor.layout_snapshot().parsed_lines.row(1500).unwrap();
+            assert_eq!(uncached_heading.raw_text, "# Streamed Heading");
+            assert_eq!(uncached_heading.kind, BlockKind::Heading { level: 1 });
+
+            // Final EOF preserves measured heights, scroll position, and full_rebuilds.
+            stream.push(b"tail end\n", true).unwrap();
+            editor.install_publication(
+                &session,
+                Ok(Publication {
+                    buffer: Some(stream.buffer.clone()),
+                    revision: stream.buffer.revision(),
+                    structure_epoch: stream.buffer.structure_epoch(),
+                    windows: VecDeque::new(),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: true,
+                    disk_hash: stream.disk_hash(),
+                }),
+                cx,
+            );
+            editor.prepare_viewport_layout();
+            assert_eq!(editor.first_visible_source_line(), Some(first_line));
+            assert_eq!(
+                editor
+                    .line_screen_bounds(first_line, editor.viewport_bounds)
+                    .origin
+                    .y,
+                bounds_y
+            );
+            assert_eq!(editor.scroll.current_scroll_top, scroll_top);
+            assert_eq!(editor.layout_stats.get().full_rebuilds, full_rebuilds);
+            session.cancel();
+        });
+    }
 }
 
 pub(crate) fn source_window(

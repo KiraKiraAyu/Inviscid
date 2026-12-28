@@ -116,6 +116,16 @@ impl ShapedRowCache {
             .retain(|key, _| key.line_idx < range.start || key.line_idx >= range.end);
     }
 
+    pub fn advance_streaming_revision(&mut self, old_rev: u64, new_rev: u64, stable_end: usize) {
+        let previous: Vec<_> = self.entries.drain().collect();
+        for (mut key, value) in previous {
+            if key.buffer_revision == old_rev && key.line_idx < stable_end {
+                key.buffer_revision = new_rev;
+                self.entries.insert(key, value);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn apply_edit(
         &mut self,

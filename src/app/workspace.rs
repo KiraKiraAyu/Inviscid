@@ -559,6 +559,14 @@ impl Workspace {
                         cx.emit(WorkspaceEvent::TitleChanged);
                     }
                 }
+                crate::editor::EditorEvent::DocumentStreamed => {
+                    if this.active_editor() == Some(&tab_editor) {
+                        last_status_revision = tab_editor.read(cx).buffer().revision();
+                        let meta = tab_editor.read(cx).status_meta();
+                        this.status_bar.update(cx, |sb, cx| sb.set_meta(meta, cx));
+                        this.sync_outline_panel(cx);
+                    }
+                }
                 crate::editor::EditorEvent::CursorMoved => {
                     if this.active_editor() == Some(&tab_editor) {
                         this.outline_active_line_source = OutlineActiveLineSource::Cursor;
@@ -4163,5 +4171,127 @@ mod tests {
                 OutlineActiveLineSource::Pinned(SourceLine::new(0))
             );
         });
+    }
+
+    #[gpui::test]
+    fn streaming_chunks_preserve_outline_viewport_highlight_while_scrolling(
+        cx: &mut TestAppContext,
+    ) {
+        use super::OutlineActiveLineSource;
+        use gpui::{Bounds, point, size};
+        init_globals(cx);
+        let (ws, cx) = cx.add_window_view(|_, cx| Workspace::new(None, cx));
+        ws.update(cx, |ws, cx| ws.new_tab(cx));
+        let editor = ws.read_with(cx, |ws, _| ws.active_editor().unwrap().clone());
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.toggle_outline_panel(window, cx)));
+
+        let session = crate::editor::loading::DocumentSession::new(false);
+        let make_sections = |start: usize, end: usize| {
+            let mut text = String::new();
+            for i in start..end {
+                text.push_str(&format!("# H{i}\n"));
+                for _ in 0..20 {
+                    text.push_str("body paragraph line\n");
+                }
+            }
+            text
+        };
+
+        editor.update(cx, |ed, cx| {
+            ed.viewport_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(700.0)));
+            ed.begin_loading("huge-outline.md".into(), cx);
+            let chunk1 = crate::buffer::TextBuffer::from_str(
+                &make_sections(1, 21),
+                Some("huge-outline.md".into()),
+            );
+            ed.install_publication(
+                &session,
+                Ok(crate::editor::loading::Publication {
+                    buffer: Some(chunk1.clone()),
+                    revision: chunk1.revision(),
+                    structure_epoch: chunk1.structure_epoch(),
+                    windows: Default::default(),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: false,
+                    disk_hash: 1,
+                }),
+                cx,
+            );
+        });
+
+        let h10_line = SourceLine::new(9 * 21);
+        editor.update(cx, |ed, cx| {
+            ed.prepare_viewport_layout();
+            let top = ed.layout_snapshot().metrics.top(h10_line.index()).unwrap();
+            let max = ed.get_max_scroll_top();
+            ed.scroll.set_direct(top, max);
+            ed.scroll.is_programmatic_viewport_scroll = false;
+            cx.emit(crate::editor::EditorEvent::ScrollChanged);
+        });
+
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Viewport
+            );
+            assert_eq!(ws.outline_panel.read(cx).active_line(), Some(h10_line));
+            assert_eq!(ws.outline_panel.read(cx).heading_count(), 20);
+        });
+
+        // Streaming chunk 2 appends headings 21..=30; outline must keep highlighting H10.
+        let chunk2_text = format!("{}{}", make_sections(1, 21), make_sections(21, 31));
+        editor.update(cx, |ed, cx| {
+            let chunk2 =
+                crate::buffer::TextBuffer::from_str(&chunk2_text, Some("huge-outline.md".into()));
+            ed.install_publication(
+                &session,
+                Ok(crate::editor::loading::Publication {
+                    buffer: Some(chunk2.clone()),
+                    revision: chunk2.revision(),
+                    structure_epoch: chunk2.structure_epoch(),
+                    windows: Default::default(),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: false,
+                    disk_hash: 2,
+                }),
+                cx,
+            );
+        });
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Viewport
+            );
+            assert_eq!(ws.outline_panel.read(cx).active_line(), Some(h10_line));
+            assert_eq!(ws.outline_panel.read(cx).heading_count(), 30);
+        });
+
+        // Final EOF completion must also preserve the viewport highlight on H10.
+        editor.update(cx, |ed, cx| {
+            let chunk3 =
+                crate::buffer::TextBuffer::from_str(&chunk2_text, Some("huge-outline.md".into()));
+            ed.install_publication(
+                &session,
+                Ok(crate::editor::loading::Publication {
+                    buffer: Some(chunk3.clone()),
+                    revision: chunk3.revision(),
+                    structure_epoch: chunk3.structure_epoch(),
+                    windows: Default::default(),
+                    is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
+                    complete: true,
+                    disk_hash: 3,
+                }),
+                cx,
+            );
+        });
+        ws.read_with(cx, |ws, cx| {
+            assert_eq!(
+                ws.outline_active_line_source,
+                OutlineActiveLineSource::Viewport
+            );
+            assert_eq!(ws.outline_panel.read(cx).active_line(), Some(h10_line));
+            assert_eq!(ws.outline_panel.read(cx).heading_count(), 30);
+        });
+        session.cancel();
     }
 }

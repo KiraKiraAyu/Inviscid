@@ -1249,6 +1249,7 @@ impl Editor {
         }
         self.scroll_zoom_delta_accum = 0.0;
 
+        self.prepare_viewport_layout();
         let max_scroll = self.get_max_scroll_top();
         match event.delta {
             ScrollDelta::Pixels(p) => {

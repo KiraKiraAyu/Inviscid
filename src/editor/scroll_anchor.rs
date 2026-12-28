@@ -47,19 +47,21 @@ impl Editor {
     /// viewport bottom near `max_scroll` so short opening/trailing sections
     /// highlight naturally.
     pub(crate) fn outline_active_source_line(&self) -> Option<SourceLine> {
+        let layout = self.layout_snapshot();
+        let effective_scroll_top =
+            self.scroll.current_scroll_top + self.layout_scroll_adjustment.get();
         let origin_y = self.scroll_origin_y();
-        let scroll_from_top =
-            (f64::from(f32::from(self.scroll.current_scroll_top)) + origin_y).max(0.0);
+        let scroll_from_top = (f64::from(f32::from(effective_scroll_top)) + origin_y).max(0.0);
         let max_scroll_from_top =
             (f64::from(f32::from(self.get_max_scroll_top())) + origin_y).max(0.0);
         let viewport_h = f64::from(f32::from(self.viewport_height())).max(0.0);
         let probe_offset =
             compute_outline_probe_offset(scroll_from_top, max_scroll_from_top, viewport_h);
-        self.layout_snapshot()
+        layout
             .metrics
             .line_at_relative_y(
                 self.scroll.anchor_line,
-                self.scroll.current_scroll_top + px(probe_offset as f32),
+                effective_scroll_top + px(probe_offset as f32),
             )
             .map(SourceLine::new)
     }

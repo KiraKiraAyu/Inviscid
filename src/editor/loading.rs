@@ -3,8 +3,9 @@ use crate::theme::ActiveTheme;
 use gpui::Context;
 use std::{io, path::PathBuf, sync::Arc};
 mod session;
-pub(super) use session::source_window;
 pub(crate) use session::{CancelSession, DocumentSession, PreparedSnapshot};
+#[cfg(test)]
+pub(crate) use session::{Publication, source_window};
 
 const LOADING_INDICATOR_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 
@@ -103,7 +104,12 @@ impl Editor {
         result: io::Result<session::Publication>,
         cx: &mut Context<Self>,
     ) {
-        let mut emit_document_events = self.is_loading;
+        let was_loading = self.is_loading;
+        let prev_cursor = self.buffer.cursor_pos();
+        let mut emit_streamed = false;
+        let mut emit_finished = false;
+        let mut emit_cursor_moved = false;
+        let mut emit_error = false;
         match result {
             Ok(file) => {
                 if !self.is_loading && file.buffer.is_some() {
@@ -241,6 +247,15 @@ impl Editor {
                         self.open_at_position(position, cx);
                     }
                 }
+                if was_loading {
+                    if has_disk_buffer {
+                        emit_streamed = true;
+                    }
+                    if finishing {
+                        emit_finished = true;
+                        emit_cursor_moved = self.buffer.cursor_pos() != prev_cursor;
+                    }
+                }
                 let target_line = if self.is_loading {
                     0
                 } else {
@@ -260,7 +275,7 @@ impl Editor {
                     self.show_loading_indicator = false;
                     self.loading_indicator_task = None;
                 }
-                if !emit_document_events && !has_disk_buffer {
+                if !emit_streamed && !emit_finished {
                     if !changed_ranges.is_empty() || became_viewport_ready {
                         cx.notify();
                     }
@@ -268,7 +283,7 @@ impl Editor {
                 }
             }
             Err(error) => {
-                emit_document_events = true;
+                emit_error = true;
                 crate::notifications::error(
                     "editor",
                     format!("Failed to load file {:?}: {error}", self.buffer.file_path()),
@@ -285,13 +300,26 @@ impl Editor {
                 session.cancel();
             }
         }
-        if emit_document_events {
+        if emit_error {
             cx.emit(EditorEvent::TitleChanged);
             cx.emit(EditorEvent::DirtyChanged(self.is_dirty()));
             cx.emit(EditorEvent::ExternalChangeChanged(
                 ExternalChangeState::None,
             ));
             cx.emit(EditorEvent::CursorMoved);
+        } else {
+            if emit_finished {
+                cx.emit(EditorEvent::DirtyChanged(self.is_dirty()));
+                cx.emit(EditorEvent::ExternalChangeChanged(
+                    ExternalChangeState::None,
+                ));
+            }
+            if emit_streamed || emit_finished {
+                cx.emit(EditorEvent::DocumentStreamed);
+            }
+            if emit_cursor_moved {
+                cx.emit(EditorEvent::CursorMoved);
+            }
         }
         cx.notify();
     }

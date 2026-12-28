@@ -221,6 +221,72 @@ impl ParsedLineStore {
         store.windows.borrow().clone()
     }
 
+    /// Preserves non-`SourceStub` windows from `prev` covering rows `< stable_end`
+    /// when `self` lacks a non-`SourceStub` replacement for them, returning any
+    /// ranges within `0..stable_end` whose backing rows changed or were evicted.
+    pub(crate) fn preserve_stable_windows_from(
+        &self,
+        prev: &Self,
+        stable_end: usize,
+    ) -> Vec<Range<usize>> {
+        let Some(next_store) = &self.windows else {
+            return Vec::new();
+        };
+        let prev_windows = prev.snapshot_windows();
+        let mut next_windows = next_store.windows.borrow_mut();
+        next_windows.retain(|w| w.quality != WindowQuality::SourceStub);
+        let mut resources = self.resources.borrow_mut();
+        for prev_win in &prev_windows {
+            if prev_win.range.end > stable_end || prev_win.quality == WindowQuality::SourceStub {
+                continue;
+            }
+            let has_overlap = next_windows
+                .iter()
+                .any(|w| w.range.start < prev_win.range.end && prev_win.range.start < w.range.end);
+            if !has_overlap {
+                if next_windows.len() == MAX_WINDOWS {
+                    next_windows.pop_front();
+                }
+                next_windows.push_back(prev_win.clone());
+                for resource in Resource::collect(
+                    prev_win.range.start,
+                    &prev_win.rows,
+                    next_store.doc_path.as_deref(),
+                    Some((&next_store.source, &next_store.index)),
+                ) {
+                    if !resources.iter().any(|old| old.range == resource.range) {
+                        resources.push(resource);
+                    }
+                }
+            }
+        }
+
+        let mut changed_ranges = Vec::new();
+        for next_win in next_windows.iter() {
+            let start = next_win.range.start.min(stable_end);
+            let end = next_win.range.end.min(stable_end);
+            if start < end
+                && !prev_windows.iter().any(|old| {
+                    old.range == next_win.range && Arc::ptr_eq(&old.rows, &next_win.rows)
+                })
+            {
+                changed_ranges.push(start..end);
+            }
+        }
+        for old_win in prev_windows.iter() {
+            let start = old_win.range.start.min(stable_end);
+            let end = old_win.range.end.min(stable_end);
+            if start < end
+                && !next_windows
+                    .iter()
+                    .any(|new| new.range == old_win.range && Arc::ptr_eq(&new.rows, &old_win.rows))
+            {
+                changed_ranges.push(start..end);
+            }
+        }
+        changed_ranges
+    }
+
     pub(crate) fn apply_edit(
         &self,
         buffer: &crate::buffer::TextBuffer,
@@ -338,17 +404,13 @@ impl ParsedLineStore {
                 session.request(requested);
             }
             window
-        } else if store.streaming_optimistic {
-            if let Some(session) = &store.session {
-                session.request(requested.clone());
-            }
-            let index = store.index.optimistic();
-            super::loading::source_window(&store.source, &index, requested)
         } else {
+            let optimistic_index = store.streaming_optimistic.then(|| store.index.optimistic());
+            let scan_index = optimistic_index.as_ref().unwrap_or(&store.index);
             let (range, rows, has_deferred) =
                 crate::markdown::MarkdownScanner::scan_snapshot_window_with_options(
                     &store.source,
-                    &store.index,
+                    scan_index,
                     requested.clone(),
                     ScanOptions::ui_deferred(store.is_dark_theme),
                 );
@@ -366,7 +428,7 @@ impl ParsedLineStore {
                 range.start,
                 &rows,
                 store.doc_path.as_deref(),
-                Some((&store.source, &store.index)),
+                Some((&store.source, scan_index)),
             ) {
                 if !resources.iter().any(|old| old.range == resource.range) {
                     resources.push(resource);
