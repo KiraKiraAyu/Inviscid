@@ -1159,7 +1159,7 @@ fn global_actions_work_without_open_windows() {
     let cfg_path = temp_dir.path().join("config.toml");
     let state_path = temp_dir.path().join("state.toml");
 
-    let mut tcx = TestAppContext::single();
+    let tcx = TestAppContext::single();
     tcx.update(|cx| {
         let config = AppConfig::load_from_paths(cfg_path, state_path.clone());
         cx.set_global(ThemeManager::from_config(&config));
