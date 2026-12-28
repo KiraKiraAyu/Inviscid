@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::markdown::structure::LineStructure;
 
 /// Unidirectional prefix block state before scanning a line.
@@ -45,11 +46,59 @@ impl BlockState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PrefixTransition {
     pub exit: BlockState,
-    pub code_opens: usize,
-    pub code_closes: usize,
-    pub math_opens: usize,
-    pub math_closes: usize,
-    pub headings: usize,
+    pub code_opens: u32,
+    pub code_closes: u32,
+    pub math_opens: u32,
+    pub math_closes: u32,
+    pub headings: u32,
+}
+
+impl PrefixTransition {
+    #[inline]
+    pub fn step_flags(
+        &mut self,
+        raw_is_fence: bool,
+        raw_is_fence_close: bool,
+        proj_is_fence: bool,
+        proj_is_fence_close: bool,
+        proj_is_math_delim: bool,
+        proj_is_heading: bool,
+    ) {
+        match self.exit {
+            BlockState::Outside => {
+                if raw_is_fence {
+                    self.exit = BlockState::RawCode;
+                    self.code_opens += 1;
+                } else if proj_is_fence {
+                    self.exit = BlockState::QuotedCode;
+                    self.code_opens += 1;
+                } else if proj_is_math_delim {
+                    self.exit = BlockState::Math;
+                    self.math_opens += 1;
+                } else if proj_is_heading {
+                    self.headings += 1;
+                }
+            }
+            BlockState::RawCode => {
+                if raw_is_fence_close {
+                    self.exit = BlockState::Outside;
+                    self.code_closes += 1;
+                }
+            }
+            BlockState::QuotedCode => {
+                if proj_is_fence_close {
+                    self.exit = BlockState::Outside;
+                    self.code_closes += 1;
+                }
+            }
+            BlockState::Math => {
+                if proj_is_math_delim {
+                    self.exit = BlockState::Outside;
+                    self.math_closes += 1;
+                }
+            }
+        }
+    }
 }
 
 /// Pure prefix-only block-state monoid over a line segment (zero lookahead).
@@ -100,81 +149,40 @@ impl PrefixSummary {
         ])
     }
 
+    #[cfg(test)]
     pub fn line(raw: LineStructure, projected: LineStructure) -> Self {
-        Self(std::array::from_fn(|incoming| {
-            let state = BlockState::from_usize(incoming);
-            match state {
-                BlockState::Outside => {
-                    if raw.is_fence {
-                        PrefixTransition {
-                            exit: BlockState::RawCode,
-                            code_opens: 1,
-                            ..Default::default()
-                        }
-                    } else if projected.is_fence {
-                        PrefixTransition {
-                            exit: BlockState::QuotedCode,
-                            code_opens: 1,
-                            ..Default::default()
-                        }
-                    } else if projected.is_math_delim {
-                        PrefixTransition {
-                            exit: BlockState::Math,
-                            math_opens: 1,
-                            ..Default::default()
-                        }
-                    } else {
-                        PrefixTransition {
-                            exit: BlockState::Outside,
-                            headings: usize::from(projected.is_heading),
-                            ..Default::default()
-                        }
-                    }
-                }
-                BlockState::RawCode => {
-                    if raw.is_fence_close {
-                        PrefixTransition {
-                            exit: BlockState::Outside,
-                            code_closes: 1,
-                            ..Default::default()
-                        }
-                    } else {
-                        PrefixTransition {
-                            exit: BlockState::RawCode,
-                            ..Default::default()
-                        }
-                    }
-                }
-                BlockState::QuotedCode => {
-                    if projected.is_fence_close {
-                        PrefixTransition {
-                            exit: BlockState::Outside,
-                            code_closes: 1,
-                            ..Default::default()
-                        }
-                    } else {
-                        PrefixTransition {
-                            exit: BlockState::QuotedCode,
-                            ..Default::default()
-                        }
-                    }
-                }
-                BlockState::Math => {
-                    if projected.is_math_delim {
-                        PrefixTransition {
-                            exit: BlockState::Outside,
-                            math_closes: 1,
-                            ..Default::default()
-                        }
-                    } else {
-                        PrefixTransition {
-                            exit: BlockState::Math,
-                            ..Default::default()
-                        }
-                    }
-                }
-            }
-        }))
+        let mut summary = Self::neutral();
+        summary.append_line_flags(
+            raw.is_fence,
+            raw.is_fence_close,
+            projected.is_fence,
+            projected.is_fence_close,
+            projected.is_math_delim,
+            projected.is_heading,
+        );
+        summary
+    }
+
+    #[inline]
+    pub fn append_line_flags(
+        &mut self,
+        raw_is_fence: bool,
+        raw_is_fence_close: bool,
+        proj_is_fence: bool,
+        proj_is_fence_close: bool,
+        proj_is_math_delim: bool,
+        proj_is_heading: bool,
+    ) {
+        for left in &mut self.0 {
+            left.step_flags(
+                raw_is_fence,
+                raw_is_fence_close,
+                proj_is_fence,
+                proj_is_fence_close,
+                proj_is_math_delim,
+                proj_is_heading,
+            );
+        }
     }
 
     pub fn append(&mut self, other: &Self) {
