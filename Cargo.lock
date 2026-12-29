@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "inviscid"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",

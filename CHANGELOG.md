@@ -5,22 +5,26 @@ All notable changes to Inviscid will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.1.5] - 2026-12-28
+## [0.1.5] - 2026-12-29
 
 ### Added
 
--
+- Moved application menus (`Inviscid`, `File`, `Edit`, `View`, `Theme`) to the native macOS menu bar with standard macOS items (`Services`, `Hide`, `Hide Others`, `Show All`, and `Window` menu controls), including synced checkmarks and export availability.
 
 ### Changed
 
 - Moved the Exit button from "File" to under "Inviscid".
+- Removed the in-window hamburger/text menu bar on macOS so the workspace selector sits directly beside the traffic lights in windowed mode, and matched its left and top edge insets (`6px`) in fullscreen mode.
+- Changed the default macOS shortcut for `Replace in Document` to `Cmd+Alt+F` to avoid conflicting with the system `Hide` shortcut (`Cmd+H`).
 - Renamed the `Editor Width` setting label and its `Full` preset to `Max Width` and `Unlimited` across all locales to match actual behavior.
 
 ### Fixed
 
-- Fixed scrolling jitter during the loading of extremely large documents.
+- Fixed scrolling jitter during the loading of extremely large documents and preserved outline viewport highlight across streaming chunks.
 - Fixed excessively high memory when opening extremely large documents.
 - Fixed live rendering degrading to raw source code display with no way to recover.
+- Fixed macOS Settings window traffic-light buttons not being vertically centered in the titlebar.
+- Fixed a Linux `Read`/`Write` `by_ref` ambiguity in the single-instance listener.
 
 ## [0.1.4] - 2026-12-24
 
