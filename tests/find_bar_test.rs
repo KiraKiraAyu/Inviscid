@@ -11,7 +11,7 @@ const FIND: &str = if cfg!(target_os = "macos") {
 };
 
 const REPLACE: &str = if cfg!(target_os = "macos") {
-    "cmd-h"
+    "cmd-alt-f"
 } else {
     "ctrl-h"
 };

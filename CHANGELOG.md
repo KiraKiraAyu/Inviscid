@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Moved the Exit button from "File" to under "Inviscid".
 - Removed the in-window hamburger/text menu bar on macOS so the workspace selector sits directly beside the traffic lights in windowed mode, and matched its left and top edge insets (`6px`) in fullscreen mode.
-- Changed the default macOS shortcut for `Replace in Document` to `Cmd+Alt+F` to avoid conflicting with the system `Hide` shortcut (`Cmd+H`).
+- Changed the default macOS shortcut for `Replace in Document` to `Cmd+Alt+F` (keeping `Ctrl+H` on Windows and Linux) to follow platform conventions and avoid conflicting with the system `Hide` shortcut (`Cmd+H`).
 - Renamed the `Editor Width` setting label and its `Full` preset to `Max Width` and `Unlimited` across all locales to match actual behavior.
 
 ### Fixed
