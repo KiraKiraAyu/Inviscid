@@ -5096,6 +5096,23 @@ fn test_scrollbar_bottom_matches_wheel_max_scroll(cx: &mut gpui::TestAppContext)
                 size: size(px(800.0), track_h),
             };
 
+            let initial_total_h = ed.get_total_content_height();
+            assert!(initial_total_h > track_h);
+            let initial_max = ed.scrollbar_metrics(track_h, initial_total_h).max_scroll;
+            ed.scroll.set_direct(initial_max, initial_max);
+
+            // Settle lazy bottom-viewport measurement before checking bottom clamping.
+            let mut settled_max = initial_max;
+            for _ in 0..8 {
+                ed.prepare_viewport_layout();
+                let next_max = ed.get_max_scroll_top();
+                ed.scroll.set_direct(next_max, next_max);
+                if next_max == settled_max {
+                    break;
+                }
+                settled_max = next_max;
+            }
+
             let total_h = ed.get_total_content_height();
             assert!(total_h > track_h);
 
@@ -5104,8 +5121,6 @@ fn test_scrollbar_bottom_matches_wheel_max_scroll(cx: &mut gpui::TestAppContext)
 
             assert_eq!(metrics.max_scroll, wheel_max_scroll);
             assert!(metrics.has_overflow);
-
-            ed.scroll.set_direct(metrics.max_scroll, metrics.max_scroll);
             assert_eq!(ed.scroll.current_scroll_top, metrics.max_scroll);
 
             let wheel_event = ScrollEvent {

@@ -4197,13 +4197,13 @@ mod tests {
             text
         };
 
+        let mut stream = crate::buffer::StreamingBuffer::new(Some("huge-outline.md".into()));
+
         editor.update(cx, |ed, cx| {
             ed.viewport_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(700.0)));
             ed.begin_loading("huge-outline.md".into(), cx);
-            let chunk1 = crate::buffer::TextBuffer::from_str(
-                &make_sections(1, 21),
-                Some("huge-outline.md".into()),
-            );
+            stream.push(make_sections(1, 21).as_bytes(), false).unwrap();
+            let chunk1 = stream.buffer.clone();
             ed.install_publication(
                 &session,
                 Ok(crate::editor::loading::Publication {
@@ -4239,10 +4239,11 @@ mod tests {
         });
 
         // Streaming chunk 2 appends headings 21..=30; outline must keep highlighting H10.
-        let chunk2_text = format!("{}{}", make_sections(1, 21), make_sections(21, 31));
         editor.update(cx, |ed, cx| {
-            let chunk2 =
-                crate::buffer::TextBuffer::from_str(&chunk2_text, Some("huge-outline.md".into()));
+            stream
+                .push(make_sections(21, 31).as_bytes(), false)
+                .unwrap();
+            let chunk2 = stream.buffer.clone();
             ed.install_publication(
                 &session,
                 Ok(crate::editor::loading::Publication {
@@ -4268,8 +4269,8 @@ mod tests {
 
         // Final EOF completion must also preserve the viewport highlight on H10.
         editor.update(cx, |ed, cx| {
-            let chunk3 =
-                crate::buffer::TextBuffer::from_str(&chunk2_text, Some("huge-outline.md".into()));
+            stream.push(&[], true).unwrap();
+            let chunk3 = stream.buffer.clone();
             ed.install_publication(
                 &session,
                 Ok(crate::editor::loading::Publication {
@@ -4279,7 +4280,7 @@ mod tests {
                     windows: Default::default(),
                     is_dark_theme: crate::theme::DEFAULT_THEME.is_dark(),
                     complete: true,
-                    disk_hash: 3,
+                    disk_hash: stream.disk_hash(),
                 }),
                 cx,
             );
