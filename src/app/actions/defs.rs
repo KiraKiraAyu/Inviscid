@@ -35,6 +35,12 @@ actions!(
         OpenSettings,
         OpenMessageHistory,
         Quit,
+        Hide,
+        HideOthers,
+        ShowAll,
+        MinimizeWindow,
+        ZoomWindow,
+        ToggleFullScreen,
         CloseMenu,
         RenameEntry,
         TrashEntry,
@@ -105,3 +111,8 @@ pub struct OpenWorkspaceInNewWindow(pub WorkspaceState);
 #[derive(Clone, PartialEq, Eq, Debug, Action)]
 #[action(namespace = inviscid, no_json)]
 pub struct RemoveRecentWorkspace(pub PathBuf);
+
+/// Switches the active color theme globally (used by the native Theme menu).
+#[derive(Clone, PartialEq, Eq, Debug, Action)]
+#[action(namespace = inviscid, no_json)]
+pub struct SelectTheme(pub String);

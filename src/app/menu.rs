@@ -328,33 +328,279 @@ fn render_inviscid_dropdown(cx: &mut App) -> impl IntoElement {
     )
 }
 
-/// Synchronizes the platform native menu bar (e.g. the macOS top menu bar) with the active
-/// locale and keymap so app-level commands such as Quit remain reachable even when no window is
-/// open.
-pub fn sync_native_menus(cx: &App) {
-    cx.set_menus(vec![
-        gpui::Menu::new("Inviscid").items(vec![
-            gpui::MenuItem::action(
-                cx.t(TextKey::MenuAboutInviscid).to_string(),
-                crate::app::actions::OpenAbout,
-            ),
-            gpui::MenuItem::action(
-                cx.t(TextKey::CheckForUpdates).to_string(),
-                crate::app::actions::CheckForUpdates,
-            ),
-            gpui::MenuItem::separator(),
-            gpui::MenuItem::action(
-                cx.t(TextKey::MenuSettings).to_string(),
-                crate::app::actions::OpenSettings,
-            ),
-            gpui::MenuItem::separator(),
-            gpui::MenuItem::action(cx.t(TextKey::MenuExit).to_string(), Quit),
-        ]),
-        gpui::Menu::new(cx.t(TextKey::MenuFile).to_string()).items(vec![gpui::MenuItem::action(
-            cx.t(TextKey::MenuNewWindow).to_string(),
-            NewWindow,
-        )]),
+/// Snapshot of active-window state reflected by the platform native menu bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeMenuWindowSnapshot {
+    pub cur_render_mode: Option<RenderMode>,
+    pub is_sidebar_visible: Option<bool>,
+    pub can_export: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NativeMenuState {
+    locale: crate::i18n::LocaleId,
+    keymap_generation: u64,
+    active_theme: String,
+    theme_names: Vec<String>,
+    is_fps_visible: bool,
+    window: NativeMenuWindowSnapshot,
+}
+
+#[derive(Default)]
+struct NativeMenuCache(Option<NativeMenuState>);
+
+impl Global for NativeMenuCache {}
+
+fn capture_native_menu_state(window: NativeMenuWindowSnapshot, cx: &App) -> NativeMenuState {
+    let (active_theme, is_fps_visible) = cx
+        .try_global::<AppConfig>()
+        .map(|cfg| (cfg.theme.clone(), cfg.show_fps))
+        .unwrap_or_default();
+    let theme_names = cx
+        .try_global::<ThemeManager>()
+        .map(|tm| tm.list_themes().to_vec())
+        .unwrap_or_default();
+    NativeMenuState {
+        locale: cx.locale(),
+        keymap_generation: crate::app::actions::keymap_generation(),
+        active_theme,
+        theme_names,
+        is_fps_visible,
+        window,
+    }
+}
+
+pub(crate) fn needs_native_menu_sync(window: NativeMenuWindowSnapshot, cx: &App) -> bool {
+    let state = capture_native_menu_state(window, cx);
+    cx.try_global::<NativeMenuCache>()
+        .and_then(|cache| cache.0.as_ref())
+        != Some(&state)
+}
+
+fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::Menu> {
+    let (saved_theme, is_fps_visible) = cx
+        .try_global::<AppConfig>()
+        .map(|cfg| (cfg.theme.clone(), cfg.show_fps))
+        .unwrap_or_default();
+    let theme_names = cx
+        .try_global::<ThemeManager>()
+        .map(|tm| tm.list_themes().to_vec())
+        .unwrap_or_default();
+
+    let inviscid_menu = gpui::Menu::new("Inviscid").items(vec![
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuAboutInviscid).to_string(),
+            crate::app::actions::OpenAbout,
+        ),
+        gpui::MenuItem::action(
+            cx.t(TextKey::CheckForUpdates).to_string(),
+            crate::app::actions::CheckForUpdates,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuSettings).to_string(),
+            crate::app::actions::OpenSettings,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::os_submenu(
+            cx.t(TextKey::MenuServices).to_string(),
+            gpui::SystemMenuType::Services,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuHideInviscid).to_string(),
+            crate::app::actions::Hide,
+        ),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuHideOthers).to_string(),
+            crate::app::actions::HideOthers,
+        ),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuShowAll).to_string(),
+            crate::app::actions::ShowAll,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(cx.t(TextKey::MenuExit).to_string(), Quit),
     ]);
+
+    let file_menu = gpui::Menu::new(cx.t(TextKey::MenuFile).to_string()).items(vec![
+        gpui::MenuItem::action(cx.t(TextKey::MenuNewTab).to_string(), NewTab),
+        gpui::MenuItem::action(cx.t(TextKey::MenuNewWindow).to_string(), NewWindow),
+        gpui::MenuItem::action(cx.t(TextKey::MenuOpenFile).to_string(), OpenFile),
+        gpui::MenuItem::action(cx.t(TextKey::MenuOpenFolder).to_string(), OpenFolder),
+        gpui::MenuItem::action(cx.t(TextKey::MenuSave).to_string(), SaveFile),
+        gpui::MenuItem::action(cx.t(TextKey::MenuSaveAs).to_string(), SaveFileAs),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(cx.t(TextKey::MenuExportHtml).to_string(), ExportHtml)
+            .disabled(!window.can_export),
+        gpui::MenuItem::action(cx.t(TextKey::MenuExportPdf).to_string(), ExportPdf)
+            .disabled(!window.can_export),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(cx.t(TextKey::MenuCloseTab).to_string(), CloseTab),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuCloseWorkspace).to_string(),
+            CloseWorkspace,
+        ),
+    ]);
+
+    let edit_menu = gpui::Menu::new(cx.t(TextKey::MenuEdit).to_string()).items(vec![
+        gpui::MenuItem::os_action(
+            cx.t(TextKey::MenuUndo).to_string(),
+            UndoAction,
+            gpui::OsAction::Undo,
+        ),
+        gpui::MenuItem::os_action(
+            cx.t(TextKey::MenuRedo).to_string(),
+            RedoAction,
+            gpui::OsAction::Redo,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::os_action(
+            cx.t(TextKey::MenuCut).to_string(),
+            CutAction,
+            gpui::OsAction::Cut,
+        ),
+        gpui::MenuItem::os_action(
+            cx.t(TextKey::MenuCopy).to_string(),
+            CopyAction,
+            gpui::OsAction::Copy,
+        ),
+        gpui::MenuItem::os_action(
+            cx.t(TextKey::MenuPaste).to_string(),
+            PasteAction,
+            gpui::OsAction::Paste,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::os_action(
+            cx.t(TextKey::MenuSelectAll).to_string(),
+            SelectAll,
+            gpui::OsAction::SelectAll,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(cx.t(TextKey::MenuFind).to_string(), FindInDocument),
+        gpui::MenuItem::action(cx.t(TextKey::MenuReplace).to_string(), ReplaceInDocument),
+        gpui::MenuItem::action(cx.t(TextKey::MenuFindInFiles).to_string(), FindInWorkspace),
+        gpui::MenuItem::action(cx.t(TextKey::MenuFindNext).to_string(), FindNext),
+        gpui::MenuItem::action(cx.t(TextKey::MenuFindPrevious).to_string(), FindPrevious),
+    ]);
+
+    let view_menu = gpui::Menu::new(cx.t(TextKey::MenuView).to_string()).items(vec![
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuSidebar).to_string(),
+            crate::app::actions::ToggleSidebar,
+        )
+        .checked(window.is_sidebar_visible == Some(true)),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuLivePreview).to_string(),
+            crate::app::actions::SetRenderMode(RenderMode::LivePreview),
+        )
+        .checked(window.cur_render_mode == Some(RenderMode::LivePreview)),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuSourceMode).to_string(),
+            crate::app::actions::SetRenderMode(RenderMode::Source),
+        )
+        .checked(window.cur_render_mode == Some(RenderMode::Source)),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuNextTab).to_string(),
+            crate::app::actions::NextTab,
+        ),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuPreviousTab).to_string(),
+            crate::app::actions::PrevTab,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(
+            cx.t(TextKey::ActionZoomIn).to_string(),
+            crate::app::actions::ZoomIn,
+        ),
+        gpui::MenuItem::action(
+            cx.t(TextKey::ActionZoomOut).to_string(),
+            crate::app::actions::ZoomOut,
+        ),
+        gpui::MenuItem::action(
+            cx.t(TextKey::ActionResetZoom).to_string(),
+            crate::app::actions::ResetZoom,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuFpsCounter).to_string(),
+            crate::app::actions::ToggleFpsDisplay,
+        )
+        .checked(is_fps_visible),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MessageHistoryTitle).to_string(),
+            crate::app::actions::OpenMessageHistory,
+        ),
+    ]);
+
+    let theme_items: Vec<gpui::MenuItem> = theme_names
+        .into_iter()
+        .map(|name| {
+            let is_selected = name == saved_theme;
+            gpui::MenuItem::action(name.clone(), crate::app::actions::SelectTheme(name))
+                .checked(is_selected)
+        })
+        .collect();
+    let theme_menu = gpui::Menu::new(cx.t(TextKey::MenuTheme).to_string()).items(theme_items);
+
+    let window_menu = gpui::Menu::new(cx.t(TextKey::MenuWindow).to_string()).items(vec![
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuMinimize).to_string(),
+            crate::app::actions::MinimizeWindow,
+        ),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuZoom).to_string(),
+            crate::app::actions::ZoomWindow,
+        ),
+        gpui::MenuItem::separator(),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuToggleFullScreen).to_string(),
+            crate::app::actions::ToggleFullScreen,
+        ),
+    ]);
+
+    vec![
+        inviscid_menu,
+        file_menu,
+        edit_menu,
+        view_menu,
+        theme_menu,
+        window_menu,
+    ]
+}
+
+/// Synchronizes the platform native menu bar for the given window state snapshot.
+///
+/// Memoized against the last installed state because `gpui_platform_macos 0.3.0`'s `set_menus`
+/// appends to `menu_actions` without clearing prior entries. Returns `true` if the menu bar was
+/// rebuilt.
+pub fn sync_native_menus_with_window_state(window: NativeMenuWindowSnapshot, cx: &mut App) -> bool {
+    let state = capture_native_menu_state(window, cx);
+    let matches_cache = cx
+        .try_global::<NativeMenuCache>()
+        .and_then(|cache| cache.0.as_ref())
+        == Some(&state);
+    if matches_cache && cx.get_menus().is_some() {
+        return false;
+    }
+
+    let menus = build_native_menus(window, cx);
+    cx.set_menus(menus);
+    cx.set_global(NativeMenuCache(Some(state)));
+    true
+}
+
+/// Synchronizes the platform native menu bar (e.g. the macOS top menu bar) with the active
+/// locale, keymap, theme, and the most recently recorded window state snapshot.
+pub fn sync_native_menus(cx: &mut App) {
+    let window = cx
+        .try_global::<NativeMenuCache>()
+        .and_then(|cache| cache.0.as_ref())
+        .map(|state| state.window)
+        .unwrap_or_default();
+    sync_native_menus_with_window_state(window, cx);
 }
 
 fn render_file_dropdown(can_export: bool, cx: &mut App) -> impl IntoElement {

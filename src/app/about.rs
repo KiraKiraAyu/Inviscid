@@ -10,6 +10,7 @@ use crate::updater::{UpdateManager, UpdateStatus};
 
 pub struct AboutWindow {
     focus_handle: FocusHandle,
+    _activation_subscription: Option<Subscription>,
 }
 
 impl Focusable for AboutWindow {
@@ -22,7 +23,20 @@ impl AboutWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
+            _activation_subscription: None,
         }
+    }
+
+    fn attach_window_observers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self._activation_subscription.is_some() {
+            return;
+        }
+        self._activation_subscription =
+            Some(cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    crate::app::sync_native_menus_with_window_state(Default::default(), cx);
+                }
+            }));
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -32,6 +46,7 @@ impl AboutWindow {
 
 impl Render for AboutWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.attach_window_observers(window, cx);
         let theme = cx.global::<ThemeManager>().theme();
         let config = cx.global::<AppConfig>();
         window.set_rem_size(px(config.ui_font_size));
@@ -129,6 +144,9 @@ impl Render for AboutWindow {
         div()
             .id("about_window")
             .key_context(crate::ui::key_context::ABOUT_WINDOW)
+            .on_action(|_: &crate::app::actions::MinimizeWindow, window, _| {
+                window.minimize_window();
+            })
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, _| {
                 if event.keystroke.key.eq_ignore_ascii_case("escape")
                     || event.keystroke.key.eq_ignore_ascii_case("enter")

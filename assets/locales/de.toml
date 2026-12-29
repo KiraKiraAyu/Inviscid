@@ -14,6 +14,15 @@ menu_theme = "Design"
 
 menu_about_inviscid = "Über Inviscid"
 menu_settings = "Einstellungen"
+menu_services = "Dienste"
+menu_hide_inviscid = "Inviscid ausblenden"
+menu_hide_others = "Andere ausblenden"
+menu_show_all = "Alle einblenden"
+
+menu_window = "Fenster"
+menu_minimize = "Im Dock ablegen"
+menu_zoom = "Zoomen"
+menu_toggle_full_screen = "Vollbild umschalten"
 
 menu_new_tab = "Neuer Tab"
 menu_new_window = "Neues Fenster"

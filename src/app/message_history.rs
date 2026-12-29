@@ -99,6 +99,7 @@ pub struct MessageHistoryWindow {
     canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     context_menu: Option<TextContextMenuState>,
     _store_task: Task<()>,
+    _activation_subscription: Option<Subscription>,
 }
 
 impl Focusable for MessageHistoryWindow {
@@ -147,7 +148,20 @@ impl MessageHistoryWindow {
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             context_menu: None,
             _store_task: store_task,
+            _activation_subscription: None,
         }
+    }
+
+    fn attach_window_observers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self._activation_subscription.is_some() {
+            return;
+        }
+        self._activation_subscription =
+            Some(cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    crate::app::sync_native_menus_with_window_state(Default::default(), cx);
+                }
+            }));
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -673,6 +687,7 @@ fn word_bounds_at(s: &str, offset: usize) -> (usize, usize) {
 
 impl Render for MessageHistoryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.attach_window_observers(window, cx);
         crate::ui::SmoothScrollController::continue_on_window(
             self,
             window,
@@ -758,11 +773,21 @@ impl Render for MessageHistoryWindow {
         });
         let win_entity = cx.entity().clone();
 
-        div()
+        crate::app::actions::attach_window_chrome_actions(div())
             .id("message_history_window")
             .debug_selector(|| "message_history_window".to_string())
             .key_context(crate::ui::key_context::MESSAGE_HISTORY_WINDOW)
             .track_focus(&self.focus_handle)
+            .on_action(
+                cx.listener(|this, _: &crate::editor::actions::CopyAction, _, cx| {
+                    this.copy_selection(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::editor::actions::SelectAll, _, cx| {
+                    this.select_all(cx);
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
                 let mods = &event.keystroke.modifiers;

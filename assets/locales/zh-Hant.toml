@@ -14,6 +14,15 @@ menu_theme = "主題"
 
 menu_about_inviscid = "關於 Inviscid"
 menu_settings = "設定"
+menu_services = "服務"
+menu_hide_inviscid = "隱藏 Inviscid"
+menu_hide_others = "隱藏其他"
+menu_show_all = "顯示全部"
+
+menu_window = "視窗"
+menu_minimize = "縮到最小"
+menu_zoom = "縮放"
+menu_toggle_full_screen = "切換全螢幕"
 
 menu_new_tab = "新增分頁"
 menu_new_window = "新增視窗"

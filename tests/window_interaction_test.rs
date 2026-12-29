@@ -62,6 +62,7 @@ fn titlebar_clicks_allow_native_drag_without_changing_focus() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn menus_switch_on_hover_without_editor_focus() {
     use gpui::{Modifiers, MouseMoveEvent};
@@ -101,6 +102,7 @@ fn menus_switch_on_hover_without_editor_focus() {
     assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn menu_commands_execute_without_editor_focus() {
     use gpui::Modifiers;
@@ -128,23 +130,28 @@ fn menu_commands_execute_without_editor_focus() {
 
 #[test]
 fn titlebar_menus_open_and_dismiss_before_editor_focus() {
-    use gpui::{Modifiers, point, px};
+    use gpui::Modifiers;
+    #[cfg(not(target_os = "macos"))]
+    use gpui::{point, px};
     use inviscid::app::ActiveMenu;
 
     let mut tcx = TestAppContext::single();
     init_test_globals(&mut tcx);
     let (app, cx) = tcx.add_window_view(|_, cx| InviscidWindow::new(cx));
     cx.run_until_parked();
-    let position = cx.debug_bounds("app_menu_hamburger_btn").unwrap().center();
-    cx.simulate_click(position, Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(
-        cx.update(|_, cx| app.read(cx).active_menu()),
-        Some(ActiveMenu::Inviscid)
-    );
-    cx.simulate_click(point(px(400.0), px(200.0)), Modifiers::default());
-    cx.run_until_parked();
-    assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let position = cx.debug_bounds("app_menu_hamburger_btn").unwrap().center();
+        cx.simulate_click(position, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).active_menu()),
+            Some(ActiveMenu::Inviscid)
+        );
+        cx.simulate_click(point(px(400.0), px(200.0)), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+    }
     let position = cx.debug_bounds("workspace_selector_btn").unwrap().center();
     cx.simulate_click(position, Modifiers::default());
     cx.run_until_parked();
@@ -157,6 +164,7 @@ fn titlebar_menus_open_and_dismiss_before_editor_focus() {
     assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn menu_redraws_preserve_editor_focus_and_edit_commands() {
     use gpui::{Modifiers, MouseMoveEvent};
@@ -809,7 +817,9 @@ fn test_zed_style_layout_persistence_across_restart_and_drag_resize() {
 
 #[test]
 fn file_menu_export_actions_respect_document_exportability_and_shortcuts() {
+    #[cfg(not(target_os = "macos"))]
     use gpui::Modifiers;
+    #[cfg(not(target_os = "macos"))]
     use inviscid::app::ActiveMenu;
     use inviscid::app::commands::{
         ExportTargetKind, can_export_active_document, prepare_active_export,
@@ -839,65 +849,75 @@ fn file_menu_export_actions_respect_document_exportability_and_shortcuts() {
     cx.run_until_parked();
 
     let assert_disabled_in_menu = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             assert!(!can_export_active_document(app.read(cx), cx));
             assert!(prepare_active_export(app.read(cx), ExportTargetKind::Html, cx).is_none());
             assert!(prepare_active_export(app.read(cx), ExportTargetKind::Pdf, cx).is_none());
+            assert!(!window.is_action_available(&ExportHtml, cx));
+            assert!(!window.is_action_available(&ExportPdf, cx));
+            #[cfg(not(target_os = "macos"))]
             app.update(cx, |app, cx| {
                 app.set_active_menu(Some(ActiveMenu::File), cx);
             });
         });
-        cx.run_until_parked();
-
-        for selector in ["menu_item_Export as HTML...", "menu_item_Export as PDF..."] {
-            let pos = cx.debug_bounds(selector).expect(selector).center();
-            cx.simulate_click(pos, Modifiers::default());
+        #[cfg(not(target_os = "macos"))]
+        {
             cx.run_until_parked();
-            assert_eq!(
-                cx.update(|_, cx| app.read(cx).active_menu()),
-                Some(ActiveMenu::File),
-                "{selector} must stay disabled (no click handler) when unexportable"
-            );
-        }
 
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+            for selector in ["menu_item_Export as HTML...", "menu_item_Export as PDF..."] {
+                let pos = cx.debug_bounds(selector).expect(selector).center();
+                cx.simulate_click(pos, Modifiers::default());
+                cx.run_until_parked();
+                assert_eq!(
+                    cx.update(|_, cx| app.read(cx).active_menu()),
+                    Some(ActiveMenu::File),
+                    "{selector} must stay disabled (no click handler) when unexportable"
+                );
+            }
+
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+        }
     };
 
     // 1. No active editor
     assert_disabled_in_menu(cx);
 
-    // 2. Shortcut and direct action dispatch while unexportable close the menu safely
-    cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.set_active_menu(Some(ActiveMenu::File), cx);
+    // 2. Unavailable export shortcuts and direct dispatch are ignored safely when unexportable
+    #[cfg(not(target_os = "macos"))]
+    {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.set_active_menu(Some(ActiveMenu::File), cx);
+            });
         });
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-shift-e");
-    cx.run_until_parked();
-    assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-shift-e");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).active_menu()),
+            Some(ActiveMenu::File)
+        );
 
-    cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.set_active_menu(Some(ActiveMenu::File), cx);
-        });
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-shift-p");
-    cx.run_until_parked();
-    assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+        cx.simulate_keystrokes("secondary-shift-p");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).active_menu()),
+            Some(ActiveMenu::File)
+        );
 
-    cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.set_active_menu(Some(ActiveMenu::File), cx);
-        });
-    });
-    cx.run_until_parked();
-    cx.dispatch_action(ExportHtml);
-    cx.run_until_parked();
-    assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+        cx.dispatch_action(ExportHtml);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| app.read(cx).active_menu()),
+            Some(ActiveMenu::File)
+        );
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+    }
 
     // 3. WorkspaceSearch active tab
     cx.update(|window, cx| {
@@ -971,9 +991,11 @@ fn file_menu_export_actions_respect_document_exportability_and_shortcuts() {
         ws.update(cx, |ws, cx| ws.open_file(md_path.clone(), cx));
     });
     cx.run_until_parked();
-    cx.update(|_, cx| {
+    cx.update(|window, cx| {
         let win = app.read(cx);
         assert!(can_export_active_document(win, cx));
+        assert!(window.is_action_available(&ExportHtml, cx));
+        assert!(window.is_action_available(&ExportPdf, cx));
         let html = prepare_active_export(win, ExportTargetKind::Html, cx).unwrap();
         assert_eq!(html.title, "notes");
         assert_eq!(html.default_file_name, "notes.html");
@@ -984,14 +1006,18 @@ fn file_menu_export_actions_respect_document_exportability_and_shortcuts() {
         assert_eq!(pdf.title, "notes");
         assert_eq!(pdf.default_file_name, "notes.pdf");
 
+        #[cfg(not(target_os = "macos"))]
         app.update(cx, |app, cx| {
             app.set_active_menu(Some(ActiveMenu::File), cx);
         });
     });
-    cx.run_until_parked();
+    #[cfg(not(target_os = "macos"))]
+    {
+        cx.run_until_parked();
 
-    assert!(cx.debug_bounds("menu_item_Export as HTML...").is_some());
-    assert!(cx.debug_bounds("menu_item_Export as PDF...").is_some());
+        assert!(cx.debug_bounds("menu_item_Export as HTML...").is_some());
+        assert!(cx.debug_bounds("menu_item_Export as PDF...").is_some());
+    }
 }
 
 #[test]
@@ -1060,6 +1086,7 @@ fn test_cli_single_file_open_does_not_overwrite_saved_workspace() {
     });
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn inviscid_menu_contains_exit_at_bottom_and_file_menu_omits_it() {
     use inviscid::app::ActiveMenu;
@@ -1189,5 +1216,300 @@ fn global_actions_work_without_open_windows() {
             1,
             "OpenAbout global handler should open window when none exist"
         );
+    });
+}
+
+#[test]
+fn native_menu_mode_repositions_workspace_button_and_equalizes_fullscreen_insets() {
+    use gpui::{Modifiers, px};
+    use inviscid::app::ActiveMenu;
+    use inviscid::ui::WindowTitleBar;
+
+    let mut tcx = TestAppContext::single();
+    init_test_globals(&mut tcx);
+    let (app, cx) = tcx.add_window_view(|_, cx| InviscidWindow::new(cx));
+
+    cx.update(|_, cx| {
+        let titlebar = app.read(cx).titlebar().clone();
+        titlebar.update(cx, |tb, cx| {
+            tb.set_use_native_menu_bar(true, cx);
+            tb.set_left_padding_override(Some(WindowTitleBar::left_padding_for(true, false)), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("app_menu_hamburger_btn").is_none(),
+        "hamburger menu button must be hidden in native menu bar mode"
+    );
+
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(ToggleMenu(ActiveMenu::Inviscid)), cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|_, cx| app.read(cx).active_menu().is_none()),
+        "text menus must not open in-window when native menu bar mode is active"
+    );
+
+    let windowed_ws = cx
+        .debug_bounds("workspace_selector_btn")
+        .expect("workspace selector bounds in macOS windowed mode");
+    assert_eq!(windowed_ws.origin.x, px(78.0));
+    assert_eq!(windowed_ws.origin.y, px(6.0));
+
+    cx.simulate_click(windowed_ws.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| app.read(cx).active_menu()),
+        Some(ActiveMenu::Workspace)
+    );
+    cx.simulate_click(windowed_ws.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| app.read(cx).active_menu().is_none()));
+
+    cx.update(|_, cx| {
+        let titlebar = app.read(cx).titlebar().clone();
+        titlebar.update(cx, |tb, cx| {
+            tb.set_left_padding_override(Some(WindowTitleBar::left_padding_for(true, true)), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let fullscreen_ws = cx
+        .debug_bounds("workspace_selector_btn")
+        .expect("workspace selector bounds in macOS fullscreen mode");
+    assert_eq!(fullscreen_ws.origin.x, px(6.0));
+    assert_eq!(fullscreen_ws.origin.y, px(6.0));
+    assert_eq!(
+        fullscreen_ws.origin.x, fullscreen_ws.origin.y,
+        "fullscreen workspace button left edge inset must equal top edge inset"
+    );
+}
+
+#[test]
+fn native_menus_migrate_all_menus_sync_state_and_memoize() {
+    use gpui::{OsAction, OwnedMenuItem, SystemMenuType};
+    use inviscid::app::NativeMenuWindowSnapshot;
+    use inviscid::editor::RenderMode;
+    use inviscid::i18n::{LanguagePreference, LocaleId, LocaleManager};
+
+    let mut tcx = TestAppContext::single();
+    init_test_globals(&mut tcx);
+
+    tcx.update(|cx| {
+        inviscid::app::actions::register_global_actions(cx);
+        cx.set_global(LocaleManager::new(
+            LanguagePreference::Locale(LocaleId::En),
+            None,
+        ));
+
+        let initial_snapshot = NativeMenuWindowSnapshot {
+            cur_render_mode: Some(RenderMode::LivePreview),
+            is_sidebar_visible: Some(true),
+            can_export: false,
+        };
+        assert!(inviscid::app::sync_native_menus_with_window_state(
+            initial_snapshot,
+            cx
+        ));
+        assert!(
+            !inviscid::app::sync_native_menus_with_window_state(initial_snapshot, cx),
+            "repeated sync with identical state must be a no-op"
+        );
+
+        let menus = cx.get_menus().expect("TestPlatform should record menus");
+        let top_names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
+        assert_eq!(
+            top_names,
+            vec!["Inviscid", "File", "Edit", "View", "Theme", "Window"]
+        );
+
+        // Inviscid menu: Services + Hide/HideOthers/ShowAll + trailing Separator/Quit
+        let app_menu = &menus[0];
+        assert!(app_menu.items.iter().any(|item| matches!(
+            item,
+            OwnedMenuItem::SystemMenu(os_menu) if os_menu.menu_type == SystemMenuType::Services
+        )));
+        for has_action in [
+            |a: &dyn gpui::Action| a.as_any().is::<Hide>(),
+            |a: &dyn gpui::Action| a.as_any().is::<HideOthers>(),
+            |a: &dyn gpui::Action| a.as_any().is::<ShowAll>(),
+        ] {
+            assert!(app_menu.items.iter().any(|item| matches!(
+                item,
+                OwnedMenuItem::Action { action, .. } if has_action(action.as_ref())
+            )));
+        }
+        assert!(matches!(
+            &app_menu.items[app_menu.items.len() - 2],
+            OwnedMenuItem::Separator
+        ));
+        assert!(matches!(
+            app_menu.items.last().unwrap(),
+            OwnedMenuItem::Action { action, .. } if action.as_any().is::<Quit>()
+        ));
+
+        // File menu: Export disabled when can_export is false
+        let file_menu = &menus[1];
+        for (name, is_expected) in [
+            ("Export as HTML...", true),
+            ("Export as PDF...", true),
+        ] {
+            assert!(file_menu.items.iter().any(|item| matches!(
+                item,
+                OwnedMenuItem::Action { name: n, disabled, .. } if n == name && *disabled == is_expected
+            )));
+        }
+
+        // Edit menu: OS actions + Find/Replace/Find in Files/Next/Prev
+        let edit_menu = &menus[2];
+        for expected in [
+            OsAction::Undo,
+            OsAction::Redo,
+            OsAction::Cut,
+            OsAction::Copy,
+            OsAction::Paste,
+            OsAction::SelectAll,
+        ] {
+            assert!(edit_menu.items.iter().any(|item| matches!(
+                item,
+                OwnedMenuItem::Action { os_action: Some(os), .. } if *os == expected
+            )));
+        }
+        for pred in [
+            |a: &dyn gpui::Action| a.as_any().is::<FindInDocument>(),
+            |a: &dyn gpui::Action| a.as_any().is::<ReplaceInDocument>(),
+            |a: &dyn gpui::Action| a.as_any().is::<FindInWorkspace>(),
+            |a: &dyn gpui::Action| a.as_any().is::<FindNext>(),
+            |a: &dyn gpui::Action| a.as_any().is::<FindPrevious>(),
+        ] {
+            assert!(edit_menu.items.iter().any(|item| matches!(
+                item,
+                OwnedMenuItem::Action { action, .. } if pred(action.as_ref())
+            )));
+        }
+
+        // View menu: checkmarks match snapshot
+        let view_menu = &menus[3];
+        assert!(view_menu.items.iter().any(|item| matches!(
+            item,
+            OwnedMenuItem::Action { action, checked: true, .. }
+                if action.as_any().is::<ToggleSidebar>()
+        )));
+        assert!(view_menu.items.iter().any(|item| matches!(
+            item,
+            OwnedMenuItem::Action { action, checked: true, .. }
+                if action.as_any().downcast_ref::<SetRenderMode>() == Some(&SetRenderMode(RenderMode::LivePreview))
+        )));
+        assert!(view_menu.items.iter().any(|item| matches!(
+            item,
+            OwnedMenuItem::Action { action, checked: false, .. }
+                if action.as_any().downcast_ref::<SetRenderMode>() == Some(&SetRenderMode(RenderMode::Source))
+        )));
+        assert!(view_menu.items.iter().any(|item| matches!(
+            item,
+            OwnedMenuItem::Action { action, checked: false, .. }
+                if action.as_any().is::<ToggleFpsDisplay>()
+        )));
+
+        // Theme menu: all themes listed, only active theme checked
+        let theme_menu = &menus[4];
+        let theme_count = cx.global::<ThemeManager>().list_themes().len();
+        assert_eq!(theme_menu.items.len(), theme_count);
+        let checked_themes: Vec<&str> = theme_menu
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                OwnedMenuItem::Action {
+                    name,
+                    checked: true,
+                    ..
+                } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checked_themes, vec!["Dracula"]);
+
+        // Window menu: Minimize, Zoom, ToggleFullScreen
+        let window_menu = &menus[5];
+        for pred in [
+            |a: &dyn gpui::Action| a.as_any().is::<MinimizeWindow>(),
+            |a: &dyn gpui::Action| a.as_any().is::<ZoomWindow>(),
+            |a: &dyn gpui::Action| a.as_any().is::<ToggleFullScreen>(),
+        ] {
+            assert!(window_menu.items.iter().any(|item| matches!(
+                item,
+                OwnedMenuItem::Action { action, .. } if pred(action.as_ref())
+            )));
+        }
+
+        // Dispatching SelectTheme switches global theme and rebuilds checked state
+        cx.dispatch_action(&SelectTheme("Nord".to_string()));
+        assert_eq!(cx.global::<ThemeManager>().theme().name, "Nord");
+        let menus_after = cx.get_menus().unwrap();
+        let checked_after: Vec<&str> = menus_after[4]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                OwnedMenuItem::Action {
+                    name,
+                    checked: true,
+                    ..
+                } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checked_after, vec!["Nord"]);
+
+        // Updating window snapshot triggers rebuild and reflects can_export / Source mode
+        let updated_snapshot = NativeMenuWindowSnapshot {
+            cur_render_mode: Some(RenderMode::Source),
+            is_sidebar_visible: Some(false),
+            can_export: true,
+        };
+        assert!(inviscid::app::sync_native_menus_with_window_state(
+            updated_snapshot,
+            cx
+        ));
+        let menus_updated = cx.get_menus().unwrap();
+        assert!(menus_updated[1].items.iter().any(|item| matches!(
+            item,
+            OwnedMenuItem::Action { name, disabled: false, .. } if name == "Export as HTML..."
+        )));
+        assert!(menus_updated[3].items.iter().any(|item| matches!(
+            item,
+            OwnedMenuItem::Action { action, checked: true, .. }
+                if action.as_any().downcast_ref::<SetRenderMode>() == Some(&SetRenderMode(RenderMode::Source))
+        )));
+
+        // Keymap rebuild bumps generation and forces menu resync
+        let cfg = cx.global::<AppConfig>().clone();
+        inviscid::app::actions::apply_configured_keys(&cfg, cx);
+        assert!(inviscid::app::sync_native_menus_with_window_state(
+            updated_snapshot,
+            cx
+        ));
+    });
+
+    // Export action availability tracks active editor readiness (drives AppKit validateMenuItem:)
+    let (app, cx) = tcx.add_window_view(|_, cx| InviscidWindow::new(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(!window.is_action_available(&ExportHtml, cx));
+        assert!(!window.is_action_available(&ExportPdf, cx));
+        assert!(window.is_action_available(&MinimizeWindow, cx));
+        assert!(window.is_action_available(&ZoomWindow, cx));
+        assert!(window.is_action_available(&ToggleFullScreen, cx));
+    });
+
+    cx.update(|_, cx| {
+        let workspace = app.read(cx).workspace().clone();
+        workspace.update(cx, |ws, cx| ws.new_tab(cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(window.is_action_available(&ExportHtml, cx));
+        assert!(window.is_action_available(&ExportPdf, cx));
     });
 }

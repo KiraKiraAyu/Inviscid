@@ -75,11 +75,7 @@ impl SettingsWindow {
         SelectableRow::new(ElementId::Name(format!("theme_choice_{}", name).into()))
             .selected(is_active)
             .on_click(cx.listener(move |_, _, _, cx| {
-                cx.update_global::<ThemeManager, _>(|tm, _| {
-                    tm.switch_to(&chosen);
-                });
-                let picked = chosen.clone();
-                update_config_all_windows(cx, move |cfg| cfg.theme = picked);
+                crate::app::commands::switch_theme_global(&chosen, cx);
             }))
             .leading(
                 div()
@@ -214,7 +210,8 @@ impl SettingsWindow {
                 .child(
                     Switch::new("toggle_show_fps", show_fps).on_click(cx.listener(
                         |_, _, _, cx| {
-                            update_config_all_windows(cx, |cfg| cfg.show_fps = !cfg.show_fps)
+                            update_config_all_windows(cx, |cfg| cfg.show_fps = !cfg.show_fps);
+                            crate::app::sync_native_menus(cx);
                         },
                     )),
                 ),

@@ -14,6 +14,15 @@ menu_theme = "テーマ"
 
 menu_about_inviscid = "Inviscid について"
 menu_settings = "設定"
+menu_services = "サービス"
+menu_hide_inviscid = "Inviscid を隠す"
+menu_hide_others = "ほかを隠す"
+menu_show_all = "すべてを表示"
+
+menu_window = "ウインドウ"
+menu_minimize = "しまう"
+menu_zoom = "拡大／縮小"
+menu_toggle_full_screen = "フルスクリーンを切り替え"
 
 menu_new_tab = "新しいタブ"
 menu_new_window = "新しいウィンドウ"

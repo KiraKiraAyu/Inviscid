@@ -106,6 +106,16 @@ define_messages! {
     // Inviscid Menu
     MenuAboutInviscid => "menu_about_inviscid",
     MenuSettings => "menu_settings",
+    MenuServices => "menu_services",
+    MenuHideInviscid => "menu_hide_inviscid",
+    MenuHideOthers => "menu_hide_others",
+    MenuShowAll => "menu_show_all",
+
+    // Window Menu
+    MenuWindow => "menu_window",
+    MenuMinimize => "menu_minimize",
+    MenuZoom => "menu_zoom",
+    MenuToggleFullScreen => "menu_toggle_full_screen",
 
     // File Menu
     MenuNewTab => "menu_new_tab",

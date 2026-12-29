@@ -14,6 +14,15 @@ menu_theme = "Тема"
 
 menu_about_inviscid = "О программе Inviscid"
 menu_settings = "Настройки"
+menu_services = "Службы"
+menu_hide_inviscid = "Скрыть Inviscid"
+menu_hide_others = "Скрыть остальные"
+menu_show_all = "Показать все"
+
+menu_window = "Окно"
+menu_minimize = "Свернуть"
+menu_zoom = "Изменить масштаб"
+menu_toggle_full_screen = "Полноэкранный режим"
 
 menu_new_tab = "Новая вкладка"
 menu_new_window = "Новое окно"

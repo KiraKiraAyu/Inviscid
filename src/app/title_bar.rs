@@ -23,6 +23,8 @@ impl EventEmitter<TitleBarEvent> for TitleBar {}
 pub struct TitleBar {
     active_menu: Option<ActiveMenu>,
     workspace: Entity<Workspace>,
+    use_native_menu_bar: bool,
+    left_padding_override: Option<Pixels>,
 }
 
 fn render_capsule_half_button(
@@ -84,10 +86,36 @@ impl TitleBar {
         Self {
             active_menu: None,
             workspace,
+            use_native_menu_bar: crate::platform::uses_native_menu_bar(),
+            left_padding_override: None,
+        }
+    }
+
+    pub fn uses_native_menu_bar(&self) -> bool {
+        self.use_native_menu_bar
+    }
+
+    pub fn set_use_native_menu_bar(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.use_native_menu_bar != enabled {
+            self.use_native_menu_bar = enabled;
+            if enabled && self.active_menu.is_some_and(ActiveMenu::is_text_menu) {
+                self.close_menu(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn set_left_padding_override(&mut self, padding: Option<Pixels>, cx: &mut Context<Self>) {
+        if self.left_padding_override != padding {
+            self.left_padding_override = padding;
+            cx.notify();
         }
     }
 
     pub fn set_active_menu(&mut self, menu: Option<ActiveMenu>, cx: &mut Context<Self>) {
+        if self.use_native_menu_bar && menu.is_some_and(ActiveMenu::is_text_menu) {
+            return;
+        }
         if self.active_menu != menu {
             if let Some(prev) = self.active_menu {
                 prev.on_close(cx);
@@ -104,6 +132,81 @@ impl TitleBar {
 
     pub fn notify_workspace_updated(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+    }
+
+    fn render_workspace_selector(
+        &self,
+        has_workspace: bool,
+        workspace_name: SharedString,
+        is_workspace_menu_active: bool,
+        theme: &crate::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .id("workspace_selector_btn")
+            .debug_selector(|| "workspace_selector_btn".into())
+            .h(ControlHeight::MD)
+            .px(Spacing::MDS)
+            .rounded(Radius::FULL)
+            .cursor_pointer()
+            .bg(if is_workspace_menu_active {
+                theme.btn_hover
+            } else {
+                theme.text_primary.opacity(0.05)
+            })
+            .hover(|s| s.bg(theme.btn_hover))
+            .active(|s| s.bg(theme.btn_active))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if is_workspace_menu_active {
+                    window.dispatch_action(crate::app::actions::CloseMenu.boxed_clone(), cx);
+                } else {
+                    window.dispatch_action(OpenMenu(ActiveMenu::Workspace).boxed_clone(), cx);
+                }
+            })
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(Spacing::XS)
+            .when(has_workspace, |this| {
+                this.child(
+                    Icon::new(IconName::Folder)
+                        .size(IconSize::Small)
+                        .color(theme.text_accent),
+                )
+            })
+            .child(
+                div()
+                    .text_size(FontSize::SM)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_primary)
+                    .child(workspace_name),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(IconSize::Indicator)
+                    .color(theme.text_secondary),
+            )
+            .when(is_workspace_menu_active, |this| {
+                let titlebar = cx.entity().clone();
+                let workspace = self.workspace.clone();
+                let current_root_dir = workspace.read(cx).root_dir().map(|p| p.to_path_buf());
+                this.child(deferred(crate::app::menu::render_workspace_dropdown(
+                    current_root_dir.as_deref(),
+                    move |ws_state, window, cx| {
+                        titlebar.update(cx, |tb, cx| tb.close_menu(cx));
+                        let wb = crate::config::WindowLayoutState::from_window(window, cx);
+                        crate::app::commands::sync_workspace_state_to_config(&workspace, wb, cx);
+                        workspace.update(cx, |ws, cx| {
+                            ws.restore_from_state(ws_state, cx);
+                            let focus_handle = ws.focus_handle(cx);
+                            window.focus(&focus_handle, cx);
+                        });
+                    },
+                    cx,
+                )))
+            })
+            .into_any_element()
     }
 
     fn render_update_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -323,7 +426,15 @@ impl Render for TitleBar {
             .items_center()
             .gap(Spacing::SMD)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(if is_menu_expanded {
+            .child(if self.use_native_menu_bar {
+                self.render_workspace_selector(
+                    has_workspace,
+                    workspace_name.into(),
+                    is_workspace_menu_active,
+                    &theme,
+                    cx,
+                )
+            } else if is_menu_expanded {
                 div()
                     .flex()
                     .flex_row()
@@ -391,87 +502,20 @@ impl Render for TitleBar {
                                     .color(theme.text_secondary),
                             ),
                     )
-                    .child(
-                        div()
-                            .relative()
-                            .id("workspace_selector_btn")
-                            .debug_selector(|| "workspace_selector_btn".into())
-                            .h(ControlHeight::MD)
-                            .px(Spacing::MDS)
-                            .rounded(Radius::FULL)
-                            .cursor_pointer()
-                            .bg(if is_workspace_menu_active {
-                                theme.btn_hover
-                            } else {
-                                theme.text_primary.opacity(0.05)
-                            })
-                            .hover(|s| s.bg(theme.btn_hover))
-                            .active(|s| s.bg(theme.btn_active))
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                if is_workspace_menu_active {
-                                    window.dispatch_action(
-                                        crate::app::actions::CloseMenu.boxed_clone(),
-                                        cx,
-                                    );
-                                } else {
-                                    window.dispatch_action(
-                                        OpenMenu(ActiveMenu::Workspace).boxed_clone(),
-                                        cx,
-                                    );
-                                }
-                            })
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(Spacing::XS)
-                            .when(has_workspace, |this| {
-                                this.child(
-                                    Icon::new(IconName::Folder)
-                                        .size(IconSize::Small)
-                                        .color(theme.text_accent),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_size(FontSize::SM)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text_primary)
-                                    .child(workspace_name.clone()),
-                            )
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(IconSize::Indicator)
-                                    .color(theme.text_secondary),
-                            )
-                            .when(is_workspace_menu_active, |this| {
-                                let titlebar = cx.entity().clone();
-                                let workspace = self.workspace.clone();
-                                let current_root_dir =
-                                    workspace.read(cx).root_dir().map(|p| p.to_path_buf());
-                                this.child(deferred(crate::app::menu::render_workspace_dropdown(
-                                    current_root_dir.as_deref(),
-                                    move |ws_state, window, cx| {
-                                        titlebar.update(cx, |tb, cx| tb.close_menu(cx));
-                                        let wb = crate::config::WindowLayoutState::from_window(
-                                            window, cx,
-                                        );
-                                        crate::app::commands::sync_workspace_state_to_config(
-                                            &workspace, wb, cx,
-                                        );
-                                        workspace.update(cx, |ws, cx| {
-                                            ws.restore_from_state(ws_state, cx);
-                                            let focus_handle = ws.focus_handle(cx);
-                                            window.focus(&focus_handle, cx);
-                                        });
-                                    },
-                                    cx,
-                                )))
-                            }),
-                    )
+                    .child(self.render_workspace_selector(
+                        has_workspace,
+                        workspace_name.into(),
+                        is_workspace_menu_active,
+                        &theme,
+                        cx,
+                    ))
                     .into_any_element()
             });
 
         let mut titlebar = WindowTitleBar::new().left(left_group);
+        if let Some(padding) = self.left_padding_override {
+            titlebar = titlebar.left_padding(padding);
+        }
         if let Some(update_controls) = self.render_update_controls(cx) {
             titlebar = titlebar.right(update_controls);
         }

@@ -14,6 +14,15 @@ menu_theme = "Tema"
 
 menu_about_inviscid = "Sobre o Inviscid"
 menu_settings = "Configurações"
+menu_services = "Serviços"
+menu_hide_inviscid = "Ocultar Inviscid"
+menu_hide_others = "Ocultar Outros"
+menu_show_all = "Mostrar Tudo"
+
+menu_window = "Janela"
+menu_minimize = "Minimizar"
+menu_zoom = "Ampliar/Reduzir"
+menu_toggle_full_screen = "Alternar Tela Cheia"
 
 menu_new_tab = "Nova aba"
 menu_new_window = "Nova janela"

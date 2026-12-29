@@ -24,7 +24,9 @@ pub mod workspace;
 
 pub use about::AboutWindow;
 pub(crate) use image_cache::{BoundedImageCache, bounded_image_cache};
-pub use menu::{ActiveMenu, sync_native_menus};
+pub use menu::{
+    ActiveMenu, NativeMenuWindowSnapshot, sync_native_menus, sync_native_menus_with_window_state,
+};
 pub use message_history::MessageHistoryWindow;
 pub(crate) use outline_panel::{OutlinePanel, OutlinePanelEvent};
 pub use project_panel::ProjectPanel;
@@ -178,6 +180,8 @@ impl InviscidWindow {
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.refresh_window_bounds_in_memory(window, cx);
+                let snapshot = this.native_menu_window_snapshot(cx);
+                menu::sync_native_menus_with_window_state(snapshot, cx);
             }
         });
         self._window_subscriptions.push(bounds_sub);
@@ -246,11 +250,27 @@ impl InviscidWindow {
         commands::sync_workspace_to_global_sync(self, cx);
     }
 
+    pub(crate) fn native_menu_window_snapshot(&self, cx: &App) -> NativeMenuWindowSnapshot {
+        let workspace = self.workspace.read(cx);
+        NativeMenuWindowSnapshot {
+            cur_render_mode: workspace
+                .active_editor()
+                .map(|editor| editor.read(cx).render_mode()),
+            is_sidebar_visible: Some(workspace.sidebar_visible()),
+            can_export: commands::can_export_active_document(self, cx),
+        }
+    }
+
     pub fn active_menu(&self) -> Option<ActiveMenu> {
         self.active_menu
     }
 
     pub fn set_active_menu(&mut self, menu: Option<ActiveMenu>, cx: &mut Context<Self>) {
+        if self.titlebar.read(cx).uses_native_menu_bar()
+            && menu.is_some_and(ActiveMenu::is_text_menu)
+        {
+            return;
+        }
         if self.active_menu != menu {
             if let Some(prev) = self.active_menu {
                 prev.on_close(cx);
@@ -357,6 +377,13 @@ impl Render for InviscidWindow {
             crate::ui::key_context::APP
         };
 
+        let menu_snapshot = self.native_menu_window_snapshot(cx);
+        if window.is_window_active() && menu::needs_native_menu_sync(menu_snapshot, cx) {
+            cx.defer(move |cx| {
+                menu::sync_native_menus_with_window_state(menu_snapshot, cx);
+            });
+        }
+
         window.set_rem_size(px(ui_font_size));
 
         actions::attach_app_actions(
@@ -373,6 +400,7 @@ impl Render for InviscidWindow {
                 .child(self.titlebar.clone())
                 .child(self.workspace.clone())
                 .children(changelog_modal),
+            menu_snapshot.can_export,
             cx,
         )
     }
@@ -383,6 +411,7 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
+    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn menu_commands_work_while_document_is_loading(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -436,6 +465,7 @@ mod tests {
         });
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn fps_counter_toggles_via_view_menu_and_shortcut(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -629,6 +659,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn message_history_opens_from_view_menu(cx: &mut TestAppContext) {
         cx.update(|cx| {

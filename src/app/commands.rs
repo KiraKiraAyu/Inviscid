@@ -674,6 +674,23 @@ pub struct SettingsWindowState {
 
 impl gpui::Global for SettingsWindowState {}
 
+pub fn settings_window_options(title: String, bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(crate::ui::WindowTitleBar::traffic_light_position()),
+        }),
+        window_decorations: Some(WindowDecorations::Client),
+        window_min_size: Some(size(px(600.0), px(400.0))),
+        is_movable: true,
+        focus: false,
+        show: false,
+        ..Default::default()
+    }
+}
+
 pub fn open_settings_window(cx: &mut App) {
     let settings_title = cx.t(TextKey::SettingsTitle).to_string();
     open_singleton_window::<SettingsWindowState, crate::app::settings::SettingsWindow>(
@@ -681,20 +698,7 @@ pub fn open_settings_window(cx: &mut App) {
         |state| &mut state.handle,
         |state| &mut state.opening,
         size(px(800.0), px(560.0)),
-        move |bounds| WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(settings_title.into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_decorations: Some(WindowDecorations::Client),
-            window_min_size: Some(size(px(600.0), px(400.0))),
-            is_movable: true,
-            focus: false,
-            show: false,
-            ..Default::default()
-        },
+        move |bounds| settings_window_options(settings_title, bounds),
         crate::app::settings::SettingsWindow::new,
     );
 }
@@ -850,6 +854,7 @@ pub fn toggle_fps_display(app: &mut InviscidWindow, cx: &mut Context<InviscidWin
     cfg.show_fps = !cfg.show_fps;
     cfg.persist_preferences_async(cx.background_executor());
     cx.set_global(cfg);
+    crate::app::sync_native_menus(cx);
     cx.refresh_windows();
     cx.notify();
 }
@@ -921,6 +926,7 @@ pub fn switch_theme_global(name: &str, cx: &mut App) {
         });
         cx.global::<AppConfig>()
             .persist_preferences_async(cx.background_executor());
+        crate::app::sync_native_menus(cx);
         cx.refresh_windows();
     }
 }
@@ -1107,6 +1113,7 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
+    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn menu_disables_export_items_while_editor_is_loading(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -1146,5 +1153,41 @@ mod tests {
                 "{selector} must remain disabled while loading"
             );
         }
+    }
+
+    #[test]
+    fn settings_window_options_centers_macos_traffic_lights() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(560.0)));
+        let options = settings_window_options("Settings".to_string(), bounds);
+        assert_eq!(
+            options.titlebar.unwrap().traffic_light_position,
+            Some(crate::ui::WindowTitleBar::traffic_light_position())
+        );
+    }
+
+    #[gpui::test]
+    fn export_actions_unavailable_while_editor_is_loading(cx: &mut TestAppContext) {
+        use crate::app::actions::{ExportHtml, ExportPdf};
+
+        cx.update(|cx| {
+            let config = AppConfig::default();
+            cx.set_global(ThemeManager::from_config(&config));
+            crate::app::actions::bind_default_bindings(cx);
+            cx.set_global(config);
+        });
+        let (app, cx) = cx.add_window_view(|_, cx| InviscidWindow::new(cx));
+        cx.update(|_, cx| {
+            let workspace = app.read(cx).workspace().clone();
+            workspace.update(cx, |workspace, cx| workspace.new_tab(cx));
+            let editor = workspace.read(cx).active_editor().unwrap().clone();
+            editor.update(cx, |editor, cx| {
+                editor.begin_loading("loading.md".into(), cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!window.is_action_available(&ExportHtml, cx));
+            assert!(!window.is_action_available(&ExportPdf, cx));
+        });
     }
 }

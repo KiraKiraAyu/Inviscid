@@ -58,6 +58,9 @@ fn main() {
             if let Some(config) = cx.try_global::<AppConfig>() {
                 config.save_session();
             }
+            if cx.active_window().is_none() {
+                app::sync_native_menus_with_window_state(Default::default(), cx);
+            }
         })
         .detach();
 

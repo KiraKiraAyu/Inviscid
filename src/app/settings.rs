@@ -44,6 +44,7 @@ pub struct SettingsWindow {
     _field_subscriptions: Vec<Subscription>,
     scroll_handle: ScrollHandle,
     content_scroll: crate::ui::SmoothScrollController,
+    _activation_subscription: Option<Subscription>,
 }
 
 impl Focusable for SettingsWindow {
@@ -122,7 +123,20 @@ impl SettingsWindow {
             _field_subscriptions: vec![grammar_sub, asset_sub],
             scroll_handle: ScrollHandle::new(),
             content_scroll: crate::ui::SmoothScrollController::vertical(),
+            _activation_subscription: None,
         }
+    }
+
+    fn attach_window_observers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self._activation_subscription.is_some() {
+            return;
+        }
+        self._activation_subscription =
+            Some(cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    crate::app::sync_native_menus_with_window_state(Default::default(), cx);
+                }
+            }));
     }
 
     pub(crate) fn flush_setting_inputs(&mut self, cx: &mut Context<Self>) {
@@ -252,6 +266,7 @@ impl SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.attach_window_observers(window, cx);
         crate::ui::SmoothScrollController::continue_on_window(
             self,
             window,
@@ -287,7 +302,7 @@ impl Render for SettingsWindow {
             Self::scroll_access,
         );
 
-        div()
+        crate::app::actions::attach_window_chrome_actions(div())
             .key_context(crate::ui::key_context::SETTINGS_WINDOW)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match &this.active_input {

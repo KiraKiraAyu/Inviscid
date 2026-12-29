@@ -1,4 +1,4 @@
-use gpui::{AsyncApp, Hsla, Pixels, Window, px};
+use gpui::{AsyncApp, Hsla, Pixels, Window};
 use std::path::Path;
 
 #[cfg(target_os = "windows")]
@@ -349,16 +349,14 @@ pub fn should_render_client_window_controls() -> bool {
     }
 }
 
+/// Returns whether the platform uses a system-native top menu bar (e.g. macOS).
+pub fn uses_native_menu_bar() -> bool {
+    cfg!(target_os = "macos")
+}
+
 /// Returns the left padding required for the titlebar to avoid overlapping platform controls.
-pub fn titlebar_left_padding() -> Pixels {
-    #[cfg(target_os = "macos")]
-    {
-        px(78.0)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        px(6.0)
-    }
+pub fn titlebar_left_padding(is_fullscreen: bool) -> Pixels {
+    crate::ui::WindowTitleBar::left_padding_for(cfg!(target_os = "macos"), is_fullscreen)
 }
 
 /// Returns the platform-native monospace font family name.
@@ -590,31 +588,40 @@ pub fn caption_button_icon(kind: CaptionButtonKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::px;
 
     #[test]
     fn test_platform_window_controls_capabilities() {
         let should_render = should_render_client_window_controls();
-        let left_padding = titlebar_left_padding();
+        let native_menus = uses_native_menu_bar();
+        let left_padding_windowed = titlebar_left_padding(false);
+        let left_padding_fullscreen = titlebar_left_padding(true);
         let font = window_controls_font();
 
         #[cfg(target_os = "windows")]
         {
             assert!(should_render);
-            assert_eq!(left_padding, px(6.0));
+            assert!(!native_menus);
+            assert_eq!(left_padding_windowed, px(6.0));
+            assert_eq!(left_padding_fullscreen, px(6.0));
             assert!(font == "Segoe Fluent Icons" || font == "Segoe MDL2 Assets");
         }
 
         #[cfg(target_os = "macos")]
         {
             assert!(!should_render);
-            assert_eq!(left_padding, px(78.0));
+            assert!(native_menus);
+            assert_eq!(left_padding_windowed, px(78.0));
+            assert_eq!(left_padding_fullscreen, px(6.0));
             assert_eq!(font, "sans-serif");
         }
 
         #[cfg(target_os = "linux")]
         {
             assert!(should_render);
-            assert_eq!(left_padding, px(6.0));
+            assert!(!native_menus);
+            assert_eq!(left_padding_windowed, px(6.0));
+            assert_eq!(left_padding_fullscreen, px(6.0));
             assert_eq!(font, "sans-serif");
         }
     }

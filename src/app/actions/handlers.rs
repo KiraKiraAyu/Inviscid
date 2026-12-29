@@ -15,6 +15,21 @@ pub fn register_global_actions(cx: &mut gpui::App) {
     cx.on_action(|_: &OpenAbout, cx| commands::open_about_window(cx));
     cx.on_action(|_: &CheckForUpdates, cx| commands::check_for_updates(cx));
     cx.on_action(|_: &OpenSettings, cx| commands::open_settings_window(cx));
+    cx.on_action(|_: &OpenMessageHistory, cx| commands::open_message_history_window(cx));
+    cx.on_action(|action: &SelectTheme, cx| commands::switch_theme_global(&action.0, cx));
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+}
+
+/// Attaches standard window chrome actions (minimize, zoom, fullscreen) to a window root element.
+///
+/// Kept on individual windows rather than global handlers so AppKit's `validateMenuItem:` disables
+/// them automatically when no window is open.
+pub fn attach_window_chrome_actions<E: InteractiveElement>(el: E) -> E {
+    el.on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
+        .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
+        .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
 }
 
 /// Binds every app-level action on the root element.
@@ -23,41 +38,46 @@ pub fn register_global_actions(cx: &mut gpui::App) {
 /// action registered deeper (on the `Workspace` or `TitleBar` element) would silently stop
 /// working whenever focus sits outside that subtree. Edit actions are the exception. They
 /// belong to the focused editor and are bound there (`editor::keymap`) and on `InlineInput`.
-pub fn attach_app_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
+///
+/// `ExportHtml` and `ExportPdf` are only attached while `can_export` is true so AppKit's
+/// `validateMenuItem:` (which queries `is_action_available`) reflects export eligibility in the
+/// native menu bar.
+pub fn attach_app_actions(div: Div, can_export: bool, cx: &mut Context<InviscidWindow>) -> Div {
     div.map(|div| attach_window_actions(div, cx))
-        .map(|div| attach_workspace_actions(div, cx))
+        .map(|div| attach_workspace_actions(div, can_export, cx))
         .map(|div| attach_menu_actions(div, cx))
         .map(|div| attach_view_actions(div, cx))
 }
 
 fn attach_window_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
-    div.on_action(cx.listener(|this, _: &NewWindow, _, cx| {
-        this.defer_after_menu_close(cx, |_this, cx| commands::new_window(cx));
-    }))
-    .on_action(
-        cx.listener(|this, action: &OpenWorkspaceInNewWindow, _, cx| {
-            let state = action.0.clone();
-            this.defer_after_menu_close(cx, move |_this, cx| {
-                commands::open_workspace_in_new_window(state, cx);
-            });
-        }),
-    )
-    .on_action(cx.listener(|this, _: &OpenAbout, _, cx| {
-        this.defer_after_menu_close(cx, |_this, cx| commands::open_about_window(cx));
-    }))
-    .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
-        this.defer_after_menu_close(cx, |_this, cx| commands::check_for_updates(cx));
-    }))
-    .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-        this.defer_after_menu_close(cx, |_this, cx| commands::open_settings_window(cx));
-    }))
-    .on_action(cx.listener(|this, _: &OpenMessageHistory, _, cx| {
-        this.defer_after_menu_close(cx, |_this, cx| commands::open_message_history_window(cx));
-    }))
-    .on_action(cx.listener(|_, _: &Quit, _, cx| commands::quit(cx)))
+    attach_window_chrome_actions(div)
+        .on_action(cx.listener(|this, _: &NewWindow, _, cx| {
+            this.defer_after_menu_close(cx, |_this, cx| commands::new_window(cx));
+        }))
+        .on_action(
+            cx.listener(|this, action: &OpenWorkspaceInNewWindow, _, cx| {
+                let state = action.0.clone();
+                this.defer_after_menu_close(cx, move |_this, cx| {
+                    commands::open_workspace_in_new_window(state, cx);
+                });
+            }),
+        )
+        .on_action(cx.listener(|this, _: &OpenAbout, _, cx| {
+            this.defer_after_menu_close(cx, |_this, cx| commands::open_about_window(cx));
+        }))
+        .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
+            this.defer_after_menu_close(cx, |_this, cx| commands::check_for_updates(cx));
+        }))
+        .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+            this.defer_after_menu_close(cx, |_this, cx| commands::open_settings_window(cx));
+        }))
+        .on_action(cx.listener(|this, _: &OpenMessageHistory, _, cx| {
+            this.defer_after_menu_close(cx, |_this, cx| commands::open_message_history_window(cx));
+        }))
+        .on_action(cx.listener(|_, _: &Quit, _, cx| commands::quit(cx)))
 }
 
-fn attach_workspace_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
+fn attach_workspace_actions(div: Div, can_export: bool, cx: &mut Context<InviscidWindow>) -> Div {
     div.on_action(cx.listener(|this, _: &NewTab, window, cx| {
         commands::new_tab(this, window, cx);
     }))
@@ -77,8 +97,12 @@ fn attach_workspace_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
     .on_action(cx.listener(|this, _: &OpenFolder, _, cx| commands::open_folder_prompt(this, cx)))
     .on_action(cx.listener(|this, _: &SaveFile, _, cx| commands::save_file(this, cx)))
     .on_action(cx.listener(|this, _: &SaveFileAs, _, cx| commands::save_file_as_prompt(this, cx)))
-    .on_action(cx.listener(|this, _: &ExportHtml, _, cx| commands::export_html_prompt(this, cx)))
-    .on_action(cx.listener(|this, _: &ExportPdf, _, cx| commands::export_pdf_prompt(this, cx)))
+    .when(can_export, |div| {
+        div.on_action(
+            cx.listener(|this, _: &ExportHtml, _, cx| commands::export_html_prompt(this, cx)),
+        )
+        .on_action(cx.listener(|this, _: &ExportPdf, _, cx| commands::export_pdf_prompt(this, cx)))
+    })
     .on_action(cx.listener(|this, _: &ReloadFile, _, cx| commands::reload_file(this, cx)))
     .on_action(cx.listener(|this, _: &KeepLocalChanges, _, cx| {
         commands::keep_local_changes(this, cx);

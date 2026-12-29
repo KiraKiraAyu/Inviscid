@@ -10,6 +10,18 @@ use gpui::App;
 /// but are not offered for rebinding in the settings UI.
 pub const EDITOR_CATEGORY: &str = "Editor";
 
+/// Category for OS-standard window/application keys (e.g. macOS Hide, Minimize, Full Screen).
+/// Bound from this table so they stay out of the rebindable settings UI.
+pub const SYSTEM_CATEGORY: &str = "System";
+
+/// Monotonic counter bumped whenever the live keymap is rebuilt.
+static KEYMAP_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Returns the current keymap generation for memoizing derived UI such as native menus.
+pub fn keymap_generation() -> u64 {
+    KEYMAP_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Category for the project panel's file-tree commands. Unlike [`EDITOR_CATEGORY`] these are
 /// offered for rebinding in the settings UI.
 pub const PROJECT_PANEL_CATEGORY: &str = "Project Panel";
@@ -131,6 +143,7 @@ const EDITOR_PANE: Option<&str> = Some(key_context::EDITOR_PANE);
 const FIND_ACTIVE: Option<&str> = Some(key_context::FIND_ACTIVE);
 const FIND_BAR: Option<&str> = Some(key_context::FIND_BAR);
 const SEARCH_PANEL: Option<&str> = Some(key_context::SEARCH_PANEL);
+const ANY_WINDOW: Option<&str> = Some(key_context::ANY_WINDOW);
 
 use Platform::{All, Macos, NonMacos};
 
@@ -166,7 +179,8 @@ define_keybindings!(
     (PasteAction, "Paste", "Edit", Some(TextKey::ActionPaste), Some(TextKey::KeybindingCategoryEdit), &["secondary-v"], EDITOR_OR_INLINE, All),
     (SelectAll, "Select All", "Edit", Some(TextKey::ActionSelectAll), Some(TextKey::KeybindingCategoryEdit), &["secondary-a"], EDITOR_OR_INLINE, All),
     (FindInDocument, "Find", "Edit", Some(TextKey::ActionFindInDocument), Some(TextKey::KeybindingCategoryEdit), &["secondary-f"], EDITOR_PANE, All),
-    (ReplaceInDocument, "Replace in Document", "Edit", Some(TextKey::ActionReplaceInDocument), Some(TextKey::KeybindingCategoryEdit), &["secondary-h"], EDITOR_PANE, All),
+    (ReplaceInDocument, "Replace in Document", "Edit", Some(TextKey::ActionReplaceInDocument), Some(TextKey::KeybindingCategoryEdit), &["secondary-h"], EDITOR_PANE, NonMacos),
+    (ReplaceInDocument, "Replace in Document", "Edit", Some(TextKey::ActionReplaceInDocument), Some(TextKey::KeybindingCategoryEdit), &["cmd-alt-f"], EDITOR_PANE, Macos),
     (FindInWorkspace, "Find in Files", "Edit", Some(TextKey::ActionFindInWorkspace), Some(TextKey::KeybindingCategoryEdit), &["secondary-shift-f"], APP, All),
     (CloseSearchPanel, "Close Search Panel", "Edit", Some(TextKey::ActionCloseSearchPanel), Some(TextKey::KeybindingCategoryEdit), &["escape"], SEARCH_PANEL, All),
     (FindNext, "Find Next", "Edit", Some(TextKey::ActionFindNext), Some(TextKey::KeybindingCategoryEdit), &["f3", "secondary-g"], EDITOR_PANE, All),
@@ -259,12 +273,20 @@ define_keybindings!(
     (SelectToBeginningOfDocument, "Select to Document Start", EDITOR_CATEGORY, None, None, &["ctrl-shift-home"], EDITOR, NonMacos),
     (MoveToEndOfDocument, "Document End", EDITOR_CATEGORY, None, None, &["ctrl-end"], EDITOR, NonMacos),
     (SelectToEndOfDocument, "Select to Document End", EDITOR_CATEGORY, None, None, &["ctrl-shift-end"], EDITOR, NonMacos),
+
+    // macOS standard application and window shortcuts
+    (Hide, "Hide Inviscid", SYSTEM_CATEGORY, None, None, &["cmd-h"], ANY_WINDOW, Macos),
+    (HideOthers, "Hide Others", SYSTEM_CATEGORY, None, None, &["cmd-alt-h"], ANY_WINDOW, Macos),
+    (MinimizeWindow, "Minimize", SYSTEM_CATEGORY, None, None, &["cmd-m"], ANY_WINDOW, Macos),
+    (ToggleFullScreen, "Toggle Full Screen", SYSTEM_CATEGORY, None, None, &["ctrl-cmd-f"], ANY_WINDOW, Macos),
 );
 
 /// Metadata for the settings UI: everything the user is allowed to rebind on this platform.
 pub fn keybindings() -> impl Iterator<Item = &'static KeybindingMeta> {
     specs_for_platform()
-        .filter(|spec| spec.meta.category != EDITOR_CATEGORY)
+        .filter(|spec| {
+            spec.meta.category != EDITOR_CATEGORY && spec.meta.category != SYSTEM_CATEGORY
+        })
         .map(|spec| &spec.meta)
 }
 
@@ -281,6 +303,7 @@ pub fn bind_default_bindings(cx: &mut App) {
             (spec.bind)(keystroke, spec.context, cx);
         }
     }
+    KEYMAP_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The entry for `action_id` on the current platform.
@@ -317,6 +340,7 @@ pub fn apply_configured_keys(config: &AppConfig, cx: &mut App) {
     for (action_id, keystroke) in &config.custom_keybindings {
         bind_keys_for_action(action_id, keystroke, cx);
     }
+    KEYMAP_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The keystroke to render next to a menu item: the user's override when set, else the default.

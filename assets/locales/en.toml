@@ -17,6 +17,16 @@ menu_theme = "Theme"
 # Inviscid Menu
 menu_about_inviscid = "About Inviscid"
 menu_settings = "Settings"
+menu_services = "Services"
+menu_hide_inviscid = "Hide Inviscid"
+menu_hide_others = "Hide Others"
+menu_show_all = "Show All"
+
+# Window Menu
+menu_window = "Window"
+menu_minimize = "Minimize"
+menu_zoom = "Zoom"
+menu_toggle_full_screen = "Toggle Full Screen"
 
 # File Menu
 menu_new_tab = "New Tab"

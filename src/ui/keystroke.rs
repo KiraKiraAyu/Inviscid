@@ -29,6 +29,7 @@ pub(crate) mod context {
     pub const SETTINGS_WINDOW: &str = "SettingsWindow";
     pub const ABOUT_WINDOW: &str = "AboutWindow";
     pub const MESSAGE_HISTORY_WINDOW: &str = "MessageHistoryWindow";
+    pub const ANY_WINDOW: &str = "App || SettingsWindow || AboutWindow || MessageHistoryWindow";
     pub const TEXT_INPUT: &str = "TextInput";
 }
 
