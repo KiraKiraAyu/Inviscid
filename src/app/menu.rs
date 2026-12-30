@@ -135,7 +135,7 @@ impl RenderOnce for MenuTrigger {
         let active_menu = self.active_menu;
         let view_state = self.view_state;
         let edit_target = self.edit_target;
-        let can_export = if matches!(category, TextMenu::File) && is_active {
+        let can_export = if matches!(category, TextMenu::File | TextMenu::Edit) && is_active {
             window
                 .root::<crate::app::InviscidWindow>()
                 .flatten()
@@ -194,7 +194,9 @@ impl RenderOnce for MenuTrigger {
                 let dropdown_element = match category {
                     TextMenu::Inviscid => render_inviscid_dropdown(cx).into_any_element(),
                     TextMenu::File => render_file_dropdown(can_export, cx).into_any_element(),
-                    TextMenu::Edit => render_edit_dropdown(edit_target, cx).into_any_element(),
+                    TextMenu::Edit => {
+                        render_edit_dropdown(edit_target, can_export, cx).into_any_element()
+                    }
                     TextMenu::View => render_view_dropdown(view_state, cx).into_any_element(),
                     TextMenu::Theme => render_theme_dropdown(cx).into_any_element(),
                 };
@@ -301,6 +303,16 @@ fn render_inviscid_dropdown(cx: &mut App) -> impl IntoElement {
                 },
             )
             .into_any_element(),
+            render_menu_item(
+                "menu_reload_plugins",
+                "menu_item_Reload Plugins",
+                cx.t(TextKey::MenuReloadPlugins).to_string(),
+                "",
+                |_, window, cx| {
+                    window.dispatch_action(crate::app::actions::ReloadPlugins.boxed_clone(), cx);
+                },
+            )
+            .into_any_element(),
             render_menu_separator(cx).into_any_element(),
             render_menu_item(
                 "menu_settings",
@@ -340,6 +352,7 @@ pub struct NativeMenuWindowSnapshot {
 struct NativeMenuState {
     locale: crate::i18n::LocaleId,
     keymap_generation: u64,
+    plugins_generation: u64,
     active_theme: String,
     theme_names: Vec<String>,
     is_fps_visible: bool,
@@ -363,6 +376,10 @@ fn capture_native_menu_state(window: NativeMenuWindowSnapshot, cx: &App) -> Nati
     NativeMenuState {
         locale: cx.locale(),
         keymap_generation: crate::app::actions::keymap_generation(),
+        plugins_generation: cx
+            .try_global::<crate::plugins::PluginManager>()
+            .map(|pm| pm.generation())
+            .unwrap_or(0),
         active_theme,
         theme_names,
         is_fps_visible,
@@ -396,6 +413,10 @@ fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::M
             cx.t(TextKey::CheckForUpdates).to_string(),
             crate::app::actions::CheckForUpdates,
         ),
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuReloadPlugins).to_string(),
+            crate::app::actions::ReloadPlugins,
+        ),
         gpui::MenuItem::separator(),
         gpui::MenuItem::action(
             cx.t(TextKey::MenuSettings).to_string(),
@@ -423,7 +444,16 @@ fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::M
         gpui::MenuItem::action(cx.t(TextKey::MenuExit).to_string(), Quit),
     ]);
 
-    let file_menu = gpui::Menu::new(cx.t(TextKey::MenuFile).to_string()).items(vec![
+    let plugin_exporters = cx
+        .try_global::<crate::plugins::PluginManager>()
+        .map(|pm| pm.exporters())
+        .unwrap_or_default();
+    let plugin_commands = cx
+        .try_global::<crate::plugins::PluginManager>()
+        .map(|pm| pm.commands())
+        .unwrap_or_default();
+
+    let mut file_items = vec![
         gpui::MenuItem::action(cx.t(TextKey::MenuNewTab).to_string(), NewTab),
         gpui::MenuItem::action(cx.t(TextKey::MenuNewWindow).to_string(), NewWindow),
         gpui::MenuItem::action(cx.t(TextKey::MenuOpenFile).to_string(), OpenFile),
@@ -435,15 +465,29 @@ fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::M
             .disabled(!window.can_export),
         gpui::MenuItem::action(cx.t(TextKey::MenuExportPdf).to_string(), ExportPdf)
             .disabled(!window.can_export),
-        gpui::MenuItem::separator(),
-        gpui::MenuItem::action(cx.t(TextKey::MenuCloseTab).to_string(), CloseTab),
-        gpui::MenuItem::action(
-            cx.t(TextKey::MenuCloseWorkspace).to_string(),
-            CloseWorkspace,
-        ),
-    ]);
+    ];
+    for exporter in plugin_exporters {
+        let label = cx.tf(
+            TextKey::MenuExportPluginFormat,
+            &[("format", exporter.label.as_str())],
+        );
+        file_items.push(
+            gpui::MenuItem::action(label, crate::app::actions::RunExporter(exporter.full_id))
+                .disabled(!window.can_export),
+        );
+    }
+    file_items.push(gpui::MenuItem::separator());
+    file_items.push(gpui::MenuItem::action(
+        cx.t(TextKey::MenuCloseTab).to_string(),
+        CloseTab,
+    ));
+    file_items.push(gpui::MenuItem::action(
+        cx.t(TextKey::MenuCloseWorkspace).to_string(),
+        CloseWorkspace,
+    ));
+    let file_menu = gpui::Menu::new(cx.t(TextKey::MenuFile).to_string()).items(file_items);
 
-    let edit_menu = gpui::Menu::new(cx.t(TextKey::MenuEdit).to_string()).items(vec![
+    let mut edit_items = vec![
         gpui::MenuItem::os_action(
             cx.t(TextKey::MenuUndo).to_string(),
             UndoAction,
@@ -482,7 +526,20 @@ fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::M
         gpui::MenuItem::action(cx.t(TextKey::MenuFindInFiles).to_string(), FindInWorkspace),
         gpui::MenuItem::action(cx.t(TextKey::MenuFindNext).to_string(), FindNext),
         gpui::MenuItem::action(cx.t(TextKey::MenuFindPrevious).to_string(), FindPrevious),
-    ]);
+    ];
+    if !plugin_commands.is_empty() {
+        edit_items.push(gpui::MenuItem::separator());
+        for cmd in plugin_commands {
+            edit_items.push(
+                gpui::MenuItem::action(
+                    cmd.label,
+                    crate::app::actions::RunPluginCommand(cmd.full_id),
+                )
+                .disabled(!window.can_export),
+            );
+        }
+    }
+    let edit_menu = gpui::Menu::new(cx.t(TextKey::MenuEdit).to_string()).items(edit_items);
 
     let view_menu = gpui::Menu::new(cx.t(TextKey::MenuView).to_string()).items(vec![
         gpui::MenuItem::action(
@@ -622,107 +679,137 @@ fn render_file_dropdown(can_export: bool, cx: &mut App) -> impl IntoElement {
             .into_any_element()
     };
 
-    render_menu_dropdown(
-        280.0,
-        vec![
-            item(
-                "menu_new_tab",
-                "menu_item_New Tab",
-                TextKey::MenuNewTab,
-                "NewTab",
-                NewTab.boxed_clone(),
-                false,
-                cx,
-            ),
-            item(
-                "menu_new_window",
-                "menu_item_New Window",
-                TextKey::MenuNewWindow,
-                "NewWindow",
-                NewWindow.boxed_clone(),
-                false,
-                cx,
-            ),
-            item(
-                "menu_open_file",
-                "menu_item_Open File...",
-                TextKey::MenuOpenFile,
-                "OpenFile",
-                OpenFile.boxed_clone(),
-                false,
-                cx,
-            ),
-            item(
-                "menu_open_folder",
-                "menu_item_Open Folder...",
-                TextKey::MenuOpenFolder,
-                "OpenFolder",
-                OpenFolder.boxed_clone(),
-                false,
-                cx,
-            ),
-            item(
-                "menu_save",
-                "menu_item_Save",
-                TextKey::MenuSave,
-                "SaveFile",
-                SaveFile.boxed_clone(),
-                false,
-                cx,
-            ),
-            item(
-                "menu_save_as",
-                "menu_item_Save As...",
-                TextKey::MenuSaveAs,
-                "SaveFileAs",
-                SaveFileAs.boxed_clone(),
-                false,
-                cx,
-            ),
-            render_menu_separator(cx).into_any_element(),
-            item(
-                "menu_export_html",
-                "menu_item_Export as HTML...",
-                TextKey::MenuExportHtml,
-                "ExportHtml",
-                ExportHtml.boxed_clone(),
-                !can_export,
-                cx,
-            ),
-            item(
-                "menu_export_pdf",
-                "menu_item_Export as PDF...",
-                TextKey::MenuExportPdf,
-                "ExportPdf",
-                ExportPdf.boxed_clone(),
-                !can_export,
-                cx,
-            ),
-            render_menu_separator(cx).into_any_element(),
-            item(
-                "menu_close_tab",
-                "menu_item_Close Tab",
-                TextKey::MenuCloseTab,
-                "CloseTab",
-                CloseTab.boxed_clone(),
-                false,
-                cx,
-            ),
-            item(
-                "menu_close_workspace",
-                "menu_item_Close Workspace",
-                TextKey::MenuCloseWorkspace,
-                "CloseWorkspace",
-                CloseWorkspace.boxed_clone(),
-                false,
-                cx,
-            ),
-        ],
-        cx,
-    )
+    let plugin_exporters = cx
+        .try_global::<crate::plugins::PluginManager>()
+        .map(|pm| pm.exporters())
+        .unwrap_or_default();
+
+    let mut items = vec![
+        item(
+            "menu_new_tab",
+            "menu_item_New Tab",
+            TextKey::MenuNewTab,
+            "NewTab",
+            NewTab.boxed_clone(),
+            false,
+            cx,
+        ),
+        item(
+            "menu_new_window",
+            "menu_item_New Window",
+            TextKey::MenuNewWindow,
+            "NewWindow",
+            NewWindow.boxed_clone(),
+            false,
+            cx,
+        ),
+        item(
+            "menu_open_file",
+            "menu_item_Open File...",
+            TextKey::MenuOpenFile,
+            "OpenFile",
+            OpenFile.boxed_clone(),
+            false,
+            cx,
+        ),
+        item(
+            "menu_open_folder",
+            "menu_item_Open Folder...",
+            TextKey::MenuOpenFolder,
+            "OpenFolder",
+            OpenFolder.boxed_clone(),
+            false,
+            cx,
+        ),
+        item(
+            "menu_save",
+            "menu_item_Save",
+            TextKey::MenuSave,
+            "SaveFile",
+            SaveFile.boxed_clone(),
+            false,
+            cx,
+        ),
+        item(
+            "menu_save_as",
+            "menu_item_Save As...",
+            TextKey::MenuSaveAs,
+            "SaveFileAs",
+            SaveFileAs.boxed_clone(),
+            false,
+            cx,
+        ),
+        render_menu_separator(cx).into_any_element(),
+        item(
+            "menu_export_html",
+            "menu_item_Export as HTML...",
+            TextKey::MenuExportHtml,
+            "ExportHtml",
+            ExportHtml.boxed_clone(),
+            !can_export,
+            cx,
+        ),
+        item(
+            "menu_export_pdf",
+            "menu_item_Export as PDF...",
+            TextKey::MenuExportPdf,
+            "ExportPdf",
+            ExportPdf.boxed_clone(),
+            !can_export,
+            cx,
+        ),
+    ];
+    for exporter in plugin_exporters {
+        let label = cx.tf(
+            TextKey::MenuExportPluginFormat,
+            &[("format", exporter.label.as_str())],
+        );
+        let id = SharedString::from(format!("menu_plugin_export_{}", exporter.full_id));
+        let selector = SharedString::from(format!("menu_item_plugin_export_{}", exporter.full_id));
+        let full_id = exporter.full_id;
+        items.push(
+            MenuItem::new(ElementId::Name(id), label)
+                .debug_selector(selector)
+                .disabled(!can_export)
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(
+                        crate::app::actions::RunExporter(full_id.clone()).boxed_clone(),
+                        cx,
+                    );
+                })
+                .into_any_element(),
+        );
+    }
+    items.extend([
+        render_menu_separator(cx).into_any_element(),
+        item(
+            "menu_close_tab",
+            "menu_item_Close Tab",
+            TextKey::MenuCloseTab,
+            "CloseTab",
+            CloseTab.boxed_clone(),
+            false,
+            cx,
+        ),
+        item(
+            "menu_close_workspace",
+            "menu_item_Close Workspace",
+            TextKey::MenuCloseWorkspace,
+            "CloseWorkspace",
+            CloseWorkspace.boxed_clone(),
+            false,
+            cx,
+        ),
+    ]);
+
+    render_menu_dropdown(280.0, items, cx)
 }
 
-fn render_edit_dropdown(editor: Option<FocusHandle>, cx: &mut App) -> impl IntoElement {
+fn render_edit_dropdown(
+    editor: Option<FocusHandle>,
+    can_run_plugin_commands: bool,
+    cx: &mut App,
+) -> impl IntoElement {
     // Edit actions belong to the focused editor (see `editor::keymap`), so they are dispatched at
     // its handle instead of going through an app-level handler that guesses the active tab.
     let item = |id: &'static str,
@@ -747,103 +834,127 @@ fn render_edit_dropdown(editor: Option<FocusHandle>, cx: &mut App) -> impl IntoE
         .into_any_element()
     };
 
-    render_menu_dropdown(
-        240.0,
-        vec![
-            item(
-                "menu_undo",
-                "menu_item_Undo",
-                TextKey::MenuUndo,
-                "UndoAction",
-                UndoAction.boxed_clone(),
-                cx,
-            ),
-            item(
-                "menu_redo",
-                "menu_item_Redo",
-                TextKey::MenuRedo,
-                "RedoAction",
-                RedoAction.boxed_clone(),
-                cx,
-            ),
-            render_menu_separator(cx).into_any_element(),
-            item(
-                "menu_cut",
-                "menu_item_Cut",
-                TextKey::MenuCut,
-                "CutAction",
-                CutAction.boxed_clone(),
-                cx,
-            ),
-            item(
-                "menu_copy",
-                "menu_item_Copy",
-                TextKey::MenuCopy,
-                "CopyAction",
-                CopyAction.boxed_clone(),
-                cx,
-            ),
-            item(
-                "menu_paste",
-                "menu_item_Paste",
-                TextKey::MenuPaste,
-                "PasteAction",
-                PasteAction.boxed_clone(),
-                cx,
-            ),
-            render_menu_separator(cx).into_any_element(),
-            item(
-                "menu_select_all",
-                "menu_item_Select All",
-                TextKey::MenuSelectAll,
-                "SelectAll",
-                SelectAll.boxed_clone(),
-                cx,
-            ),
-            render_menu_separator(cx).into_any_element(),
-            item(
-                "menu_find",
-                "menu_item_Find",
-                TextKey::MenuFind,
-                "FindInDocument",
-                FindInDocument.boxed_clone(),
-                cx,
-            ),
-            item(
-                "menu_replace",
-                "menu_item_Replace",
-                TextKey::MenuReplace,
-                "ReplaceInDocument",
-                ReplaceInDocument.boxed_clone(),
-                cx,
-            ),
-            item(
-                "menu_find_in_files",
-                "menu_item_Find in Files",
-                TextKey::MenuFindInFiles,
-                "FindInWorkspace",
-                FindInWorkspace.boxed_clone(),
-                cx,
-            ),
-            item(
-                "menu_find_next",
-                "menu_item_Find Next",
-                TextKey::MenuFindNext,
-                "FindNext",
-                FindNext.boxed_clone(),
-                cx,
-            ),
-            item(
-                "menu_find_previous",
-                "menu_item_Find Previous",
-                TextKey::MenuFindPrevious,
-                "FindPrevious",
-                FindPrevious.boxed_clone(),
-                cx,
-            ),
-        ],
-        cx,
-    )
+    let plugin_commands = cx
+        .try_global::<crate::plugins::PluginManager>()
+        .map(|pm| pm.commands())
+        .unwrap_or_default();
+    let has_editable_editor = editor.is_some() && can_run_plugin_commands;
+
+    let mut items = vec![
+        item(
+            "menu_undo",
+            "menu_item_Undo",
+            TextKey::MenuUndo,
+            "UndoAction",
+            UndoAction.boxed_clone(),
+            cx,
+        ),
+        item(
+            "menu_redo",
+            "menu_item_Redo",
+            TextKey::MenuRedo,
+            "RedoAction",
+            RedoAction.boxed_clone(),
+            cx,
+        ),
+        render_menu_separator(cx).into_any_element(),
+        item(
+            "menu_cut",
+            "menu_item_Cut",
+            TextKey::MenuCut,
+            "CutAction",
+            CutAction.boxed_clone(),
+            cx,
+        ),
+        item(
+            "menu_copy",
+            "menu_item_Copy",
+            TextKey::MenuCopy,
+            "CopyAction",
+            CopyAction.boxed_clone(),
+            cx,
+        ),
+        item(
+            "menu_paste",
+            "menu_item_Paste",
+            TextKey::MenuPaste,
+            "PasteAction",
+            PasteAction.boxed_clone(),
+            cx,
+        ),
+        render_menu_separator(cx).into_any_element(),
+        item(
+            "menu_select_all",
+            "menu_item_Select All",
+            TextKey::MenuSelectAll,
+            "SelectAll",
+            SelectAll.boxed_clone(),
+            cx,
+        ),
+        render_menu_separator(cx).into_any_element(),
+        item(
+            "menu_find",
+            "menu_item_Find",
+            TextKey::MenuFind,
+            "FindInDocument",
+            FindInDocument.boxed_clone(),
+            cx,
+        ),
+        item(
+            "menu_replace",
+            "menu_item_Replace",
+            TextKey::MenuReplace,
+            "ReplaceInDocument",
+            ReplaceInDocument.boxed_clone(),
+            cx,
+        ),
+        item(
+            "menu_find_in_files",
+            "menu_item_Find in Files",
+            TextKey::MenuFindInFiles,
+            "FindInWorkspace",
+            FindInWorkspace.boxed_clone(),
+            cx,
+        ),
+        item(
+            "menu_find_next",
+            "menu_item_Find Next",
+            TextKey::MenuFindNext,
+            "FindNext",
+            FindNext.boxed_clone(),
+            cx,
+        ),
+        item(
+            "menu_find_previous",
+            "menu_item_Find Previous",
+            TextKey::MenuFindPrevious,
+            "FindPrevious",
+            FindPrevious.boxed_clone(),
+            cx,
+        ),
+    ];
+    if !plugin_commands.is_empty() {
+        items.push(render_menu_separator(cx).into_any_element());
+        for cmd in plugin_commands {
+            let id = SharedString::from(format!("menu_plugin_cmd_{}", cmd.full_id));
+            let selector = SharedString::from(format!("menu_item_plugin_cmd_{}", cmd.full_id));
+            let full_id = cmd.full_id;
+            items.push(
+                MenuItem::new(ElementId::Name(id), cmd.label)
+                    .debug_selector(selector)
+                    .disabled(!has_editable_editor)
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(
+                            crate::app::actions::RunPluginCommand(full_id.clone()).boxed_clone(),
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
+            );
+        }
+    }
+
+    render_menu_dropdown(240.0, items, cx)
 }
 
 fn render_view_dropdown(view_state: Option<ViewMenuState>, cx: &mut App) -> impl IntoElement {

@@ -15,6 +15,7 @@ pub fn register_global_actions(cx: &mut gpui::App) {
     cx.on_action(|_: &OpenAbout, cx| commands::open_about_window(cx));
     cx.on_action(|_: &CheckForUpdates, cx| commands::check_for_updates(cx));
     cx.on_action(|_: &OpenSettings, cx| commands::open_settings_window(cx));
+    cx.on_action(|_: &ReloadPlugins, cx| commands::reload_plugins(cx));
     cx.on_action(|_: &OpenMessageHistory, cx| commands::open_message_history_window(cx));
     cx.on_action(|action: &SelectTheme, cx| commands::switch_theme_global(&action.0, cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -71,6 +72,9 @@ fn attach_window_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
         .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
             this.defer_after_menu_close(cx, |_this, cx| commands::open_settings_window(cx));
         }))
+        .on_action(cx.listener(|this, _: &ReloadPlugins, _, cx| {
+            this.defer_after_menu_close(cx, |_this, cx| commands::reload_plugins(cx));
+        }))
         .on_action(cx.listener(|this, _: &OpenMessageHistory, _, cx| {
             this.defer_after_menu_close(cx, |_this, cx| commands::open_message_history_window(cx));
         }))
@@ -102,6 +106,12 @@ fn attach_workspace_actions(div: Div, can_export: bool, cx: &mut Context<Invisci
             cx.listener(|this, _: &ExportHtml, _, cx| commands::export_html_prompt(this, cx)),
         )
         .on_action(cx.listener(|this, _: &ExportPdf, _, cx| commands::export_pdf_prompt(this, cx)))
+        .on_action(cx.listener(|this, action: &RunExporter, _, cx| {
+            commands::export_by_id_prompt(this, action.0.clone(), cx);
+        }))
+        .on_action(cx.listener(|this, action: &RunPluginCommand, _, cx| {
+            commands::run_plugin_command(this, action.0.clone(), cx);
+        }))
     })
     .on_action(cx.listener(|this, _: &ReloadFile, _, cx| commands::reload_file(this, cx)))
     .on_action(cx.listener(|this, _: &KeepLocalChanges, _, cx| {

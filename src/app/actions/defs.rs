@@ -33,6 +33,7 @@ actions!(
         OpenAbout,
         CheckForUpdates,
         OpenSettings,
+        ReloadPlugins,
         OpenMessageHistory,
         Quit,
         Hide,
@@ -116,3 +117,13 @@ pub struct RemoveRecentWorkspace(pub PathBuf);
 #[derive(Clone, PartialEq, Eq, Debug, Action)]
 #[action(namespace = inviscid, no_json)]
 pub struct SelectTheme(pub String);
+
+/// Executes a registered exporter by ID (`builtin:html`, `builtin:pdf`, or `plugin:<p>:<e>`).
+#[derive(Clone, PartialEq, Eq, Debug, Action)]
+#[action(namespace = inviscid, no_json)]
+pub struct RunExporter(pub String);
+
+/// Executes a registered plugin command by ID (`plugin:<p>:<c>`).
+#[derive(Clone, PartialEq, Eq, Debug, Action)]
+#[action(namespace = inviscid, no_json)]
+pub struct RunPluginCommand(pub String);

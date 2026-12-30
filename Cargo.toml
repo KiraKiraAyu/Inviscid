@@ -46,7 +46,18 @@ trash = { version = "5.2.9", default-features = false, features = [
     "coinit_apartmentthreaded",
 ] }
 tree-sitter = { version = "0.27", features = ["wasm"] }
-wasmtime = { version = "48.0", default-features = false, features = ["cache"] }
+wasmtime = { version = "48.0", default-features = false, features = [
+    "cache",
+    "cranelift",
+    "runtime",
+    "gc",
+    "gc-drc",
+] }
+wasmtime-wasi = { version = "48.0", default-features = false, features = ["p1"] }
+resvg = { version = "0.49.0", default-features = false, features = [
+    "text",
+    "system-fonts",
+] }
 tempfile = "3.27"
 
 # Search functionality
@@ -87,6 +98,7 @@ tar = { version = "0.4.46", default-features = false }
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
+wat = "1"
 flate2 = "1.1"
 tar = { version = "0.4.46", default-features = false }
 zip = { version = "9.8.2", default-features = false, features = [
@@ -131,6 +143,8 @@ opt-level = "z"
 [profile.release.package.cranelift-bitset]
 opt-level = "z"
 [profile.release.package.wasmtime]
+opt-level = "z"
+[profile.release.package.wasmtime-wasi]
 opt-level = "z"
 [profile.release.package.wasmtime-c-api-impl]
 opt-level = "z"

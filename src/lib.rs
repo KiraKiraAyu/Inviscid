@@ -17,6 +17,7 @@ pub mod media;
 pub(crate) mod mermaid;
 pub mod notifications;
 pub(crate) mod platform;
+pub mod plugins;
 pub mod search;
 pub(crate) mod sync;
 pub mod syntax;

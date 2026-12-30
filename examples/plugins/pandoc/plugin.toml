@@ -1,0 +1,101 @@
+api_version = 1
+id = "pandoc"
+name = "Pandoc Universal Exporter"
+version = "0.1.0"
+description = "Export Markdown documents to Word, EPUB, LaTeX, OpenDocument, PowerPoint, and RTF using pandoc.wasm."
+runtime = "wasi_command"
+entrypoint = "pandoc.wasm"
+
+[permissions]
+doc_dir_read = true
+plugin_dir_read = true
+
+[limits]
+memory_mb = 512
+timeout_secs = 60
+
+[[contributions.exporters]]
+id = "docx"
+label = "Word (.docx)"
+extensions = ["docx"]
+filter_name = "Word Document"
+preprocess_mermaid = "png"
+args = [
+    "${input}",
+    "--from=markdown+tex_math_dollars+pipe_tables+task_lists+strikeout",
+    "--to=docx",
+    "--resource-path=${doc_dir}:${work_dir}",
+    "-o", "${output}",
+]
+
+[[contributions.exporters]]
+id = "epub"
+label = "EPUB (.epub)"
+extensions = ["epub"]
+filter_name = "EPUB E-book"
+preprocess_mermaid = "png"
+args = [
+    "${input}",
+    "--from=markdown+tex_math_dollars+pipe_tables+task_lists+strikeout",
+    "--to=epub",
+    "--resource-path=${doc_dir}:${work_dir}",
+    "--metadata=title:${title}",
+    "-o", "${output}",
+]
+
+[[contributions.exporters]]
+id = "latex"
+label = "LaTeX (.tex)"
+extensions = ["tex"]
+filter_name = "LaTeX Document"
+preprocess_mermaid = "png"
+args = [
+    "${input}",
+    "--from=markdown+tex_math_dollars+pipe_tables+task_lists+strikeout",
+    "--to=latex",
+    "--standalone",
+    "--resource-path=${doc_dir}:${work_dir}",
+    "-o", "${output}",
+]
+
+[[contributions.exporters]]
+id = "odt"
+label = "OpenDocument (.odt)"
+extensions = ["odt"]
+filter_name = "OpenDocument Text"
+preprocess_mermaid = "png"
+args = [
+    "${input}",
+    "--from=markdown+tex_math_dollars+pipe_tables+task_lists+strikeout",
+    "--to=odt",
+    "--resource-path=${doc_dir}:${work_dir}",
+    "-o", "${output}",
+]
+
+[[contributions.exporters]]
+id = "pptx"
+label = "PowerPoint (.pptx)"
+extensions = ["pptx"]
+filter_name = "PowerPoint Presentation"
+preprocess_mermaid = "png"
+args = [
+    "${input}",
+    "--from=markdown+tex_math_dollars+pipe_tables+task_lists+strikeout",
+    "--to=pptx",
+    "--resource-path=${doc_dir}:${work_dir}",
+    "-o", "${output}",
+]
+
+[[contributions.exporters]]
+id = "rtf"
+label = "Rich Text (.rtf)"
+extensions = ["rtf"]
+filter_name = "Rich Text Format"
+args = [
+    "${input}",
+    "--from=markdown+tex_math_dollars+pipe_tables+task_lists+strikeout",
+    "--to=rtf",
+    "--standalone",
+    "--resource-path=${doc_dir}:${work_dir}",
+    "-o", "${output}",
+]

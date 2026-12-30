@@ -437,6 +437,291 @@ pub fn export_pdf_prompt(app: &mut InviscidWindow, cx: &mut Context<InviscidWind
     export_active_document_prompt(app, ExportTargetKind::Pdf, cx);
 }
 
+/// Dispatches a built-in or plugin exporter by ID (`builtin:html`, `builtin:pdf`, or `plugin:<p>:<e>`).
+pub fn export_by_id_prompt(
+    app: &mut InviscidWindow,
+    exporter_id: String,
+    cx: &mut Context<InviscidWindow>,
+) {
+    if exporter_id == crate::export::BUILTIN_HTML_EXPORTER_ID {
+        export_html_prompt(app, cx);
+        return;
+    }
+    if exporter_id == crate::export::BUILTIN_PDF_EXPORTER_ID {
+        export_pdf_prompt(app, cx);
+        return;
+    }
+    if !can_export_active_document(app, cx) {
+        app.close_menu(cx);
+        return;
+    }
+
+    app.defer_after_menu_close(cx, move |app, cx| {
+        let Some(plugin_manager) = cx.try_global::<crate::plugins::PluginManager>().cloned() else {
+            return;
+        };
+        let Some(entry) = plugin_manager.exporter_by_id(&exporter_id) else {
+            crate::notifications::error("export", format!("Unknown exporter '{exporter_id}'"));
+            return;
+        };
+
+        let ws = app.workspace().read(cx);
+        let Some(editor) = ws.active_editor() else {
+            return;
+        };
+        let ed = editor.read(cx);
+        if !can_export_editor(ed) {
+            return;
+        }
+
+        let doc_path = ed.file_path_buf();
+        let workspace_root = ws.root_dir().map(Path::to_path_buf);
+        let collocated_mode = cx
+            .try_global::<AppConfig>()
+            .is_some_and(|cfg| cfg.collocated_mode);
+        let stem = doc_path
+            .as_deref()
+            .and_then(|p| {
+                if collocated_mode
+                    && let Some(bundle_dir) =
+                        crate::fs::collocated_bundle_dir_within(p, ws.root_dir())
+                {
+                    bundle_dir.file_name()
+                } else {
+                    p.file_stem()
+                }
+            })
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| "Untitled".to_string());
+        let primary_ext = entry
+            .extensions
+            .first()
+            .map(String::as_str)
+            .unwrap_or("out");
+        let default_file_name = format!("{stem}.{primary_ext}");
+        let initial_dir = doc_path
+            .as_deref()
+            .and_then(|p| crate::fs::resolve_document_parent_dir(p, collocated_mode, ws.root_dir()))
+            .map(Path::to_path_buf)
+            .or_else(|| workspace_root.clone());
+        let snapshot = ed.buffer().source_snapshot();
+        let filter_label = entry
+            .filter_name
+            .clone()
+            .unwrap_or_else(|| entry.label.clone());
+        let extensions = entry.extensions.clone();
+        let full_id = entry.full_id.clone();
+
+        cx.spawn(async move |_this, cx| {
+            let resolved_dir = match initial_dir {
+                Some(dir) => {
+                    cx.background_executor()
+                        .spawn(async move { dir.is_dir().then_some(dir) })
+                        .await
+                }
+                None => None,
+            };
+
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            let mut dialog = rfd::AsyncFileDialog::new();
+            if let Some(dir) = resolved_dir.as_deref() {
+                dialog = dialog.set_directory(dir);
+            }
+            dialog = dialog
+                .add_filter(&filter_label, &ext_refs)
+                .set_file_name(&default_file_name);
+
+            let Some(file) = dialog.save_file().await else {
+                return;
+            };
+            let target_path = file.path().to_path_buf();
+            let exported_name = target_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| target_path.display().to_string());
+
+            cx.update(|cx| {
+                crate::notifications::info(
+                    "export",
+                    cx.tf(
+                        TextKey::ToastExportStarted,
+                        &[("name", exported_name.as_str())],
+                    ),
+                );
+            });
+
+            let request = crate::plugins::PluginExportRequest {
+                snapshot,
+                title: stem,
+                doc_path,
+                collocated_mode,
+                workspace_root,
+                target_path,
+                cancel: None,
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { plugin_manager.execute_exporter(&full_id, &request) })
+                .await;
+
+            match result {
+                Ok(plugin_message) => {
+                    cx.update(|cx| {
+                        let msg = plugin_message.unwrap_or_else(|| {
+                            cx.tf(
+                                TextKey::ToastExportSucceeded,
+                                &[("name", exported_name.as_str())],
+                            )
+                        });
+                        crate::notifications::info("export", msg);
+                    });
+                }
+                Err(err) => {
+                    crate::notifications::error("export", format!("Export failed: {err:#}"));
+                }
+            }
+        })
+        .detach();
+    });
+}
+
+/// Runs a plugin command against the active document or selection on a background thread.
+/// Skips buffer mutation if the editor revision changed while the plugin was executing.
+pub fn run_plugin_command(
+    app: &mut InviscidWindow,
+    command_id: String,
+    cx: &mut Context<InviscidWindow>,
+) {
+    let Some(plugin_manager) = cx.try_global::<crate::plugins::PluginManager>().cloned() else {
+        app.close_menu(cx);
+        return;
+    };
+    let Some(entry) = plugin_manager.command_by_id(&command_id) else {
+        app.close_menu(cx);
+        crate::notifications::error("plugins", format!("Unknown plugin command '{command_id}'"));
+        return;
+    };
+
+    app.close_menu(cx);
+    let ws = app.workspace().read(cx);
+    let Some(editor) = ws.active_editor().cloned() else {
+        return;
+    };
+    let ed = editor.read(cx);
+    if !can_export_editor(ed) {
+        return;
+    }
+
+    let captured_revision = ed.buffer().revision();
+    let selection = ed.buffer().selection();
+    let selection_range = selection.range();
+    let selected_text = if selection.is_empty() {
+        None
+    } else {
+        ed.buffer().selected_text()
+    };
+    let doc_path = ed.file_path_buf();
+    let workspace_root = ws.root_dir().map(Path::to_path_buf);
+    let collocated_mode = cx
+        .try_global::<AppConfig>()
+        .is_some_and(|cfg| cfg.collocated_mode);
+    let title = ed.title();
+    let document_text = crate::plugins::snapshot_to_string(&ed.buffer().source_snapshot());
+    let full_id = entry.full_id.clone();
+
+    let request = crate::plugins::PluginCommandRequest {
+        document_text,
+        selected_text,
+        title,
+        doc_path,
+        collocated_mode,
+        workspace_root,
+        cancel: None,
+    };
+
+    cx.spawn(async move |_this, cx| {
+        let result = cx
+            .background_executor()
+            .spawn(async move { plugin_manager.execute_command(&full_id, &request) })
+            .await;
+
+        match result {
+            Ok(outcome) => {
+                cx.update(|cx| {
+                    if outcome.replace_document.is_some() || outcome.replace_selection.is_some() {
+                        editor.update(cx, |ed, cx| {
+                            if !ed.can_edit() || ed.buffer().revision() != captured_revision {
+                                crate::notifications::warn(
+                                    "plugins",
+                                    "Skipped applying plugin command result because the document changed while running.",
+                                );
+                                return;
+                            }
+                            if let Some(new_doc) = outcome.replace_document.clone() {
+                                ed.perform_edit(cx, |ed| {
+                                    let last_line_idx = ed.buffer().line_count().saturating_sub(1);
+                                    let last_line = crate::buffer::SourceLine::new(last_line_idx);
+                                    let end = crate::buffer::Position::new(
+                                        last_line,
+                                        ed.buffer().line_len(last_line),
+                                    );
+                                    let doc_start = crate::buffer::Position::new(
+                                        crate::buffer::SourceLine::new(0),
+                                        0,
+                                    );
+                                    ed.buffer_mut().replace_range((doc_start, end), &new_doc);
+                                });
+                            } else if let Some(new_sel) = outcome.replace_selection.clone() {
+                                ed.perform_edit(cx, |ed| {
+                                    ed.buffer_mut().replace_range(selection_range, &new_sel);
+                                });
+                            }
+                        });
+                    }
+                    if let Some(msg) = outcome.message {
+                        crate::notifications::info("plugins", msg);
+                    }
+                });
+            }
+            Err(err) => {
+                cx.update(|cx| {
+                    let err_text = format!("{err:#}");
+                    crate::notifications::error(
+                        "plugins",
+                        cx.tf(
+                            TextKey::ToastPluginCommandFailed,
+                            &[("error", err_text.as_str())],
+                        ),
+                    );
+                });
+            }
+        }
+    })
+    .detach();
+}
+
+/// Re-scans configured plugin directories, refreshes menus, and reports the loaded plugin count.
+pub fn reload_plugins(cx: &mut App) {
+    let Some(plugin_manager) = cx.try_global::<crate::plugins::PluginManager>().cloned() else {
+        return;
+    };
+    let config = cx.try_global::<AppConfig>().cloned().unwrap_or_default();
+    let count = plugin_manager.reload(&config);
+    crate::app::sync_native_menus(cx);
+    cx.refresh_windows();
+    let count_str = count.to_string();
+    crate::notifications::info(
+        "plugins",
+        cx.tf(
+            TextKey::ToastPluginsReloaded,
+            &[("count", count_str.as_str())],
+        ),
+    );
+}
+
 fn export_active_document_prompt(
     app: &mut InviscidWindow,
     kind: ExportTargetKind,

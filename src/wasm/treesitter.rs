@@ -8,8 +8,8 @@ use tree_sitter::{Language, Parser, QueryCursor, WasmStore};
 use crate::config::AppConfig;
 use crate::sync::{Condvar, Mutex};
 
-const MAX_SANDBOX_MEMORY_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
-const MAX_DISK_CACHE_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
+use super::engine::{EngineProfile, TREE_SITTER_DISK_CACHE_BYTES, build_engine, init_disk_cache};
+
 const MAX_PARSER_SLOTS: usize = 2;
 const MAX_LANGUAGES_PER_SLOT: usize = 8;
 
@@ -39,8 +39,8 @@ impl WasmHost {
     }
 
     fn new_with_cache_dir(cache_dir: Option<&Path>) -> Result<Self> {
-        let cache = cache_dir.and_then(init_disk_cache);
-        let runtime_engine = Self::build_engine(cache.as_ref())
+        let cache = cache_dir.and_then(|dir| init_disk_cache(dir, TREE_SITTER_DISK_CACHE_BYTES));
+        let runtime_engine = build_engine(EngineProfile::TreeSitter, cache.as_ref())
             .context("Failed to create Wasmtime runtime engine")?;
 
         Ok(Self {
@@ -50,19 +50,6 @@ impl WasmHost {
             stdlib_prewarmed: AtomicBool::new(false),
             parser_pool: WasmParserPool::new(),
         })
-    }
-
-    fn build_engine(cache: Option<&wasmtime::Cache>) -> Result<wasmtime::Engine> {
-        let mut wt_config = wasmtime::Config::new();
-        wt_config.wasm_simd(true);
-        wt_config.wasm_bulk_memory(true);
-        wt_config.memory_reservation(MAX_SANDBOX_MEMORY_BYTES);
-        // Single-pass regalloc keeps cold-compile peak memory and compile latency bounded for
-        // large Tree-sitter lex state machines while keeping optimized runtime code.
-        wt_config.cranelift_opt_level(wasmtime::OptLevel::Speed);
-        wt_config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
-        wt_config.cache(cache.cloned());
-        wasmtime::Engine::new(&wt_config).map_err(|e| anyhow!("{e}"))
     }
 
     pub fn global() -> Result<&'static Self> {
@@ -97,7 +84,7 @@ impl WasmHost {
         if self.stdlib_prewarmed.load(Ordering::Acquire) {
             return;
         }
-        if let Ok(compile_engine) = Self::build_engine(Some(cache)) {
+        if let Ok(compile_engine) = build_engine(EngineProfile::TreeSitter, Some(cache)) {
             self.warm_stdlib_with_engine(&compile_engine);
         }
     }
@@ -109,8 +96,8 @@ impl WasmHost {
             return Ok(());
         };
         let _guard = self.compile_lock.lock();
-        let compile_engine =
-            Self::build_engine(Some(cache)).context("Failed to create ephemeral compile engine")?;
+        let compile_engine = build_engine(EngineProfile::TreeSitter, Some(cache))
+            .context("Failed to create ephemeral compile engine")?;
         self.warm_stdlib_with_engine(&compile_engine);
         let compiled = wasmtime::Module::from_binary(&compile_engine, wasm_bytes)
             .map_err(|e| anyhow!("{e}"))
@@ -152,35 +139,6 @@ impl WasmHost {
     /// by evicted grammars can be reclaimed by the OS.
     pub fn notify_grammar_evicted(&self) {
         self.parser_pool.invalidate_stores();
-    }
-}
-
-fn init_disk_cache(dir: &Path) -> Option<wasmtime::Cache> {
-    if let Err(err) = std::fs::create_dir_all(dir) {
-        crate::notifications::warn(
-            "wasm",
-            format!(
-                "Failed to create wasmtime cache directory {:?}: {}",
-                dir, err
-            ),
-        );
-        return None;
-    }
-    let mut cache_cfg = wasmtime::CacheConfig::new();
-    cache_cfg.with_directory(dir);
-    cache_cfg.with_files_total_size_soft_limit(MAX_DISK_CACHE_BYTES);
-    match wasmtime::Cache::new(cache_cfg) {
-        Ok(cache) => Some(cache),
-        Err(err) => {
-            crate::notifications::warn(
-                "wasm",
-                format!(
-                    "Failed to initialize wasmtime disk cache at {:?}: {}",
-                    dir, err
-                ),
-            );
-            None
-        }
     }
 }
 
@@ -360,7 +318,7 @@ mod tests {
     use super::*;
 
     const MINIMAL_WASM_MODULE: &[u8] = b"\0asm\x01\x00\x00\x00";
-    const JSON_GRAMMAR_WASM: &[u8] = include_bytes!("../tests/fixtures/tree-sitter-json.wasm");
+    const JSON_GRAMMAR_WASM: &[u8] = include_bytes!("../../tests/fixtures/tree-sitter-json.wasm");
 
     #[test]
     fn test_wasm_host_validates_minimal_module() {
@@ -449,5 +407,30 @@ mod tests {
         assert_eq!(idle_after, 0);
         assert_eq!(active_after, 0);
         assert_eq!(gen_after, gen_before + 1);
+    }
+
+    #[test]
+    fn test_wasm_host_enforces_hard_128mib_memory_ceiling() {
+        let host = WasmHost::global().expect("WasmHost should initialize");
+        // 1 page = 64 KiB, so 2048 pages = 128 MiB; growing by 1 more page must fail.
+        let wasm = wat::parse_str(
+            r#"
+            (module
+                (memory (export "mem") 1)
+                (func (export "grow") (param i32) (result i32)
+                    (memory.grow (local.get 0)))
+            )
+            "#,
+        )
+        .expect("valid wat");
+        let module = wasmtime::Module::from_binary(&host.runtime_engine, &wasm).unwrap();
+        let mut store = wasmtime::Store::new(&host.runtime_engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        let grow = instance
+            .get_typed_func::<i32, i32>(&mut store, "grow")
+            .unwrap();
+        assert_eq!(grow.call(&mut store, 2048).unwrap(), -1);
+        assert!(grow.call(&mut store, 2047).unwrap() >= 0);
+        assert_eq!(grow.call(&mut store, 1).unwrap(), -1);
     }
 }

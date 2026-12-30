@@ -386,6 +386,27 @@ pub enum TabWidthMode {
     Fixed,
 }
 
+/// User configuration for local WASM plugins persisted under `[plugins]` in `config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PluginsConfig {
+    pub enabled: bool,
+    pub disabled: Vec<String>,
+    pub extra_dirs: Vec<PathBuf>,
+    pub settings: HashMap<String, HashMap<String, toml::Value>>,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            disabled: Vec::new(),
+            extra_dirs: Vec::new(),
+            settings: HashMap::new(),
+        }
+    }
+}
+
 /// User-configurable preferences persisted in `config.toml`.
 ///
 /// # Note
@@ -421,6 +442,7 @@ pub struct UserPreferences {
     pub auto_check_updates: bool,
     pub update_source: crate::updater::UpdateSource,
     pub toast_level: crate::notifications::ToastLevelSetting,
+    pub plugins: PluginsConfig,
 }
 
 impl UserPreferences {
@@ -480,6 +502,7 @@ impl Default for UserPreferences {
             auto_check_updates: true,
             update_source: crate::updater::UpdateSource::default(),
             toast_level: crate::notifications::ToastLevelSetting::default(),
+            plugins: PluginsConfig::default(),
         }
     }
 }
@@ -666,6 +689,26 @@ impl AppConfig {
     /// Local cache directory for staged software updates.
     pub fn updates_cache_dir() -> Option<PathBuf> {
         dirs::cache_dir().map(|p| p.join("inviscid").join("updates"))
+    }
+
+    /// Default local directory scanned for installed WASM plugins.
+    /// Respects `INVISCID_PLUGINS_DIR` when set and non-empty.
+    pub fn plugins_dir() -> Option<PathBuf> {
+        if let Some(override_dir) = std::env::var_os("INVISCID_PLUGINS_DIR")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+        {
+            return Some(override_dir);
+        }
+        dirs::data_local_dir()
+            .or_else(dirs::data_dir)
+            .or_else(dirs::config_dir)
+            .map(|p| p.join("inviscid").join("plugins"))
+    }
+
+    /// Local cache directory for precompiled plugin WASM artifacts.
+    pub fn plugins_cache_dir() -> Option<PathBuf> {
+        dirs::cache_dir().map(|p| p.join("inviscid").join("plugins-cache"))
     }
 
     /// Loads application configuration from `config.toml` and session state from `state.toml`.

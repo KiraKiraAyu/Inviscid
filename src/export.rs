@@ -1,9 +1,10 @@
 //! Standalone HTML and PDF export for Markdown documents.
 
-mod assets;
+pub(crate) mod assets;
 mod css;
 mod html;
 mod pdf;
+pub(crate) mod preprocess;
 
 use std::path::Path;
 
@@ -13,6 +14,11 @@ use crate::buffer::LineSource;
 use crate::theme::Theme;
 
 pub use html::render_markdown_to_html;
+pub use preprocess::MermaidPreprocessMode;
+pub(crate) use preprocess::stage_markdown_for_export;
+
+pub const BUILTIN_HTML_EXPORTER_ID: &str = "builtin:html";
+pub const BUILTIN_PDF_EXPORTER_ID: &str = "builtin:pdf";
 
 /// Options controlling HTML and PDF export.
 #[derive(Clone, Copy, Debug)]
