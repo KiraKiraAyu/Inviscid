@@ -49,6 +49,7 @@ tree-sitter = { version = "0.27", features = ["wasm"] }
 wasmtime = { version = "48.0", default-features = false, features = [
     "cache",
     "cranelift",
+    "parallel-compilation",
     "runtime",
     "gc",
     "gc-drc",
@@ -112,6 +113,8 @@ gpui-macros = { path = "vendor/gpui-macros" }
 gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# Run python patches/wasmtime/prepare.py first; see patches/wasmtime/README.md.
+wasmtime-internal-cranelift = { path = "vendor/wasmtime-internal-cranelift" }
 
 [build-dependencies]
 embed-resource = "3.0.12"
@@ -123,6 +126,61 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# Optimize WASM compiler crates in dev builds so large plugins (e.g. 64 MB pandoc.wasm)
+# cold-compile across cores quickly during `cargo run` and tests.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.cranelift-native]
+opt-level = 2
+[profile.dev.package.cranelift-bforest]
+opt-level = 2
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+[profile.dev.package.cranelift-control]
+opt-level = 2
+[profile.dev.package.cranelift-bitset]
+opt-level = 2
+[profile.dev.package.cranelift-codegen-shared]
+opt-level = 2
+[profile.dev.package.wasmtime]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-core]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-cache]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-unwinder]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-jit-debug]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-jit-icache-coherence]
+opt-level = 2
+[profile.dev.package.wasmtime-environ]
+opt-level = 2
+[profile.dev.package.wasmparser]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2
+[profile.dev.package.gimli]
+opt-level = 2
+[profile.dev.package.object]
+opt-level = 2
+[profile.dev.package.rayon]
+opt-level = 2
+[profile.dev.package.rayon-core]
+opt-level = 2
+[profile.dev.package.zstd]
+opt-level = 2
+[profile.dev.package.zstd-safe]
+opt-level = 2
+[profile.dev.package.zstd-sys]
+opt-level = 2
 
 # Optimize cold compiler, cached diagram/math/SVG, image-decoder, TLS/network, and config crates for size;
 # keep core UI, layout, rope editing, syntax, and search crates at opt-level = 3.

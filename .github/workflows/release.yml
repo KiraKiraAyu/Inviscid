@@ -126,14 +126,18 @@ jobs:
         with:
           key: release-${{ matrix.target }}
 
-      - name: Prepare patched GPUI vendor tree (Windows)
+      - name: Prepare patched vendor trees (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: python patches/gpui/prepare.py
+        run: |
+          python patches/gpui/prepare.py
+          python patches/wasmtime/prepare.py
 
-      - name: Prepare patched GPUI vendor tree (Unix)
+      - name: Prepare patched vendor trees (Unix)
         if: runner.os != 'Windows'
-        run: python3 patches/gpui/prepare.py
+        run: |
+          python3 patches/gpui/prepare.py
+          python3 patches/wasmtime/prepare.py
 
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}

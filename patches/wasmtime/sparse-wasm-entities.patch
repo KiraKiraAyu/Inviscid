@@ -1,0 +1,63 @@
+diff --git a/src/func_environ.rs b/src/func_environ.rs
+--- a/src/func_environ.rs
++++ b/src/func_environ.rs
+@@ -12,6 +12,7 @@ use crate::{
+     BuiltinFunctionSignatures, TRAP_ARRAY_OUT_OF_BOUNDS, TRAP_GC_HEAP_CORRUPT,
+     TRAP_TABLE_OUT_OF_BOUNDS,
+ };
++use cranelift_codegen::FxHashMap;
+ use cranelift_codegen::cursor::FuncCursor;
+ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+ use cranelift_codegen::ir::immediates::{Ieee32, Ieee64, Imm64, V128Imm};
+@@ -1379,16 +1380,16 @@ pub(crate) struct WasmEntities {
+ 
+     /// Map from an (interned) Wasm type index from this module to its
+     /// `ir::SigRef` in the Cranelift function we are building.
+-    pub(crate) sig_refs: SecondaryMap<ModuleInternedTypeIndex, PackedOption<ir::SigRef>>,
++    pub(crate) sig_refs: FxHashMap<ModuleInternedTypeIndex, ir::SigRef>,
+ 
+     /// Map from a defined Wasm function index to its associated function
+     /// reference in the Cranelift function we are building.
+-    pub(crate) defined_func_refs: SecondaryMap<DefinedFuncIndex, PackedOption<ir::FuncRef>>,
++    pub(crate) defined_func_refs: FxHashMap<DefinedFuncIndex, ir::FuncRef>,
+ 
+     /// Map from an imported Wasm function index for which we statically know
+     /// which function will always be used to satisfy that import to its
+     /// associated function reference in the Cranelift function we are building.
+-    pub(crate) imported_func_refs: SecondaryMap<FuncIndex, PackedOption<ir::FuncRef>>,
++    pub(crate) imported_func_refs: FxHashMap<FuncIndex, ir::FuncRef>,
+ 
+     /// Map from a Wasm table index to its associated implementation in the
+     /// Cranelift function we are building.
+@@ -1412,13 +1413,30 @@ macro_rules! define_get_or_create_methods {
+     };
+ }
+ 
++macro_rules! define_sparse_get_or_create_methods {
++    ( $( $name:ident ( $map:ident ) : $create:ident : $key:ty => $val:ty ; )* ) => {
++        $(
++            pub(crate) fn $name(&mut self, func: &mut ir::Function, key: $key) -> $val {
++                if let Some(val) = self.entities.$map.get(&key) {
++                    return val.clone();
++                }
++                let val = self.$create(func, key);
++                self.entities.$map.insert(key, val.clone());
++                val
++            }
++        )*
++    };
++}
++
+ impl FuncEnvironment<'_> {
+     define_get_or_create_methods! {
+         get_or_create_heap(memories) : make_heap : MemoryIndex => Heap;
++        get_or_create_table(tables) : make_table : TableIndex => TableData;
++    }
++    define_sparse_get_or_create_methods! {
+         get_or_create_interned_sig_ref(sig_refs) : make_sig_ref : ModuleInternedTypeIndex => ir::SigRef;
+         get_or_create_defined_func_ref(defined_func_refs) : make_defined_func_ref : DefinedFuncIndex => ir::FuncRef;
+         get_or_create_imported_func_ref(imported_func_refs) : make_imported_func_ref : FuncIndex => ir::FuncRef;
+-        get_or_create_table(tables) : make_table : TableIndex => TableData;
+     }
+ 
+     fn get_const_value_for_global(&mut self, index: GlobalIndex) -> Option<GlobalConstValue> {

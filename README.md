@@ -44,8 +44,9 @@ Download prebuilt packages for **Windows**, **macOS**, and **Linux** from [GitHu
 #### Build and Run
 
 ```bash
-# Prepare the local GPUI dependency on a fresh checkout or after patch updates
+# Prepare local patched dependencies on a fresh checkout or after patch updates
 python patches/gpui/prepare.py
+python patches/wasmtime/prepare.py
 
 # Run in release mode
 cargo run --release

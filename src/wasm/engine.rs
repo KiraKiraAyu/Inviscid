@@ -20,7 +20,7 @@ const EPOCH_TICK_MS: u64 = 50;
 const MIN_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MEMORY_BYTES: usize = 256 * 1024 * 1024;
 const MAX_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
-const DEFAULT_TABLE_ELEMENTS: usize = 100_000;
+const DEFAULT_TABLE_ELEMENTS: usize = 2_000_000;
 const DEFAULT_INSTANCES: usize = 16;
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
 const MAX_TIMEOUT_SECS: u64 = 300;
@@ -40,19 +40,22 @@ pub(super) fn build_engine(
     wt_config.wasm_simd(true);
     wt_config.wasm_bulk_memory(true);
     // Single-pass regalloc keeps cold-compile peak memory and compile latency bounded while
-    // keeping optimized runtime code for both Tree-sitter lex tables and heavy WASI tools.
-    wt_config.cranelift_opt_level(wasmtime::OptLevel::Speed);
+    // keeping fast compile times for both Tree-sitter lex tables and heavy WASI tools.
     wt_config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
 
     match profile {
         EngineProfile::TreeSitter => {
+            wt_config.cranelift_opt_level(wasmtime::OptLevel::Speed);
             wt_config.memory_reservation(TREE_SITTER_MAX_MEMORY_BYTES);
             // Enforce the 128 MiB reservation as a hard linear memory cap rather than only
             // reserving virtual address space.
             wt_config.memory_may_move(false);
         }
         EngineProfile::Plugin => {
-            // GHC-compiled Pandoc WASM relies on WebAssembly Exception Handling.
+            // GHC-compiled Pandoc WASM contains 745k+ functions and relies on WebAssembly Exception
+            // Handling; OptLevel::None without address maps keeps cold compile practical.
+            wt_config.cranelift_opt_level(wasmtime::OptLevel::None);
+            wt_config.generate_address_map(false);
             wt_config.wasm_exceptions(true);
             wt_config.epoch_interruption(true);
         }
