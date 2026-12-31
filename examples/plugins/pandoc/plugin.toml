@@ -99,3 +99,75 @@ args = [
     "--resource-path=${doc_dir}:${work_dir}",
     "-o", "${output}",
 ]
+
+[[contributions.importers]]
+id = "docx"
+label = "Word (.docx)"
+extensions = ["docx"]
+filter_name = "Word Document"
+args = [
+    "${input}",
+    "--from=docx",
+    "--to=gfm",
+    "-o", "${output}",
+]
+
+[[contributions.importers]]
+id = "epub"
+label = "EPUB (.epub)"
+extensions = ["epub"]
+filter_name = "EPUB E-book"
+args = [
+    "${input}",
+    "--from=epub",
+    "--to=gfm",
+    "-o", "${output}",
+]
+
+[[contributions.importers]]
+id = "html"
+label = "HTML (.html)"
+extensions = ["html", "htm"]
+filter_name = "HTML Document"
+args = [
+    "${input}",
+    "--from=html",
+    "--to=gfm",
+    "-o", "${output}",
+]
+
+[[contributions.importers]]
+id = "odt"
+label = "OpenDocument (.odt)"
+extensions = ["odt"]
+filter_name = "OpenDocument Text"
+args = [
+    "${input}",
+    "--from=odt",
+    "--to=gfm",
+    "-o", "${output}",
+]
+
+[[contributions.importers]]
+id = "rtf"
+label = "Rich Text (.rtf)"
+extensions = ["rtf"]
+filter_name = "Rich Text Format"
+args = [
+    "${input}",
+    "--from=rtf",
+    "--to=gfm",
+    "-o", "${output}",
+]
+
+[[contributions.importers]]
+id = "latex"
+label = "LaTeX (.tex)"
+extensions = ["tex", "latex"]
+filter_name = "LaTeX Document"
+args = [
+    "${input}",
+    "--from=latex",
+    "--to=gfm",
+    "-o", "${output}",
+]

@@ -688,11 +688,14 @@ impl Editor {
 
         let mut image_rx = crate::http::subscribe_image_updates();
         let mut syntax_rx = crate::syntax::subscribe_syntax_updates();
+        let mut block_rx = crate::plugins::block_render::subscribe_block_render_updates();
         if cx.is_test() {
             image_rx = image_rx.bind_to_current_thread();
             syntax_rx = syntax_rx.bind_to_current_thread();
+            block_rx = block_rx.bind_to_current_thread();
         }
-        let mut async_update_rx = futures::stream::select(image_rx, syntax_rx);
+        let mut async_update_rx =
+            futures::stream::select(futures::stream::select(image_rx, syntax_rx), block_rx);
         let async_update_task = cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             while let Some(_version) = async_update_rx.next().await {

@@ -42,7 +42,7 @@ fn window_contains_mermaid(rows: &[ParsedLine]) -> bool {
             BlockKind::CodeBlock {
                 is_fence_start: true
             }
-        ) && crate::markdown::is_mermaid_fence(crate::markdown::strip_quote_prefix(
+        ) && crate::markdown::is_diagram_fence(crate::markdown::strip_quote_prefix(
             &row.raw_text,
         )))
     })
@@ -458,7 +458,12 @@ impl ParsedLineStore {
         })
     }
 
-    pub(crate) fn refresh_resources(&mut self, images: bool, syntax: bool) -> Vec<Range<usize>> {
+    pub(crate) fn refresh_resources(
+        &mut self,
+        images: bool,
+        syntax: bool,
+        plugin_blocks: bool,
+    ) -> Vec<Range<usize>> {
         if self
             .windows
             .as_ref()
@@ -466,7 +471,7 @@ impl ParsedLineStore {
         {
             return Vec::new();
         }
-        if !images && !syntax {
+        if !images && !syntax && !plugin_blocks {
             return Vec::new();
         }
         let mut resources = self.resources.borrow().clone();
@@ -474,10 +479,10 @@ impl ParsedLineStore {
         let ranges: Vec<_> = resources
             .iter_mut()
             .filter_map(|resource| {
-                if !resource.changed(images, syntax) {
+                if !resource.changed(images, syntax, plugin_blocks) {
                     return None;
                 }
-                if resource.is_syntax() {
+                if resource.needs_rescan() {
                     syntax_ranges.push(resource.range.clone());
                 }
                 Some(resource.range.clone())
@@ -538,7 +543,7 @@ impl ParsedLineStore {
             .resources
             .borrow()
             .iter()
-            .filter(|res| !res.is_syntax())
+            .filter(|res| res.is_image())
             .map(|res| res.range.start)
             .collect();
         lines.sort_unstable();
@@ -654,12 +659,12 @@ mod tests {
         let mut store = ParsedLineStore::windowed(&buffer);
         let mut old = store.clone();
         store.read_range(0..buffer.line_count());
-        assert!(store.refresh_resources(false, true).is_empty());
+        assert!(store.refresh_resources(false, true, false).is_empty());
         crate::http::record_image_size(url, 731, 349);
-        assert_eq!(store.refresh_resources(true, false), vec![1..2]);
+        assert_eq!(store.refresh_resources(true, false, false), vec![1..2]);
         assert!(!store.shares_storage_with(&old));
-        assert!(store.refresh_resources(true, false).is_empty());
-        assert_eq!(old.refresh_resources(true, false), vec![1..2]);
+        assert!(store.refresh_resources(true, false, false).is_empty());
+        assert_eq!(old.refresh_resources(true, false, false), vec![1..2]);
     }
 
     #[test]
@@ -705,14 +710,14 @@ mod tests {
         );
         let mut store = ParsedLineStore::windowed(&buffer);
         let _ = store.read_range(0..buffer.line_count());
-        assert!(store.refresh_resources(true, false).is_empty());
+        assert!(store.refresh_resources(true, false, false).is_empty());
 
         let resolved_key = crate::http::image_size_key("./assets/pic.png", Some(&doc_path));
         assert_ne!(resolved_key, "./assets/pic.png");
         crate::http::record_image_size(&resolved_key, 640, 320);
 
-        assert_eq!(store.refresh_resources(true, false), vec![1..2]);
-        assert!(store.refresh_resources(true, false).is_empty());
+        assert_eq!(store.refresh_resources(true, false, false), vec![1..2]);
+        assert!(store.refresh_resources(true, false, false).is_empty());
     }
 
     #[test]

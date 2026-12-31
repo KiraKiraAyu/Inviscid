@@ -127,6 +127,11 @@ pub(crate) fn stage_markdown_for_export(
                 is_fence_start: true,
             } => {
                 let quote_prefix = leading_quote_prefix(parsed).to_string();
+                let stripped = crate::markdown::strip_quote_prefix(&parsed.raw_text);
+                let fence_lang = crate::markdown::fence_info(stripped)
+                    .and_then(|info| info.split_whitespace().next())
+                    .map(|l| l.to_ascii_lowercase())
+                    .unwrap_or_else(|| "mermaid".to_string());
                 let mut original_lines = vec![parsed.raw_text.clone()];
                 let mut content_lines = Vec::new();
                 idx += 1;
@@ -150,36 +155,52 @@ pub(crate) fn stage_markdown_for_export(
                     }
                 }
 
-                let rendered =
-                    crate::mermaid::prepare_mermaid_lines_for_theme(&content_lines, false);
-                let replaced = rendered.and_then(|svg| {
-                    let clean_svg = strip_svg_xml_prolog(svg.svg_str());
-                    if clean_svg.is_empty() {
-                        return None;
-                    }
-                    let (ext, bytes) = match mermaid_mode {
-                        MermaidPreprocessMode::None => return None,
-                        MermaidPreprocessMode::Svg => ("svg", clean_svg.as_bytes().to_vec()),
-                        MermaidPreprocessMode::Png => match rasterize_svg_to_png(
-                            clean_svg,
-                            DEFAULT_RASTER_SCALE,
-                        ) {
-                            Ok(png) => ("png", png),
-                            Err(err) => {
-                                crate::notifications::warn(
-                                    "export",
-                                    format!("Failed to rasterize Mermaid diagram {diagram_idx}: {err:#}"),
-                                );
-                                return None;
+                let rendered = if fence_lang == "mermaid" {
+                    crate::mermaid::prepare_mermaid_lines_for_theme(&content_lines, false)
+                } else {
+                    crate::plugins::block_render::render_block_sync(
+                        &fence_lang,
+                        &content_lines,
+                        false,
+                    )
+                };
+                let replaced = rendered.and_then(|diagram| {
+                    let (ext, bytes) = if diagram.is_png() {
+                        ("png", diagram.raw_bytes().to_vec())
+                    } else {
+                        let clean_svg = strip_svg_xml_prolog(diagram.svg_str());
+                        if clean_svg.is_empty() {
+                            return None;
+                        }
+                        match mermaid_mode {
+                            MermaidPreprocessMode::None => return None,
+                            MermaidPreprocessMode::Svg => ("svg", clean_svg.as_bytes().to_vec()),
+                            MermaidPreprocessMode::Png => {
+                                match rasterize_svg_to_png(clean_svg, DEFAULT_RASTER_SCALE) {
+                                    Ok(png) => ("png", png),
+                                    Err(err) => {
+                                        crate::notifications::warn(
+                                            "export",
+                                            format!(
+                                                "Failed to rasterize diagram {diagram_idx}: {err:#}"
+                                            ),
+                                        );
+                                        return None;
+                                    }
+                                }
                             }
-                        },
+                        }
                     };
 
-                    let dir = assets_dir.get_or_insert_with(|| work_dir.join(MERMAID_ASSETS_DIR_NAME));
+                    let dir =
+                        assets_dir.get_or_insert_with(|| work_dir.join(MERMAID_ASSETS_DIR_NAME));
                     if let Err(err) = std::fs::create_dir_all(dir.as_path()) {
                         crate::notifications::warn(
                             "export",
-                            format!("Failed to create Mermaid staging dir '{}': {err}", dir.display()),
+                            format!(
+                                "Failed to create Mermaid staging dir '{}': {err}",
+                                dir.display()
+                            ),
                         );
                         return None;
                     }
@@ -188,7 +209,10 @@ pub(crate) fn stage_markdown_for_export(
                     if let Err(err) = std::fs::write(&asset_path, bytes) {
                         crate::notifications::warn(
                             "export",
-                            format!("Failed to write staged Mermaid asset '{}': {err}", asset_path.display()),
+                            format!(
+                                "Failed to write staged Mermaid asset '{}': {err}",
+                                asset_path.display()
+                            ),
                         );
                         return None;
                     }

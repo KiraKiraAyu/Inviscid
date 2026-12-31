@@ -24,6 +24,9 @@ enum State {
         grammar: Option<Weak<crate::syntax::LoadedGrammar>>,
         retry_epoch: u64,
     },
+    PluginBlock {
+        version: usize,
+    },
 }
 
 fn image_signature(url: &str, size_key: &str) -> (bool, bool, Option<(u32, u32)>) {
@@ -49,12 +52,30 @@ fn syntax_block_end(window_start: usize, rows: &[ParsedLine], search_from: usize
                 row.kind,
                 BlockKind::CodeBlock {
                     is_fence_start: false
+                } | BlockKind::MermaidBlock {
+                    is_fence_start: false
                 }
             )
         })
         .map_or(window_start + rows.len(), |close| {
             window_start + search_from + close + 1
         })
+}
+
+fn plugin_block_language(raw_text: &str) -> Option<String> {
+    let content = crate::markdown::strip_quote_prefix(raw_text);
+    let lang = crate::markdown::fence_info(content)?
+        .split_whitespace()
+        .next()?
+        .to_ascii_lowercase();
+    (lang != "mermaid" && crate::plugins::block_render::has_block_renderer(&lang)).then_some(lang)
+}
+
+fn plugin_block_resource(range: Range<usize>, version: usize) -> Resource {
+    Resource {
+        range,
+        state: State::PluginBlock { version },
+    }
 }
 
 fn fence_language(raw_text: &str) -> Option<String> {
@@ -74,8 +95,12 @@ fn syntax_resource(range: Range<usize>, language: String, retry_epoch: u64) -> R
 }
 
 impl Resource {
-    pub fn is_syntax(&self) -> bool {
-        matches!(self.state, State::Syntax { .. })
+    pub fn is_image(&self) -> bool {
+        matches!(self.state, State::Image { .. })
+    }
+
+    pub fn needs_rescan(&self) -> bool {
+        matches!(self.state, State::Syntax { .. } | State::PluginBlock { .. })
     }
 
     pub fn collect(
@@ -85,6 +110,7 @@ impl Resource {
         context: Option<(&SourceSnapshot, &StructureIndex)>,
     ) -> Vec<Self> {
         let retry_epoch = crate::syntax::syntax_retry_epoch();
+        let block_version = crate::plugins::block_render::block_render_version();
         let mut resources = Vec::new();
 
         // When a window starts inside a multi-window fenced code block, recover its opening
@@ -94,16 +120,24 @@ impl Resource {
             && matches!(
                 first.kind,
                 BlockKind::CodeBlockContent
+                    | BlockKind::MermaidBlockContent
                     | BlockKind::CodeBlock {
+                        is_fence_start: false
+                    }
+                    | BlockKind::MermaidBlock {
                         is_fence_start: false
                     }
             )
             && let Some((open_line, _)) = index.fence_range(SourceLine::new(start))
             && open_line.index() < start
-            && let Some(language) = fence_language(&source.source_line(open_line))
         {
+            let opener = source.source_line(open_line);
             let end = syntax_block_end(start, rows, 0);
-            resources.push(syntax_resource(start..end, language, retry_epoch));
+            if let Some(_plugin_lang) = plugin_block_language(&opener) {
+                resources.push(plugin_block_resource(start..end, block_version));
+            } else if let Some(language) = fence_language(&opener) {
+                resources.push(syntax_resource(start..end, language, retry_epoch));
+            }
         }
 
         for (offset, row) in rows.iter().enumerate() {
@@ -124,11 +158,22 @@ impl Resource {
                 row.kind,
                 BlockKind::CodeBlock {
                     is_fence_start: true
+                } | BlockKind::MermaidBlock {
+                    is_fence_start: true
                 }
-            ) && let Some(language) = fence_language(&row.raw_text)
-            {
+            ) {
                 let end = syntax_block_end(start, rows, offset + 1);
-                resources.push(syntax_resource(line..end, language, retry_epoch));
+                if let Some(_plugin_lang) = plugin_block_language(&row.raw_text) {
+                    resources.push(plugin_block_resource(line..end, block_version));
+                } else if matches!(
+                    row.kind,
+                    BlockKind::CodeBlock {
+                        is_fence_start: true
+                    }
+                ) && let Some(language) = fence_language(&row.raw_text)
+                {
+                    resources.push(syntax_resource(line..end, language, retry_epoch));
+                }
             }
         }
         resources
@@ -171,7 +216,7 @@ impl Resource {
         }
     }
 
-    pub fn changed(&mut self, images: bool, syntax: bool) -> bool {
+    pub fn changed(&mut self, images: bool, syntax: bool, plugin_blocks: bool) -> bool {
         match &mut self.state {
             State::Image {
                 url,
@@ -209,6 +254,12 @@ impl Resource {
                 *previous = Some(Arc::downgrade(&next_arc));
                 !same
             }
+            State::PluginBlock { version } if plugin_blocks => {
+                let next = crate::plugins::block_render::block_render_version();
+                let changed = *version != next;
+                *version = next;
+                changed
+            }
             _ => false,
         }
     }
@@ -244,17 +295,17 @@ mod tests {
         let mut resources = Resource::collect(range.start, &rows, None, Some((&source, &index)));
         assert_eq!(resources.len(), 1);
         assert_eq!(resources[0].range, 5..12);
-        assert!(resources[0].is_syntax());
+        assert!(resources[0].needs_rescan());
 
-        let changed_before = resources[0].changed(false, true);
+        let changed_before = resources[0].changed(false, true, false);
         let already_loaded = crate::syntax::peek_global_loaded("json").is_some();
         assert!(!changed_before);
 
         if !already_loaded {
             crate::syntax::registry::register_global_wasm_grammar("json", JSON_GRAMMAR_WASM, None)
                 .expect("register json grammar");
-            assert!(resources[0].changed(false, true));
-            assert!(!resources[0].changed(false, true));
+            assert!(resources[0].changed(false, true, false));
+            assert!(!resources[0].changed(false, true, false));
         }
     }
 }

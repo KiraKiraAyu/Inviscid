@@ -833,7 +833,15 @@ fn file_menu_export_actions_respect_document_exportability_and_shortcuts() {
     let export_pdf_meta = keybindings()
         .find(|meta| meta.id == "ExportPdf")
         .expect("ExportPdf keybinding missing");
-    assert_eq!(export_pdf_meta.primary_keystroke(), "secondary-shift-p");
+    #[cfg(target_os = "macos")]
+    assert_eq!(export_pdf_meta.primary_keystroke(), "cmd-alt-p");
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(export_pdf_meta.primary_keystroke(), "alt-shift-p");
+
+    let palette_meta = keybindings()
+        .find(|meta| meta.id == "OpenCommandPalette")
+        .expect("OpenCommandPalette keybinding missing");
+    assert_eq!(palette_meta.primary_keystroke(), "secondary-shift-p");
 
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let md_path = temp_dir.path().join("notes.md");
@@ -900,7 +908,10 @@ fn file_menu_export_actions_respect_document_exportability_and_shortcuts() {
             Some(ActiveMenu::File)
         );
 
-        cx.simulate_keystrokes("secondary-shift-p");
+        #[cfg(target_os = "macos")]
+        cx.simulate_keystrokes("cmd-alt-p");
+        #[cfg(not(target_os = "macos"))]
+        cx.simulate_keystrokes("alt-shift-p");
         cx.run_until_parked();
         assert_eq!(
             cx.update(|_, cx| app.read(cx).active_menu()),

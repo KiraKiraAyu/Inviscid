@@ -206,6 +206,7 @@ pub struct DocumentLayoutCache {
     pub doc_path: Option<PathBuf>,
     pub image_cache_version: usize,
     pub syntax_cache_version: usize,
+    pub plugin_block_cache_version: usize,
     pub fold_version: usize,
     pub font_size: f32,
     pub line_height: f32,
@@ -241,6 +242,7 @@ impl Default for DocumentLayoutCache {
             doc_path: None,
             image_cache_version: 0,
             syntax_cache_version: 0,
+            plugin_block_cache_version: 0,
             fold_version: 0,
             font_size: 15.0,
             line_height: 1.6,
@@ -1328,6 +1330,7 @@ impl Editor {
             disclosure.col,
             crate::http::image_cache_version(),
             crate::syntax::syntax_cache_version(),
+            crate::plugins::block_render::block_render_version(),
         );
     }
 

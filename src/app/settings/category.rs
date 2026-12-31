@@ -13,6 +13,7 @@ pub enum SettingsCategory {
     Appearance,
     Editor,
     Keybindings,
+    Plugins,
 }
 
 impl SettingsCategory {
@@ -22,6 +23,7 @@ impl SettingsCategory {
             Self::Appearance,
             Self::Editor,
             Self::Keybindings,
+            Self::Plugins,
         ]
     }
 
@@ -31,6 +33,7 @@ impl SettingsCategory {
             Self::Appearance => "Appearance",
             Self::Editor => "Editor",
             Self::Keybindings => "Keybindings",
+            Self::Plugins => "Plugins",
         }
     }
 
@@ -40,6 +43,7 @@ impl SettingsCategory {
             Self::Appearance => TextKey::SettingsCategoryAppearance,
             Self::Editor => TextKey::SettingsCategoryEditor,
             Self::Keybindings => TextKey::SettingsCategoryKeybindings,
+            Self::Plugins => TextKey::SettingsCategoryPlugins,
         }
     }
 
@@ -49,6 +53,7 @@ impl SettingsCategory {
             Self::Appearance => IconName::Palette,
             Self::Editor => IconName::FileText,
             Self::Keybindings => IconName::Keyboard,
+            Self::Plugins => IconName::Puzzle,
         }
     }
 }

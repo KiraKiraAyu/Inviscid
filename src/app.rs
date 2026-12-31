@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 pub mod about;
 pub mod actions;
+pub mod command_palette;
 pub mod commands;
 pub(crate) mod editor_chrome;
 pub(crate) mod image_cache;
@@ -11,6 +12,9 @@ pub(crate) mod menu;
 pub mod message_history;
 pub mod open_urls;
 pub(crate) mod outline_panel;
+pub mod plugin_form_modal;
+pub mod plugin_panel;
+pub mod plugin_ui;
 pub mod project_panel;
 pub(crate) mod search_panel;
 pub mod settings;
@@ -48,6 +52,10 @@ pub struct InviscidWindow {
     workspace: Entity<Workspace>,
     active_menu: Option<ActiveMenu>,
     update_changelog_open: bool,
+    command_palette: Option<Entity<command_palette::CommandPalette>>,
+    _command_palette_sub: Option<Subscription>,
+    plugin_form_modal: Option<Entity<plugin_form_modal::PluginFormModal>>,
+    _plugin_form_sub: Option<Subscription>,
     cached_window_bounds: Option<WindowLayoutState>,
     window_persistence_attached: bool,
     close_prompt_active: bool,
@@ -109,6 +117,10 @@ impl InviscidWindow {
             workspace,
             active_menu: None,
             update_changelog_open: false,
+            command_palette: None,
+            _command_palette_sub: None,
+            plugin_form_modal: None,
+            _plugin_form_sub: None,
             cached_window_bounds: None,
             window_persistence_attached: false,
             close_prompt_active: false,
@@ -305,6 +317,94 @@ impl InviscidWindow {
         }
     }
 
+    pub fn is_command_palette_open(&self) -> bool {
+        self.command_palette.is_some()
+    }
+
+    pub fn command_palette(&self) -> Option<&Entity<command_palette::CommandPalette>> {
+        self.command_palette.as_ref()
+    }
+
+    pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(cx);
+        let can_export = commands::can_export_active_document(self, cx);
+        let palette = cx.new(|cx| command_palette::CommandPalette::new(can_export, cx));
+        let sub = cx.subscribe_in(
+            &palette,
+            window,
+            |this, _palette, event: &command_palette::CommandPaletteEvent, window, cx| match event {
+                command_palette::CommandPaletteEvent::Execute(action) => {
+                    let action = action.boxed_clone();
+                    this.close_command_palette(cx);
+                    let focus = this.focus_handle.clone();
+                    window.defer(cx, move |window, cx| {
+                        focus.dispatch_action(action.as_ref(), window, cx);
+                    });
+                }
+                command_palette::CommandPaletteEvent::Dismiss => {
+                    this.close_command_palette(cx);
+                    window.focus(&this.focus_handle, cx);
+                }
+            },
+        );
+        self.command_palette = Some(palette);
+        self._command_palette_sub = Some(sub);
+        cx.notify();
+    }
+
+    pub fn close_command_palette(&mut self, cx: &mut Context<Self>) {
+        if self.command_palette.take().is_some() {
+            self._command_palette_sub = None;
+            cx.notify();
+        }
+    }
+
+    pub fn is_plugin_form_modal_open(&self) -> bool {
+        self.plugin_form_modal.is_some()
+    }
+
+    pub fn plugin_form_modal(&self) -> Option<&Entity<plugin_form_modal::PluginFormModal>> {
+        self.plugin_form_modal.as_ref()
+    }
+
+    pub fn open_plugin_form_modal(
+        &mut self,
+        spec: crate::plugins::FormSpec,
+        on_submit: impl FnOnce(serde_json::Value, &mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menu(cx);
+        self.close_command_palette(cx);
+        let modal = cx.new(|cx| plugin_form_modal::PluginFormModal::new(spec, cx));
+        let mut submit_cb = Some(on_submit);
+        let sub = cx.subscribe(
+            &modal,
+            move |this, _modal, event: &plugin_form_modal::PluginFormModalEvent, cx| match event {
+                plugin_form_modal::PluginFormModalEvent::Submit(values) => {
+                    let vals = values.clone();
+                    this.close_plugin_form_modal(cx);
+                    if let Some(cb) = submit_cb.take() {
+                        cb(vals, this, cx);
+                    }
+                }
+                plugin_form_modal::PluginFormModalEvent::Cancel => {
+                    submit_cb.take();
+                    this.close_plugin_form_modal(cx);
+                }
+            },
+        );
+        self.plugin_form_modal = Some(modal);
+        self._plugin_form_sub = Some(sub);
+        cx.notify();
+    }
+
+    pub fn close_plugin_form_modal(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_form_modal.take().is_some() {
+            self._plugin_form_sub = None;
+            cx.notify();
+        }
+    }
+
     /// Closes the dropdown menu, then runs `f` once the closing repaint has been presented.
     ///
     /// gpui runs `Context::defer_in` and `Context::on_next_frame` callbacks *before*
@@ -371,7 +471,11 @@ impl Render for InviscidWindow {
         };
 
         // `escape` is only claimable while a menu or modal overlay is open; see `key_context::MENU_OPEN`.
-        let app_context = if self.active_menu.is_some() || self.update_changelog_open {
+        let app_context = if self.active_menu.is_some()
+            || self.update_changelog_open
+            || self.command_palette.is_some()
+            || self.plugin_form_modal.is_some()
+        {
             crate::ui::key_context::APP_WITH_MENU_OPEN
         } else {
             crate::ui::key_context::APP
@@ -399,7 +503,9 @@ impl Render for InviscidWindow {
                 .relative()
                 .child(self.titlebar.clone())
                 .child(self.workspace.clone())
-                .children(changelog_modal),
+                .children(changelog_modal)
+                .children(self.command_palette.clone())
+                .children(self.plugin_form_modal.clone()),
             menu_snapshot.can_export,
             cx,
         )

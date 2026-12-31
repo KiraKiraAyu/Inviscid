@@ -22,7 +22,7 @@ pub(super) fn scan(
                 close.index() - start.index() <= MAX_PREVIEW_BLOCK_EXPANSION && {
                     let line = source.source_line(start);
                     let prefix = index.quote_prefix(start);
-                    super::is_mermaid_fence(&line[prefix..])
+                    super::is_diagram_fence(&line[prefix..])
                 }
             });
         (!is_small_mermaid).then_some((start.index(), end.map(|e| e.index())))
@@ -52,19 +52,31 @@ pub(super) fn scan(
                 {
                     let opener = source.source_line(SourceLine::new(open));
                     let prefix = index.quote_prefix(SourceLine::new(open));
-                    if super::is_mermaid_fence(&opener[prefix..]) {
-                        let mermaid_lines: Vec<String> = (open + 1..close_idx)
+                    if let Some(lang) = super::diagram_fence_language(&opener[prefix..]) {
+                        let diagram_lines: Vec<String> = (open + 1..close_idx)
                             .map(|r| {
                                 let l = source.source_line(SourceLine::new(r));
                                 let p = index.quote_prefix(SourceLine::new(r));
                                 l[p..].to_owned()
                             })
                             .collect();
-                        if !crate::mermaid::is_mermaid_cached_for_theme(
-                            &mermaid_lines,
+                        if lang == "mermaid" {
+                            if !crate::mermaid::is_mermaid_cached_for_theme(
+                                &diagram_lines,
+                                options.is_dark_theme,
+                            ) {
+                                has_deferred = true;
+                            }
+                        } else if !crate::plugins::block_render::is_block_cached(
+                            &lang,
+                            &diagram_lines,
                             options.is_dark_theme,
                         ) {
-                            has_deferred = true;
+                            crate::plugins::block_render::schedule_block_render(
+                                &lang,
+                                &diagram_lines,
+                                options.is_dark_theme,
+                            );
                         }
                     }
                 }

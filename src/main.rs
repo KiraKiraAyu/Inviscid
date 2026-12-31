@@ -48,6 +48,7 @@ fn main() {
         // Bind default and configured keybindings
         app::actions::apply_configured_keys(&config, cx);
         let plugin_manager = inviscid::plugins::PluginManager::from_config(&config);
+        inviscid::plugins::set_global_plugin_manager(Some(plugin_manager.clone()));
         cx.set_global(plugin_manager);
         cx.set_global(config);
         app::actions::register_global_actions(cx);

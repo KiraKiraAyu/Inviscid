@@ -31,6 +31,6 @@ pub use outline::{OutlineItem, collect_outline};
 pub(crate) use prefix::*;
 pub(crate) use projection::*;
 pub use scanner::MarkdownScanner;
-pub(crate) use scanner::{ScanOptions, is_mermaid_fence, *};
+pub(crate) use scanner::{ScanOptions, *};
 pub use types::BlockKind;
 pub(crate) use types::*;

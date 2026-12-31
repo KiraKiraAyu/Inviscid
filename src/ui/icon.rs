@@ -31,6 +31,7 @@ pub enum IconName {
     AlertTriangle,
     AlertCircle,
     Trash,
+    Puzzle,
 }
 
 impl IconName {
@@ -65,6 +66,7 @@ impl IconName {
             Self::AlertTriangle => "icons/alert_triangle.svg",
             Self::AlertCircle => "icons/alert_circle.svg",
             Self::Trash => "icons/trash.svg",
+            Self::Puzzle => "icons/puzzle.svg",
         }
     }
 
@@ -99,6 +101,7 @@ impl IconName {
             Self::AlertTriangle,
             Self::AlertCircle,
             Self::Trash,
+            Self::Puzzle,
         ]
     }
 

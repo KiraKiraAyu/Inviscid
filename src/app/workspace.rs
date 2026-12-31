@@ -119,6 +119,8 @@ pub struct Workspace {
     _project_panel_sub: Subscription,
     outline_panel: Entity<OutlinePanel>,
     _outline_panel_sub: Subscription,
+    plugin_panel: Entity<crate::app::plugin_panel::PluginSidebarPanel>,
+    _plugin_panel_sub: Subscription,
     root_dir: Option<PathBuf>,
     sidebar_visible: bool,
     sidebar_width: Pixels,
@@ -247,6 +249,124 @@ impl Workspace {
         )
     }
 
+    fn subscribe_plugin_panel(
+        plugin_panel: &Entity<crate::app::plugin_panel::PluginSidebarPanel>,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(
+            plugin_panel,
+            |this, _panel, event: &crate::app::plugin_panel::PluginSidebarPanelEvent, cx| {
+                match event {
+                    crate::app::plugin_panel::PluginSidebarPanelEvent::RequestRender {
+                        panel_id,
+                        action,
+                    } => {
+                        this.run_plugin_panel_render(panel_id.clone(), action.clone(), cx);
+                    }
+                    crate::app::plugin_panel::PluginSidebarPanelEvent::JumpLine(line) => {
+                        this.jump_to_outline(SourceLine::new(*line), cx);
+                    }
+                    crate::app::plugin_panel::PluginSidebarPanelEvent::ReplaceDocument(doc) => {
+                        if let Some(editor) = this.active_editor().cloned() {
+                            let doc = doc.clone();
+                            editor.update(cx, |ed, cx| {
+                                if !ed.can_edit() {
+                                    return;
+                                }
+                                ed.perform_edit(cx, |ed| {
+                                    let start = Position::new(SourceLine::new(0), 0);
+                                    let last_idx = ed.buffer().line_count().saturating_sub(1);
+                                    let last_line = SourceLine::new(last_idx);
+                                    let end =
+                                        Position::new(last_line, ed.buffer().line_len(last_line));
+                                    ed.buffer_mut().replace_range((start, end), &doc);
+                                });
+                            });
+                        }
+                    }
+                    crate::app::plugin_panel::PluginSidebarPanelEvent::ReplaceSelection(sel) => {
+                        if let Some(editor) = this.active_editor().cloned() {
+                            let sel = sel.clone();
+                            editor.update(cx, |ed, cx| {
+                                if !ed.can_edit() {
+                                    return;
+                                }
+                                let range = ed.buffer().selection().range();
+                                ed.perform_edit(cx, |ed| {
+                                    ed.buffer_mut().replace_range(range, &sel);
+                                });
+                            });
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    fn run_plugin_panel_render(
+        &mut self,
+        panel_id: String,
+        action: Option<crate::app::plugin_ui::UiActionEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pm) = cx.try_global::<crate::plugins::PluginManager>().cloned() else {
+            return;
+        };
+        let is_dark_theme = cx.global::<ThemeManager>().theme().is_dark();
+        let (document_text, selected_text, title, doc_path) =
+            if let Some(editor) = self.active_editor() {
+                use crate::buffer::LineSource;
+                let ed = editor.read(cx);
+                let sel = ed.buffer().selection();
+                (
+                    crate::plugins::snapshot_to_string(&ed.buffer().source_snapshot()),
+                    if sel.is_empty() {
+                        None
+                    } else {
+                        ed.buffer().selected_text()
+                    },
+                    ed.title(),
+                    ed.file_path_buf(),
+                )
+            } else {
+                (String::new(), None, String::new(), None)
+            };
+        let req = crate::plugins::PluginPanelRequest {
+            document_text,
+            selected_text,
+            title,
+            doc_path,
+            workspace_root: self.root_dir.clone(),
+            is_dark_theme,
+            action_id: action.as_ref().map(|a| a.action_id.clone()),
+            action_payload: action.and_then(|a| a.payload),
+            cancel: None,
+        };
+        let panel = self.plugin_panel.clone();
+        cx.spawn(async move |_this, cx| {
+            let pid = panel_id.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { pm.render_panel(&pid, &req) })
+                .await;
+            let _ = panel.update(cx, |p, cx| {
+                p.apply_render_result(&panel_id, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn plugin_panel(&self) -> &Entity<crate::app::plugin_panel::PluginSidebarPanel> {
+        &self.plugin_panel
+    }
+
+    pub fn open_plugin_panel(&mut self, full_id: String, cx: &mut Context<Self>) {
+        self.show_sidebar(SidebarView::Plugins, cx);
+        self.plugin_panel.update(cx, |panel, cx| {
+            panel.select_panel(full_id, cx);
+        });
+    }
+
     fn build_with_layout(
         root_dir: Option<PathBuf>,
         active_file: Option<PathBuf>,
@@ -324,6 +444,8 @@ impl Workspace {
         let project_panel_sub = Self::subscribe_project_panel(&project_panel, cx);
         let outline_panel = cx.new(|cx| OutlinePanel::new(cx.focus_handle()));
         let outline_panel_sub = Self::subscribe_outline_panel(&outline_panel, cx);
+        let plugin_panel = cx.new(|_| crate::app::plugin_panel::PluginSidebarPanel::new());
+        let plugin_panel_sub = Self::subscribe_plugin_panel(&plugin_panel, cx);
         let search_panel = cx.new(|cx| SearchPanel::with_file_index(file_index.clone(), cx));
         search_panel.update(cx, |sp, cx| sp.set_root_dir(root_dir.clone(), cx));
         let image_cache = crate::app::BoundedImageCache::new(cx);
@@ -338,6 +460,8 @@ impl Workspace {
             _project_panel_sub: project_panel_sub,
             outline_panel,
             _outline_panel_sub: outline_panel_sub,
+            plugin_panel,
+            _plugin_panel_sub: plugin_panel_sub,
             root_dir,
             sidebar_visible: layout.sidebar_visible,
             sidebar_width: layout.sidebar_width,
@@ -897,6 +1021,35 @@ impl Workspace {
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
         let find_bar = self.transfer_find_bar(cx);
         let (editor, subscription, load_task) = Self::init_editor(None, self.root_dir.clone(), cx);
+        self.tabs.push(TabItem {
+            _load_task: load_task,
+            editor,
+            kind: TabKind::Editor,
+            is_pinned: false,
+            _subscription: subscription,
+        });
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.restore_find_bar(find_bar, cx);
+        self.sync_active_editor_state(cx);
+    }
+
+    pub fn open_imported_markdown(
+        &mut self,
+        _title: String,
+        markdown: String,
+        cx: &mut Context<Self>,
+    ) {
+        let find_bar = self.transfer_find_bar(cx);
+        let (editor, subscription, load_task) = Self::init_editor(None, self.root_dir.clone(), cx);
+        editor.update(cx, |ed, cx| {
+            ed.perform_edit(cx, |ed| {
+                let start = crate::buffer::Position::new(crate::buffer::SourceLine::new(0), 0);
+                let last_idx = ed.buffer().line_count().saturating_sub(1);
+                let last_line = crate::buffer::SourceLine::new(last_idx);
+                let end = crate::buffer::Position::new(last_line, ed.buffer().line_len(last_line));
+                ed.buffer_mut().replace_range((start, end), &markdown);
+            });
+        });
         self.tabs.push(TabItem {
             _load_task: load_task,
             editor,
@@ -1852,6 +2005,11 @@ impl Workspace {
             self.sidebar_visible = true;
             self.sidebar_view = view;
             self.sync_sidebar_state(cx);
+            if view == SidebarView::Plugins {
+                self.plugin_panel.update(cx, |panel, cx| {
+                    panel.request_active_refresh(cx);
+                });
+            }
             cx.emit(WorkspaceEvent::LayoutChanged);
             cx.notify();
         }
@@ -2164,6 +2322,7 @@ impl Render for Workspace {
                         let content = match self.sidebar_view {
                             SidebarView::Files => self.project_panel.clone().into_any_element(),
                             SidebarView::Search => self.project_panel.clone().into_any_element(),
+                            SidebarView::Plugins => self.plugin_panel.clone().into_any_element(),
                         };
                         this.child(sidebar::render_sidebar_panel(
                             self.sidebar_width,

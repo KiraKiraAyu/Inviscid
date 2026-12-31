@@ -1,11 +1,15 @@
 use crate::app::SidebarView;
-use crate::app::actions::{ToggleOutlineSidebar, ToggleSearchSidebar, ToggleSidebar};
+use crate::app::actions::{
+    RunPluginCommand, ToggleOutlineSidebar, TogglePluginsSidebar, ToggleSearchSidebar,
+    ToggleSidebar,
+};
 use crate::app::message_history::level_visuals;
 use crate::config::AppConfig;
 use crate::editor::{EditorStatusMeta, ExternalChangeState};
 use crate::i18n::{ActiveLocale, PluralKeys, TextKey};
 use crate::notifications::ticker::{TickSchedule, ToastRenderFrame, ToastTickerState};
 use crate::notifications::{self, NotificationStore, ToastLevelSetting, single_line_preview};
+use crate::plugins::{PluginManager, PluginStatusItemState, StatusItemAlignment};
 use crate::theme::{DEFAULT_THEME, Theme, ThemeManager};
 
 const WORD_PLURALS: PluralKeys = PluralKeys {
@@ -43,6 +47,8 @@ pub struct StatusBar {
     _toast_sub_task: Option<Task<()>>,
     _config_subscription: Option<Subscription>,
     toast_timer_task: Option<Task<()>>,
+    subscribed_plugins: bool,
+    _plugin_sub_task: Option<Task<()>>,
 }
 
 const FPS_SAMPLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
@@ -126,7 +132,32 @@ impl StatusBar {
             _toast_sub_task: None,
             _config_subscription: None,
             toast_timer_task: None,
+            subscribed_plugins: false,
+            _plugin_sub_task: None,
         }
+    }
+
+    fn ensure_plugin_subscription(&mut self, cx: &mut Context<Self>) {
+        if self.subscribed_plugins {
+            return;
+        }
+        let Some(pm) = cx.try_global::<PluginManager>() else {
+            return;
+        };
+        self.subscribed_plugins = true;
+        let mut rx = pm.subscribe();
+        if cx.is_test() {
+            rx = rx.bind_to_current_thread();
+        }
+        self._plugin_sub_task = Some(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while rx.next().await.is_some() {
+                let alive = this.update(cx, |_sb, cx| cx.notify()).is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        }));
     }
 
     fn current_toast_level(cx: &App) -> ToastLevelSetting {
@@ -356,6 +387,22 @@ impl StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_notification_subscription(cx);
+        self.ensure_plugin_subscription(cx);
+        let (has_plugin_panels, plugin_left_items, plugin_right_items) = cx
+            .try_global::<PluginManager>()
+            .map(|pm| {
+                let has_panels = !pm.ui_panels().is_empty();
+                let mut left = Vec::new();
+                let mut right = Vec::new();
+                for item in pm.status_items().into_iter().take(6) {
+                    match item.alignment {
+                        StatusItemAlignment::Left => left.push(item),
+                        StatusItemAlignment::Right => right.push(item),
+                    }
+                }
+                (has_panels, left, right)
+            })
+            .unwrap_or_default();
         let toast_level = Self::current_toast_level(cx);
         if self.toast_ticker.apply_setting(toast_level) {
             self.toast_timer_task = None;
@@ -505,6 +552,12 @@ impl Render for StatusBar {
             )
         });
 
+        let right_group = right_group.children(
+            plugin_right_items
+                .into_iter()
+                .map(|item| render_plugin_status_item(item, &theme)),
+        );
+
         let right_group = right_group
             .child(
                 div()
@@ -563,7 +616,21 @@ impl Render for StatusBar {
                                 active_sidebar == Some(SidebarView::Search),
                                 Box::new(ToggleSearchSidebar),
                                 &theme,
-                            )),
+                            ))
+                            .when(has_plugin_panels, |this| {
+                                this.child(render_sidebar_switch(
+                                    "sidebar_plugins_btn",
+                                    IconName::Puzzle,
+                                    active_sidebar == Some(SidebarView::Plugins),
+                                    Box::new(TogglePluginsSidebar),
+                                    &theme,
+                                ))
+                            }),
+                    )
+                    .children(
+                        plugin_left_items
+                            .into_iter()
+                            .map(|item| render_plugin_status_item(item, &theme)),
                     )
                     .when_some(self.meta.as_ref(), |this, meta| {
                         let line_str = (meta.cursor_pos.line + 1).to_string();
@@ -598,6 +665,42 @@ fn external_change_button(
         .child(label.into())
 }
 
+fn render_plugin_status_item(item: PluginStatusItemState, theme: &Theme) -> AnyElement {
+    let display = if item.text.is_empty() {
+        item.label.clone()
+    } else {
+        item.text.clone()
+    };
+    let selector = format!("plugin_status_item_{}", item.full_id);
+    let el_id = SharedString::from(format!("status_item_{}", item.full_id));
+    let cmd_action = item
+        .command_id
+        .map(|cid| RunPluginCommand(format!("plugin:{}:{cid}", item.plugin_id)));
+    let tooltip_text = item.tooltip;
+    let is_clickable = cmd_action.is_some();
+
+    let mut el = div()
+        .id(ElementId::Name(el_id))
+        .debug_selector(move || selector)
+        .px(Spacing::XS)
+        .rounded(Radius::SM)
+        .text_size(FontSize::SM)
+        .text_color(theme.text_secondary)
+        .when(is_clickable, |this| {
+            this.cursor_pointer().hover(|s| s.bg(theme.btn_hover))
+        })
+        .when_some(cmd_action, |this, action| {
+            this.on_click(move |_, window, cx| {
+                window.dispatch_action(action.boxed_clone(), cx);
+            })
+        })
+        .child(display);
+    if let Some(tt) = tooltip_text {
+        el = el.tooltip(Tooltip::text(tt));
+    }
+    el.into_any_element()
+}
+
 /// One panel toggle; highlighted while its panel is on screen.
 fn render_sidebar_switch(
     id: &'static str,
@@ -608,6 +711,7 @@ fn render_sidebar_switch(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .size(ControlHeight::MD)
         .flex()
         .items_center()

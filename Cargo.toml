@@ -55,6 +55,9 @@ wasmtime = { version = "48.0", default-features = false, features = [
     "gc-drc",
 ] }
 wasmtime-wasi = { version = "48.0", default-features = false, features = ["p1"] }
+zip = { version = "9.8.2", default-features = false, features = [
+    "deflate-flate2",
+] }
 resvg = { version = "0.49.0", default-features = false, features = [
     "text",
     "system-fonts",
@@ -75,9 +78,6 @@ image = { version = "0.25.10", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-zip = { version = "9.8.2", default-features = false, features = [
-    "deflate-flate2",
-] }
 windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Foundation",
@@ -102,9 +102,6 @@ gpui = { version = "0.3.0", features = ["test-support"] }
 wat = "1"
 flate2 = "1.1"
 tar = { version = "0.4.46", default-features = false }
-zip = { version = "9.8.2", default-features = false, features = [
-    "deflate-flate2",
-] }
 
 [patch.crates-io]
 # Run python patches/gpui/prepare.py first; see patches/gpui/README.md.

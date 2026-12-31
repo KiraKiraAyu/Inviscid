@@ -448,6 +448,10 @@ fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::M
         .try_global::<crate::plugins::PluginManager>()
         .map(|pm| pm.exporters())
         .unwrap_or_default();
+    let plugin_importers = cx
+        .try_global::<crate::plugins::PluginManager>()
+        .map(|pm| pm.importers())
+        .unwrap_or_default();
     let plugin_commands = cx
         .try_global::<crate::plugins::PluginManager>()
         .map(|pm| pm.commands())
@@ -458,6 +462,18 @@ fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::M
         gpui::MenuItem::action(cx.t(TextKey::MenuNewWindow).to_string(), NewWindow),
         gpui::MenuItem::action(cx.t(TextKey::MenuOpenFile).to_string(), OpenFile),
         gpui::MenuItem::action(cx.t(TextKey::MenuOpenFolder).to_string(), OpenFolder),
+    ];
+    for importer in plugin_importers {
+        let label = cx.tf(
+            TextKey::MenuImportPluginFormat,
+            &[("format", importer.label.as_str())],
+        );
+        file_items.push(gpui::MenuItem::action(
+            label,
+            crate::app::actions::RunImporter(importer.full_id),
+        ));
+    }
+    file_items.extend([
         gpui::MenuItem::action(cx.t(TextKey::MenuSave).to_string(), SaveFile),
         gpui::MenuItem::action(cx.t(TextKey::MenuSaveAs).to_string(), SaveFileAs),
         gpui::MenuItem::separator(),
@@ -465,7 +481,7 @@ fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::M
             .disabled(!window.can_export),
         gpui::MenuItem::action(cx.t(TextKey::MenuExportPdf).to_string(), ExportPdf)
             .disabled(!window.can_export),
-    ];
+    ]);
     for exporter in plugin_exporters {
         let label = cx.tf(
             TextKey::MenuExportPluginFormat,
@@ -542,6 +558,11 @@ fn build_native_menus(window: NativeMenuWindowSnapshot, cx: &App) -> Vec<gpui::M
     let edit_menu = gpui::Menu::new(cx.t(TextKey::MenuEdit).to_string()).items(edit_items);
 
     let view_menu = gpui::Menu::new(cx.t(TextKey::MenuView).to_string()).items(vec![
+        gpui::MenuItem::action(
+            cx.t(TextKey::MenuCommandPalette).to_string(),
+            crate::app::actions::OpenCommandPalette,
+        ),
+        gpui::MenuItem::separator(),
         gpui::MenuItem::action(
             cx.t(TextKey::MenuSidebar).to_string(),
             crate::app::actions::ToggleSidebar,
@@ -683,6 +704,10 @@ fn render_file_dropdown(can_export: bool, cx: &mut App) -> impl IntoElement {
         .try_global::<crate::plugins::PluginManager>()
         .map(|pm| pm.exporters())
         .unwrap_or_default();
+    let plugin_importers = cx
+        .try_global::<crate::plugins::PluginManager>()
+        .map(|pm| pm.importers())
+        .unwrap_or_default();
 
     let mut items = vec![
         item(
@@ -721,6 +746,28 @@ fn render_file_dropdown(can_export: bool, cx: &mut App) -> impl IntoElement {
             false,
             cx,
         ),
+    ];
+    for importer in plugin_importers {
+        let label = cx.tf(
+            TextKey::MenuImportPluginFormat,
+            &[("format", importer.label.as_str())],
+        );
+        let id = SharedString::from(format!("menu_plugin_import_{}", importer.full_id));
+        let selector = SharedString::from(format!("menu_item_plugin_import_{}", importer.full_id));
+        let full_id = importer.full_id;
+        items.push(
+            MenuItem::new(ElementId::Name(id), label)
+                .debug_selector(selector)
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(
+                        crate::app::actions::RunImporter(full_id.clone()).boxed_clone(),
+                        cx,
+                    );
+                })
+                .into_any_element(),
+        );
+    }
+    items.extend([
         item(
             "menu_save",
             "menu_item_Save",
@@ -758,7 +805,7 @@ fn render_file_dropdown(can_export: bool, cx: &mut App) -> impl IntoElement {
             !can_export,
             cx,
         ),
-    ];
+    ]);
     for exporter in plugin_exporters {
         let label = cx.tf(
             TextKey::MenuExportPluginFormat,
@@ -976,6 +1023,17 @@ fn render_view_dropdown(view_state: Option<ViewMenuState>, cx: &mut App) -> impl
     let message_history_label = cx.t(TextKey::MessageHistoryTitle).to_string();
 
     let items = vec![
+        render_menu_item(
+            "menu_command_palette",
+            "menu_item_Command Palette",
+            cx.t(TextKey::MenuCommandPalette).to_string(),
+            display_keystroke_for("OpenCommandPalette", cx),
+            |_, window, cx| {
+                window.dispatch_action(crate::app::actions::OpenCommandPalette.boxed_clone(), cx);
+            },
+        )
+        .into_any_element(),
+        render_menu_separator(cx).into_any_element(),
         render_menu_selectable_item(
             "menu_sidebar",
             "menu_item_Sidebar",

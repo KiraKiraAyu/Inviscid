@@ -23,11 +23,12 @@ fn test_settings_categories_order_and_switching() {
     init_test_globals(&mut cx);
 
     let categories = SettingsCategory::all();
-    assert_eq!(categories.len(), 4);
+    assert_eq!(categories.len(), 5);
     assert_eq!(categories[0], SettingsCategory::General);
     assert_eq!(categories[1], SettingsCategory::Appearance);
     assert_eq!(categories[2], SettingsCategory::Editor);
     assert_eq!(categories[3], SettingsCategory::Keybindings);
+    assert_eq!(categories[4], SettingsCategory::Plugins);
 
     let (settings, cx) = cx.add_window_view(|_window, cx| SettingsWindow::new(cx));
     cx.run_until_parked();

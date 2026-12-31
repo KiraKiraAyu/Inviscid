@@ -29,6 +29,8 @@ actions!(
         ToggleSidebar,
         ToggleSearchSidebar,
         ToggleOutlineSidebar,
+        TogglePluginsSidebar,
+        OpenCommandPalette,
         DismissOverlay,
         OpenAbout,
         CheckForUpdates,
@@ -123,7 +125,17 @@ pub struct SelectTheme(pub String);
 #[action(namespace = inviscid, no_json)]
 pub struct RunExporter(pub String);
 
+/// Executes a registered plugin document importer by ID (`plugin:<p>:<i>`).
+#[derive(Clone, PartialEq, Eq, Debug, Action)]
+#[action(namespace = inviscid, no_json)]
+pub struct RunImporter(pub String);
+
 /// Executes a registered plugin command by ID (`plugin:<p>:<c>`).
 #[derive(Clone, PartialEq, Eq, Debug, Action)]
 #[action(namespace = inviscid, no_json)]
 pub struct RunPluginCommand(pub String);
+
+/// Opens the sidebar Plugins view and selects a specific panel (`plugin:<p>:<panel>`).
+#[derive(Clone, PartialEq, Eq, Debug, Action)]
+#[action(namespace = inviscid, no_json)]
+pub struct OpenPluginPanel(pub String);

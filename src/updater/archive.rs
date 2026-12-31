@@ -171,16 +171,7 @@ pub(crate) fn extract_archive_with_limit(
     fs::create_dir_all(staging_dir)?;
 
     let extract_res = match format {
-        ArchiveFormat::Zip => {
-            #[cfg(any(target_os = "windows", test))]
-            {
-                extract_zip_safely(archive_path, staging_dir, max_total_bytes)
-            }
-            #[cfg(not(any(target_os = "windows", test)))]
-            {
-                Err(ArchiveError::UnsupportedFormat(ArchiveFormat::Zip))
-            }
-        }
+        ArchiveFormat::Zip => extract_zip_safely(archive_path, staging_dir, max_total_bytes),
         ArchiveFormat::TarGz => {
             #[cfg(any(unix, test))]
             {
@@ -208,7 +199,24 @@ pub(crate) fn extract_archive_with_limit(
     Ok(resolved_entry)
 }
 
-#[cfg(any(target_os = "windows", test))]
+/// Safely extracts a `.zip` directory archive into `staging_dir` across all platforms,
+/// enforcing path traversal, symlink escape, and total uncompressed size limits.
+pub(crate) fn extract_zip_directory_safely(
+    archive_path: &Path,
+    staging_dir: &Path,
+    max_total_bytes: u64,
+) -> Result<(), ArchiveError> {
+    if staging_dir.exists() {
+        fs::remove_dir_all(staging_dir)?;
+    }
+    fs::create_dir_all(staging_dir)?;
+    if let Err(err) = extract_zip_safely(archive_path, staging_dir, max_total_bytes) {
+        let _ = fs::remove_dir_all(staging_dir);
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn extract_zip_safely(
     archive_path: &Path,
     staging_dir: &Path,

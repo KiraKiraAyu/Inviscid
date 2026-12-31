@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "pandoc",
+      "name": "Pandoc Universal Exporter",
+      "version": "0.1.0",
+      "description": "Export Markdown documents to Word (.docx), EPUB, LaTeX, OpenDocument, PowerPoint, and RTF via pandoc.wasm.",
+      "author": "Inviscid Community",
+      "homepage": "https://github.com/KiraKiraAyu/Inviscid",
+      "download_url": "https://example.com/releases/inviscid-plugin-pandoc-0.1.0.zip",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size": 16882074,
+      "runtime": "wasi_command",
+      "permissions": ["doc_dir_read", "plugin_dir_read"]
+    }
+  ]
+}

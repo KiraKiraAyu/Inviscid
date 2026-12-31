@@ -6,10 +6,12 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use super::ui_schema::{FormFieldDef, validate_form_fields};
 use crate::export::MermaidPreprocessMode;
 
 pub const PLUGIN_API_VERSION: u32 = 1;
 pub const PLUGIN_MANIFEST_FILE: &str = "plugin.toml";
+pub const MAX_STATUS_ITEM_TEXT_CHARS: usize = 32;
 
 /// Execution model used by a plugin's `.wasm` entrypoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +60,8 @@ pub struct PluginPermissions {
     pub doc_dir_read: bool,
     /// Grants read-only access to the plugin's own directory (for templates/reference docs).
     pub plugin_dir_read: bool,
+    /// Exact hosts or `*.suffix` wildcard hosts reachable via the host `http.request` proxy.
+    pub http_hosts: Vec<String>,
 }
 
 /// Optional memory and execution timeout overrides declared in `plugin.toml`.
@@ -86,7 +90,7 @@ pub struct ExporterContribution {
     pub output_mode: WasiOutputMode,
 }
 
-/// Document/selection transformation command exposed in the Edit menu.
+/// Document/selection transformation command exposed in the Edit menu and Command Palette.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandContribution {
     pub id: String,
@@ -95,6 +99,80 @@ pub struct CommandContribution {
     pub scope: CommandScope,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
+    pub form: Vec<FormFieldDef>,
+}
+
+/// Alignment slot for a plugin status bar item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusItemAlignment {
+    Left,
+    #[default]
+    Right,
+}
+
+/// Declarative sidebar panel contribution rendered via `protocol_v1` `kind: "render_panel"`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiPanelContribution {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+/// Live status bar item contribution updatable via `host_call("ui.set_status_item")`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusItemContribution {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub initial_text: String,
+    #[serde(default)]
+    pub tooltip: Option<String>,
+    #[serde(default)]
+    pub alignment: StatusItemAlignment,
+    #[serde(default)]
+    pub command_id: Option<String>,
+}
+
+/// Output format produced by a fenced code block renderer plugin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockOutputFormat {
+    #[default]
+    Svg,
+    Png,
+}
+
+/// Document importer contribution exposed in the File menu (`Import {format}...`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImporterContribution {
+    pub id: String,
+    pub label: String,
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub filter_name: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub output_mode: WasiOutputMode,
+}
+
+/// Custom fenced code block renderer contribution.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockRendererContribution {
+    pub id: String,
+    pub label: String,
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub output_format: BlockOutputFormat,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub stdin: WasiStdinMode,
+    #[serde(default)]
+    pub output_mode: WasiOutputMode,
 }
 
 /// Extension points contributed by a plugin.
@@ -102,7 +180,11 @@ pub struct CommandContribution {
 #[serde(default)]
 pub struct PluginContributions {
     pub exporters: Vec<ExporterContribution>,
+    pub importers: Vec<ImporterContribution>,
     pub commands: Vec<CommandContribution>,
+    pub block_renderers: Vec<BlockRendererContribution>,
+    pub ui_panels: Vec<UiPanelContribution>,
+    pub status_items: Vec<StatusItemContribution>,
 }
 
 /// Deserialized `plugin.toml` manifest schema (API v1).
@@ -132,7 +214,7 @@ pub struct LoadedPluginSpec {
     pub entrypoint_path: PathBuf,
 }
 
-fn is_valid_identifier(id: &str) -> bool {
+pub(crate) fn is_valid_identifier(id: &str) -> bool {
     if id.is_empty() || id.len() > 64 {
         return false;
     }
@@ -151,6 +233,69 @@ fn normalize_extension(raw: &str) -> Option<String> {
         || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric())
     {
         return None;
+    }
+    Some(trimmed)
+}
+
+fn normalize_block_language(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.len() > 32
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'+' | b'.'))
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn normalize_http_host_pattern(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains("://")
+        || trimmed.contains('/')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('@')
+    {
+        return None;
+    }
+
+    if trimmed == "::1" || trimmed == "[::1]" {
+        return Some("::1".to_string());
+    }
+
+    if trimmed.contains(':') {
+        return None;
+    }
+
+    let (is_wildcard, body) = if let Some(suffix) = trimmed.strip_prefix("*.") {
+        (true, suffix)
+    } else if trimmed.contains('*') {
+        return None;
+    } else {
+        (false, trimmed.as_str())
+    };
+
+    if body.is_empty() || body.starts_with('.') || body.ends_with('.') {
+        return None;
+    }
+    let labels: Vec<&str> = body.split('.').collect();
+    if is_wildcard && labels.len() < 2 {
+        return None;
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return None;
+        }
     }
     Some(trimmed)
 }
@@ -238,6 +383,21 @@ impl PluginManifest {
 
         let entrypoint_path = resolve_contained_entrypoint(plugin_dir, &manifest.entrypoint)?;
 
+        let mut normalized_hosts = Vec::with_capacity(manifest.permissions.http_hosts.len());
+        for host in &manifest.permissions.http_hosts {
+            let norm = normalize_http_host_pattern(host).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Plugin '{}' has invalid http_hosts entry '{}'",
+                    manifest.id,
+                    host
+                )
+            })?;
+            if !normalized_hosts.contains(&norm) {
+                normalized_hosts.push(norm);
+            }
+        }
+        manifest.permissions.http_hosts = normalized_hosts;
+
         let mut seen_exporters = HashSet::new();
         for exporter in &mut manifest.contributions.exporters {
             if !is_valid_identifier(&exporter.id) {
@@ -285,6 +445,53 @@ impl PluginManifest {
             exporter.extensions = normalized_exts;
         }
 
+        let mut seen_importers = HashSet::new();
+        for importer in &mut manifest.contributions.importers {
+            if !is_valid_identifier(&importer.id) {
+                bail!(
+                    "Plugin '{}' has invalid importer id '{}'",
+                    manifest.id,
+                    importer.id
+                );
+            }
+            if !seen_importers.insert(importer.id.clone()) {
+                bail!(
+                    "Plugin '{}' declares duplicate importer id '{}'",
+                    manifest.id,
+                    importer.id
+                );
+            }
+            if importer.label.trim().is_empty() {
+                bail!(
+                    "Plugin '{}' importer '{}' must have a non-empty label",
+                    manifest.id,
+                    importer.id
+                );
+            }
+            let mut normalized_exts = Vec::with_capacity(importer.extensions.len());
+            for ext in &importer.extensions {
+                let norm = normalize_extension(ext).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Plugin '{}' importer '{}' has invalid extension '{}'",
+                        manifest.id,
+                        importer.id,
+                        ext
+                    )
+                })?;
+                if !normalized_exts.contains(&norm) {
+                    normalized_exts.push(norm);
+                }
+            }
+            if normalized_exts.is_empty() {
+                bail!(
+                    "Plugin '{}' importer '{}' must declare at least one file extension",
+                    manifest.id,
+                    importer.id
+                );
+            }
+            importer.extensions = normalized_exts;
+        }
+
         let mut seen_commands = HashSet::new();
         for command in &manifest.contributions.commands {
             if !is_valid_identifier(&command.id) {
@@ -308,6 +515,131 @@ impl PluginManifest {
                     command.id
                 );
             }
+            if !command.form.is_empty() {
+                validate_form_fields(&command.form).with_context(|| {
+                    format!(
+                        "Plugin '{}' command '{}' has invalid form definition",
+                        manifest.id, command.id
+                    )
+                })?;
+            }
+        }
+
+        let mut seen_panels = HashSet::new();
+        for panel in &manifest.contributions.ui_panels {
+            if !is_valid_identifier(&panel.id) {
+                bail!(
+                    "Plugin '{}' has invalid ui_panel id '{}'",
+                    manifest.id,
+                    panel.id
+                );
+            }
+            if !seen_panels.insert(panel.id.clone()) {
+                bail!(
+                    "Plugin '{}' declares duplicate ui_panel id '{}'",
+                    manifest.id,
+                    panel.id
+                );
+            }
+            if panel.title.trim().is_empty() {
+                bail!(
+                    "Plugin '{}' ui_panel '{}' must have a non-empty title",
+                    manifest.id,
+                    panel.id
+                );
+            }
+        }
+
+        let mut seen_status_items = HashSet::new();
+        for item in &manifest.contributions.status_items {
+            if !is_valid_identifier(&item.id) {
+                bail!(
+                    "Plugin '{}' has invalid status_item id '{}'",
+                    manifest.id,
+                    item.id
+                );
+            }
+            if !seen_status_items.insert(item.id.clone()) {
+                bail!(
+                    "Plugin '{}' declares duplicate status_item id '{}'",
+                    manifest.id,
+                    item.id
+                );
+            }
+            if item.label.trim().is_empty() {
+                bail!(
+                    "Plugin '{}' status_item '{}' must have a non-empty label",
+                    manifest.id,
+                    item.id
+                );
+            }
+            if item.initial_text.chars().count() > MAX_STATUS_ITEM_TEXT_CHARS {
+                bail!(
+                    "Plugin '{}' status_item '{}' initial_text exceeds {MAX_STATUS_ITEM_TEXT_CHARS} chars",
+                    manifest.id,
+                    item.id
+                );
+            }
+        }
+
+        let mut seen_renderers = HashSet::new();
+        let mut seen_languages = HashSet::new();
+        for renderer in &mut manifest.contributions.block_renderers {
+            if !is_valid_identifier(&renderer.id) {
+                bail!(
+                    "Plugin '{}' has invalid block_renderer id '{}'",
+                    manifest.id,
+                    renderer.id
+                );
+            }
+            if !seen_renderers.insert(renderer.id.clone()) {
+                bail!(
+                    "Plugin '{}' declares duplicate block_renderer id '{}'",
+                    manifest.id,
+                    renderer.id
+                );
+            }
+            if renderer.label.trim().is_empty() {
+                bail!(
+                    "Plugin '{}' block_renderer '{}' must have a non-empty label",
+                    manifest.id,
+                    renderer.id
+                );
+            }
+            let mut normalized_langs = Vec::with_capacity(renderer.languages.len());
+            for lang in &renderer.languages {
+                let norm = normalize_block_language(lang).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Plugin '{}' block_renderer '{}' has invalid language '{}'",
+                        manifest.id,
+                        renderer.id,
+                        lang
+                    )
+                })?;
+                if norm == "mermaid" {
+                    bail!(
+                        "Plugin '{}' block_renderer '{}' cannot override built-in language 'mermaid'",
+                        manifest.id,
+                        renderer.id
+                    );
+                }
+                if !seen_languages.insert(norm.clone()) {
+                    bail!(
+                        "Plugin '{}' declares duplicate block_renderer language '{}'",
+                        manifest.id,
+                        norm
+                    );
+                }
+                normalized_langs.push(norm);
+            }
+            if normalized_langs.is_empty() {
+                bail!(
+                    "Plugin '{}' block_renderer '{}' must declare at least one language",
+                    manifest.id,
+                    renderer.id
+                );
+            }
+            renderer.languages = normalized_langs;
         }
 
         let canonical_plugin_dir = std::fs::canonicalize(plugin_dir)?;
@@ -491,6 +823,120 @@ extensions = []
         assert_eq!(
             manifest.contributions.exporters[0].preprocess_mermaid,
             MermaidPreprocessMode::Png
+        );
+        let import_ids: Vec<&str> = manifest
+            .contributions
+            .importers
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(
+            import_ids,
+            vec!["docx", "epub", "html", "odt", "rtf", "latex"]
+        );
+    }
+
+    #[test]
+    fn validates_http_hosts_importers_and_block_renderers() {
+        let temp = tempfile::tempdir().unwrap();
+        let ok_dir = temp.path().join("ok");
+        write_plugin_files(
+            &ok_dir,
+            r#"
+api_version = 1
+id = "phase3"
+name = "Phase 3"
+version = "0.1.0"
+runtime = "protocol_v1"
+entrypoint = "p.wasm"
+
+[permissions]
+http_hosts = ["API.Example.com", "*.docs.example.com", "localhost", "[::1]"]
+
+[[contributions.importers]]
+id = "docx_in"
+label = "Word (.docx)"
+extensions = [".DOCX"]
+
+[[contributions.block_renderers]]
+id = "d2"
+label = "D2 Diagram"
+languages = ["D2", "d2lang"]
+output_format = "svg"
+"#,
+            "p.wasm",
+        );
+        let loaded = PluginManifest::load_from_dir(&ok_dir).unwrap();
+        assert_eq!(
+            loaded.manifest.permissions.http_hosts,
+            vec!["api.example.com", "*.docs.example.com", "localhost", "::1"]
+        );
+        assert_eq!(
+            loaded.manifest.contributions.importers[0].extensions,
+            vec!["docx"]
+        );
+        assert_eq!(
+            loaded.manifest.contributions.block_renderers[0].languages,
+            vec!["d2", "d2lang"]
+        );
+
+        for bad_host in [
+            "*",
+            "*.com",
+            "https://example.com",
+            "example.com/path",
+            "bad host",
+            "example.com:8080",
+            "foo.*.bar",
+        ] {
+            let dir = temp.path().join("bad_host");
+            let _ = std::fs::remove_dir_all(&dir);
+            write_plugin_files(
+                &dir,
+                &format!(
+                    r#"
+api_version = 1
+id = "bad_host"
+name = "Bad"
+version = "0.1.0"
+runtime = "protocol_v1"
+entrypoint = "p.wasm"
+
+[permissions]
+http_hosts = ["{bad_host}"]
+"#
+                ),
+                "p.wasm",
+            );
+            assert!(
+                PluginManifest::load_from_dir(&dir).is_err(),
+                "expected host '{bad_host}' to be rejected"
+            );
+        }
+
+        let mermaid_dir = temp.path().join("mermaid_override");
+        write_plugin_files(
+            &mermaid_dir,
+            r#"
+api_version = 1
+id = "bad_mermaid"
+name = "Bad"
+version = "0.1.0"
+runtime = "protocol_v1"
+entrypoint = "p.wasm"
+
+[[contributions.block_renderers]]
+id = "m"
+label = "Override"
+languages = ["Mermaid"]
+"#,
+            "p.wasm",
+        );
+        assert!(
+            PluginManifest::load_from_dir(&mermaid_dir)
+                .unwrap_err()
+                .to_string()
+                .contains("mermaid")
         );
     }
 }

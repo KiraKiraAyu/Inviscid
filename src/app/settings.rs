@@ -15,6 +15,7 @@ mod editor;
 mod general;
 mod keybindings;
 pub(crate) mod persistence;
+mod plugins;
 
 pub use category::SettingsCategory;
 
@@ -41,6 +42,8 @@ pub struct SettingsWindow {
     pub(crate) active_input: Option<ActiveInput>,
     pub(crate) grammar_url_field: Entity<SettingTextField>,
     pub(crate) asset_dir_field: Entity<SettingTextField>,
+    pub(crate) registry_state: plugins::PluginRegistryUiState,
+    pub(crate) installing_plugin_id: Option<(String, Option<f32>)>,
     _field_subscriptions: Vec<Subscription>,
     scroll_handle: ScrollHandle,
     content_scroll: crate::ui::SmoothScrollController,
@@ -120,6 +123,8 @@ impl SettingsWindow {
             active_input: None,
             grammar_url_field,
             asset_dir_field,
+            registry_state: plugins::PluginRegistryUiState::default(),
+            installing_plugin_id: None,
             _field_subscriptions: vec![grammar_sub, asset_sub],
             scroll_handle: ScrollHandle::new(),
             content_scroll: crate::ui::SmoothScrollController::vertical(),
@@ -282,6 +287,7 @@ impl Render for SettingsWindow {
             SettingsCategory::Appearance => self.render_appearance_panel(cx),
             SettingsCategory::Editor => self.render_editor_panel(cx),
             SettingsCategory::Keybindings => self.render_keybindings_panel(cx),
+            SettingsCategory::Plugins => self.render_plugins_panel(cx),
         };
 
         let content_panel = crate::ui::SmoothScrollController::wrap(

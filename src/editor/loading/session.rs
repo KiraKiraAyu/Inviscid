@@ -319,7 +319,11 @@ impl DocumentSession {
         self.work.notify();
     }
 
-    fn prepare_pending(&self, path: Option<&Path>, (images, syntax): (bool, bool)) {
+    fn prepare_pending(
+        &self,
+        path: Option<&Path>,
+        (images, syntax, plugin_blocks): (bool, bool, bool),
+    ) {
         if self.cancelled.load(Ordering::Acquire) {
             return;
         }
@@ -342,11 +346,11 @@ impl DocumentSession {
                                 || (cached.window.range.end == target.immutable_before
                                     && target.immutable_before == target.source.line_count()))));
                 covers
-                    && (!(images || syntax)
+                    && (!(images || syntax || plugin_blocks)
                         || !cached
                             .resources
                             .iter_mut()
-                            .any(|res| res.changed(images, syntax)))
+                            .any(|res| res.changed(images, syntax, plugin_blocks)))
             });
             if already_covered {
                 if fulfill_request
@@ -533,19 +537,24 @@ impl DocumentSession {
     fn wakeup_stream(
         &self,
         bind_global_notifiers_to_thread: bool,
-    ) -> impl futures::Stream<Item = (bool, bool)> + Unpin {
+    ) -> impl futures::Stream<Item = (bool, bool, bool)> + Unpin {
         let work_events = self.work.subscribe();
         let mut image_rx = crate::http::subscribe_image_updates();
         let mut syntax_rx = crate::syntax::subscribe_syntax_updates();
+        let mut block_rx = crate::plugins::block_render::subscribe_block_render_updates();
         if bind_global_notifiers_to_thread {
             image_rx = image_rx.bind_to_current_thread();
             syntax_rx = syntax_rx.bind_to_current_thread();
+            block_rx = block_rx.bind_to_current_thread();
         }
         let resources = futures::stream::select(
-            image_rx.map(|_| (true, false)),
-            syntax_rx.map(|_| (false, true)),
+            futures::stream::select(
+                image_rx.map(|_| (true, false, false)),
+                syntax_rx.map(|_| (false, true, false)),
+            ),
+            block_rx.map(|_| (false, false, true)),
         );
-        futures::stream::select(work_events.map(|_| (false, false)), resources)
+        futures::stream::select(work_events.map(|_| (false, false, false)), resources)
     }
 
     pub async fn run_worker(
@@ -554,7 +563,7 @@ impl DocumentSession {
         bind_global_notifiers_to_thread: bool,
     ) {
         let mut wakeups = self.wakeup_stream(bind_global_notifiers_to_thread);
-        let mut refresh = (false, false);
+        let mut refresh = (false, false, false);
         loop {
             if self.cancelled.load(Ordering::Acquire) {
                 break;
@@ -600,7 +609,7 @@ impl DocumentSession {
                         let _ = handle.join();
                     }
                     match res {
-                        Ok(Ok(())) | Err(_) => (false, false),
+                        Ok(Ok(())) | Err(_) => (false, false, false),
                         Ok(Err(error)) => return Err(error),
                     }
                 }

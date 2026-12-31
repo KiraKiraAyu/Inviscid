@@ -14,6 +14,7 @@ impl Editor {
         col: usize,
         image: usize,
         syntax: usize,
+        plugin_block: usize,
     ) {
         let current = self.layout_cache.borrow().clone();
         let same_buffer = current.buffer_revision == self.buffer.revision()
@@ -31,6 +32,7 @@ impl Editor {
             && current.marked_range == self.marked_range
             && current.image_cache_version == image
             && current.syntax_cache_version == syntax
+            && current.plugin_block_cache_version == plugin_block
         {
             return;
         }
@@ -395,6 +397,7 @@ impl Editor {
         for range in cache.parsed_lines.refresh_resources(
             cache.image_cache_version != image,
             cache.syntax_cache_version != syntax,
+            cache.plugin_block_cache_version != plugin_block,
         ) {
             self.shaped_rows
                 .borrow_mut()
@@ -423,6 +426,7 @@ impl Editor {
         cache.doc_path = self.buffer.file_path_buf();
         cache.image_cache_version = image;
         cache.syntax_cache_version = syntax;
+        cache.plugin_block_cache_version = plugin_block;
         cache.fold_version = self.display_map.version();
         cache.font_size = self.font_size;
         cache.line_height = self.line_height;

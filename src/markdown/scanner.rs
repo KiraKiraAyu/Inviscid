@@ -82,14 +82,21 @@ fn is_math_delimiter(line: &str) -> bool {
     super::structure::classify(line).is_math_delim
 }
 
-fn is_mermaid_info(info: &str) -> bool {
-    info.split_whitespace()
-        .next()
-        .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
+/// Returns the lowercase diagram language when `line` opens a `mermaid` fence or a fence
+/// handled by an active plugin block renderer.
+pub(crate) fn diagram_fence_language(line: &str) -> Option<String> {
+    let lang = fence_info(line)?
+        .split_whitespace()
+        .next()?
+        .to_ascii_lowercase();
+    if lang == "mermaid" {
+        return Some(lang);
+    }
+    crate::plugins::block_render::has_block_renderer(&lang).then_some(lang)
 }
 
-pub(crate) fn is_mermaid_fence(line: &str) -> bool {
-    fence_info(line).is_some_and(is_mermaid_info)
+pub(crate) fn is_diagram_fence(line: &str) -> bool {
+    diagram_fence_language(line).is_some()
 }
 
 /// Immutable source projection; normalized text is borrowed or produced one row at a time.
@@ -280,7 +287,7 @@ pub(crate) fn mermaid_block_range_with_projection(
     let (start, Some(end)) = projection.index.fence_range(target_line)? else {
         return None;
     };
-    is_mermaid_fence(&projection.normalized_line(start.index())).then_some((start, end))
+    is_diagram_fence(&projection.normalized_line(start.index())).then_some((start, end))
 }
 
 #[cfg(test)]
@@ -692,18 +699,54 @@ impl MarkdownScanner {
             options,
         } = scan_options;
         let mut has_deferred = false;
-        let render_mermaid = |slice: &[String],
+        let render_diagram = |lang: &str,
+                              slice: &[String],
                               deferred: &mut bool|
          -> Option<crate::mermaid::MermaidSvg> {
-            match options.policy {
-                ScanResourcePolicy::Full => {
-                    crate::mermaid::prepare_mermaid_lines_for_theme(slice, options.is_dark_theme)
-                }
-                ScanResourcePolicy::UiDeferred => {
-                    if !crate::mermaid::is_mermaid_cached_for_theme(slice, options.is_dark_theme) {
-                        *deferred = true;
+            if lang == "mermaid" {
+                match options.policy {
+                    ScanResourcePolicy::Full => crate::mermaid::prepare_mermaid_lines_for_theme(
+                        slice,
+                        options.is_dark_theme,
+                    ),
+                    ScanResourcePolicy::UiDeferred => {
+                        if !crate::mermaid::is_mermaid_cached_for_theme(
+                            slice,
+                            options.is_dark_theme,
+                        ) {
+                            *deferred = true;
+                        }
+                        crate::mermaid::get_cached_mermaid_lines_for_theme(
+                            slice,
+                            options.is_dark_theme,
+                        )
                     }
-                    crate::mermaid::get_cached_mermaid_lines_for_theme(slice, options.is_dark_theme)
+                }
+            } else {
+                match options.policy {
+                    ScanResourcePolicy::Full => crate::plugins::block_render::render_block_sync(
+                        lang,
+                        slice,
+                        options.is_dark_theme,
+                    ),
+                    ScanResourcePolicy::UiDeferred => {
+                        if !crate::plugins::block_render::is_block_cached(
+                            lang,
+                            slice,
+                            options.is_dark_theme,
+                        ) {
+                            crate::plugins::block_render::schedule_block_render(
+                                lang,
+                                slice,
+                                options.is_dark_theme,
+                            );
+                        }
+                        crate::plugins::block_render::get_cached_block(
+                            lang,
+                            slice,
+                            options.is_dark_theme,
+                        )
+                    }
                 }
             }
         };
@@ -749,10 +792,16 @@ impl MarkdownScanner {
                 );
                 let close_fence_idx = close_fence.unwrap_or(lines.len());
                 let preview = open_fence_idx
-                    .filter(|&open_idx| is_mermaid_fence(&lines[open_idx]))
-                    .filter(|_| close_fence.is_some())
                     .and_then(|open_idx| {
-                        render_mermaid(&lines[open_idx + 1..close_fence_idx], &mut has_deferred)
+                        diagram_fence_language(&lines[open_idx]).map(|lang| (open_idx, lang))
+                    })
+                    .filter(|_| close_fence.is_some())
+                    .and_then(|(open_idx, lang)| {
+                        render_diagram(
+                            &lang,
+                            &lines[open_idx + 1..close_fence_idx],
+                            &mut has_deferred,
+                        )
                     });
                 (
                     Some(highlight_fenced_slice(
@@ -820,9 +869,11 @@ impl MarkdownScanner {
                         code_opener_is_raw = opener_is_raw;
                         code_open_ticks = ticks;
                         let lang_str = stripped.to_string();
-                        let mermaid_preview = (is_mermaid_fence(raw_line) && close_fence.is_some())
-                            .then(|| render_mermaid(&lines[idx + 1..close_idx], &mut has_deferred))
-                            .flatten();
+                        let mermaid_preview = close_fence
+                            .and_then(|_| diagram_fence_language(raw_line))
+                            .and_then(|lang| {
+                                render_diagram(&lang, &lines[idx + 1..close_idx], &mut has_deferred)
+                            });
                         let is_mermaid = mermaid_preview.is_some();
                         current_mermaid_preview = mermaid_preview.clone();
                         current_code_block_highlights =

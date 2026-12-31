@@ -99,6 +99,9 @@ fn attach_workspace_actions(div: Div, can_export: bool, cx: &mut Context<Invisci
     }))
     .on_action(cx.listener(|this, _: &OpenFile, _, cx| commands::open_file_prompt(this, cx)))
     .on_action(cx.listener(|this, _: &OpenFolder, _, cx| commands::open_folder_prompt(this, cx)))
+    .on_action(cx.listener(|this, action: &RunImporter, _, cx| {
+        commands::import_by_id_prompt(this, action.0.clone(), cx);
+    }))
     .on_action(cx.listener(|this, _: &SaveFile, _, cx| commands::save_file(this, cx)))
     .on_action(cx.listener(|this, _: &SaveFileAs, _, cx| commands::save_file_as_prompt(this, cx)))
     .when(can_export, |div| {
@@ -146,7 +149,11 @@ fn attach_menu_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
     )
     .on_action(cx.listener(|this, _: &CloseMenu, _, cx| commands::close_menu(this, cx)))
     .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
-        if this.is_update_changelog_open() {
+        if this.is_plugin_form_modal_open() {
+            this.close_plugin_form_modal(cx);
+        } else if this.is_command_palette_open() {
+            this.close_command_palette(cx);
+        } else if this.is_update_changelog_open() {
             this.close_update_changelog(cx);
         } else {
             commands::close_menu(this, cx);
@@ -166,6 +173,15 @@ fn attach_view_actions(div: Div, cx: &mut Context<InviscidWindow>) -> Div {
     }))
     .on_action(cx.listener(|this, _: &ToggleOutlineSidebar, window, cx| {
         commands::toggle_outline_view(this, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &TogglePluginsSidebar, window, cx| {
+        commands::toggle_plugins_view(this, window, cx);
+    }))
+    .on_action(cx.listener(|this, action: &OpenPluginPanel, window, cx| {
+        commands::open_plugin_panel(this, action.0.clone(), window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+        commands::open_command_palette(this, window, cx);
     }))
     .on_action(cx.listener(|this, action: &SetRenderMode, _, cx| {
         commands::set_render_mode(this, action.0, cx);

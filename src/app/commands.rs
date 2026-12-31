@@ -589,7 +589,8 @@ pub fn export_by_id_prompt(
 }
 
 /// Runs a plugin command against the active document or selection on a background thread.
-/// Skips buffer mutation if the editor revision changed while the plugin was executing.
+/// Opens a declarative form modal when the command defines manifest `form` fields or returns
+/// a two-phase `prompt`. Skips buffer mutation if the editor revision changed while running.
 pub fn run_plugin_command(
     app: &mut InviscidWindow,
     command_id: String,
@@ -606,6 +607,48 @@ pub fn run_plugin_command(
     };
 
     app.close_menu(cx);
+    if !can_export_active_document(app, cx) {
+        return;
+    }
+
+    if !entry.form.is_empty() {
+        let spec = crate::plugins::FormSpec {
+            title: entry.label.clone(),
+            description: None,
+            submit_label: None,
+            fields: entry.form.clone(),
+        };
+        app.open_plugin_form_modal(
+            spec,
+            move |values, app, cx| {
+                execute_plugin_command_step(
+                    app,
+                    plugin_manager,
+                    command_id,
+                    Some(values),
+                    None,
+                    0,
+                    cx,
+                );
+            },
+            cx,
+        );
+    } else {
+        execute_plugin_command_step(app, plugin_manager, command_id, None, None, 0, cx);
+    }
+}
+
+const MAX_PLUGIN_PROMPT_DEPTH: u8 = 5;
+
+fn execute_plugin_command_step(
+    app: &mut InviscidWindow,
+    plugin_manager: crate::plugins::PluginManager,
+    full_id: String,
+    form_values: Option<serde_json::Value>,
+    prompt_state: Option<serde_json::Value>,
+    depth: u8,
+    cx: &mut Context<InviscidWindow>,
+) {
     let ws = app.workspace().read(cx);
     let Some(editor) = ws.active_editor().cloned() else {
         return;
@@ -630,7 +673,6 @@ pub fn run_plugin_command(
         .is_some_and(|cfg| cfg.collocated_mode);
     let title = ed.title();
     let document_text = crate::plugins::snapshot_to_string(&ed.buffer().source_snapshot());
-    let full_id = entry.full_id.clone();
 
     let request = crate::plugins::PluginCommandRequest {
         document_text,
@@ -639,17 +681,51 @@ pub fn run_plugin_command(
         doc_path,
         collocated_mode,
         workspace_root,
+        form_values,
+        prompt_state,
         cancel: None,
     };
+    let mgr_for_call = plugin_manager.clone();
+    let cmd_id_for_call = full_id.clone();
 
-    cx.spawn(async move |_this, cx| {
+    cx.spawn(async move |this, cx| {
         let result = cx
             .background_executor()
-            .spawn(async move { plugin_manager.execute_command(&full_id, &request) })
+            .spawn(async move { mgr_for_call.execute_command(&cmd_id_for_call, &request) })
             .await;
 
         match result {
             Ok(outcome) => {
+                if let Some(prompt_spec) = outcome.prompt {
+                    if depth >= MAX_PLUGIN_PROMPT_DEPTH {
+                        cx.update(|_| {
+                            crate::notifications::warn(
+                                "plugins",
+                                "Plugin prompt exceeded maximum continuation depth.",
+                            );
+                        });
+                        return;
+                    }
+                    let next_state = outcome.prompt_state;
+                    let _ = this.update(cx, |app, cx| {
+                        app.open_plugin_form_modal(
+                            prompt_spec,
+                            move |values, app, cx| {
+                                execute_plugin_command_step(
+                                    app,
+                                    plugin_manager,
+                                    full_id,
+                                    Some(values),
+                                    next_state,
+                                    depth + 1,
+                                    cx,
+                                );
+                            },
+                            cx,
+                        );
+                    });
+                    return;
+                }
                 cx.update(|cx| {
                     if outcome.replace_document.is_some() || outcome.replace_selection.is_some() {
                         editor.update(cx, |ed, cx| {
@@ -701,6 +777,83 @@ pub fn run_plugin_command(
         }
     })
     .detach();
+}
+
+/// Prompts for a source file and imports it into a new untitled Markdown tab using a plugin importer.
+pub fn import_by_id_prompt(
+    app: &mut InviscidWindow,
+    importer_id: String,
+    cx: &mut Context<InviscidWindow>,
+) {
+    app.defer_after_menu_close(cx, move |_app, cx| {
+        let Some(plugin_manager) = cx.try_global::<crate::plugins::PluginManager>().cloned() else {
+            return;
+        };
+        let Some(entry) = plugin_manager.importer_by_id(&importer_id) else {
+            crate::notifications::error("plugins", format!("Unknown importer '{importer_id}'"));
+            return;
+        };
+        let filter_label = entry
+            .filter_name
+            .clone()
+            .unwrap_or_else(|| entry.label.clone());
+        let extensions = entry.extensions.clone();
+        let full_id = entry.full_id.clone();
+
+        cx.spawn(async move |this, cx| {
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            let Some(file) = rfd::AsyncFileDialog::new()
+                .add_filter(&filter_label, &ext_refs)
+                .pick_file()
+                .await
+            else {
+                return;
+            };
+            let source_path = file.path().to_path_buf();
+            let source_name = source_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| source_path.display().to_string());
+            let req = crate::plugins::PluginImportRequest {
+                source_path,
+                cancel: None,
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { plugin_manager.execute_importer(&full_id, &req) })
+                .await;
+
+            match result {
+                Ok(imported) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.workspace().update(cx, |ws, cx| {
+                            ws.open_imported_markdown(imported.title, imported.markdown, cx);
+                        });
+                        sync_workspace_to_global(app, cx);
+                        let msg = imported.message.unwrap_or_else(|| {
+                            cx.tf(
+                                TextKey::ToastImportSucceeded,
+                                &[("name", source_name.as_str())],
+                            )
+                        });
+                        crate::notifications::info("plugins", msg);
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    cx.update(|cx| {
+                        let err_text = format!("{err:#}");
+                        crate::notifications::error(
+                            "plugins",
+                            cx.tf(TextKey::ToastImportFailed, &[("error", err_text.as_str())]),
+                        );
+                    });
+                }
+            }
+        })
+        .detach();
+    });
 }
 
 /// Re-scans configured plugin directories, refreshes menus, and reports the loaded plugin count.
@@ -1131,6 +1284,41 @@ pub fn toggle_outline_view(
     });
     sync_workspace_to_global(app, cx);
     cx.notify();
+}
+
+pub fn toggle_plugins_view(
+    app: &mut InviscidWindow,
+    window: &mut Window,
+    cx: &mut Context<InviscidWindow>,
+) {
+    app.close_menu(cx);
+    app.workspace().update(cx, |ws, cx| {
+        ws.toggle_sidebar_view(SidebarView::Plugins, window, cx);
+    });
+    sync_workspace_to_global(app, cx);
+    cx.notify();
+}
+
+pub fn open_plugin_panel(
+    app: &mut InviscidWindow,
+    panel_id: String,
+    _window: &mut Window,
+    cx: &mut Context<InviscidWindow>,
+) {
+    app.close_menu(cx);
+    app.workspace().update(cx, |ws, cx| {
+        ws.open_plugin_panel(panel_id, cx);
+    });
+    sync_workspace_to_global(app, cx);
+    cx.notify();
+}
+
+pub fn open_command_palette(
+    app: &mut InviscidWindow,
+    window: &mut Window,
+    cx: &mut Context<InviscidWindow>,
+) {
+    app.open_command_palette(window, cx);
 }
 
 pub fn toggle_fps_display(app: &mut InviscidWindow, cx: &mut Context<InviscidWindow>) {

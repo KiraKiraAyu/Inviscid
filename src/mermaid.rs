@@ -20,12 +20,41 @@ pub struct MermaidSvg {
     pub(crate) asset_path: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    is_png: bool,
     _data: Arc<[u8]>,
 }
 
 impl MermaidSvg {
+    pub(crate) fn from_rendered_bytes(
+        asset_path: String,
+        width: u32,
+        height: u32,
+        data: Arc<[u8]>,
+        is_png: bool,
+    ) -> Self {
+        Self {
+            asset_path,
+            width,
+            height,
+            is_png,
+            _data: data,
+        }
+    }
+
+    pub(crate) fn is_png(&self) -> bool {
+        self.is_png
+    }
+
+    pub(crate) fn raw_bytes(&self) -> &[u8] {
+        &self._data
+    }
+
     pub(crate) fn svg_str(&self) -> &str {
-        std::str::from_utf8(&self._data).unwrap_or("")
+        if self.is_png {
+            ""
+        } else {
+            std::str::from_utf8(&self._data).unwrap_or("")
+        }
     }
 }
 
@@ -155,6 +184,7 @@ fn render_uncached(source: &str, is_dark: bool) -> Option<MermaidSvg> {
         asset_path,
         width: dimensions.viewbox_width.ceil() as u32,
         height: dimensions.viewbox_height.ceil() as u32,
+        is_png: false,
         _data: data,
     })
 }
@@ -265,6 +295,7 @@ mod tests {
                     asset_path: format!("test-{index}.svg"),
                     width: 1,
                     height: 1,
+                    is_png: false,
                     _data: vec![0; diagram_bytes].into(),
                 }),
             );

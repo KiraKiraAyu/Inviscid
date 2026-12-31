@@ -195,6 +195,7 @@ fn render_body_html(
                 is_fence_start: true,
             } => {
                 state.close_leaf_containers();
+                let lang = extract_fence_language(&parsed.raw_text);
                 let scanned_svg = parsed.spans.iter().find_map(|s| s.mermaid.as_ref());
                 idx += 1;
                 let mut raw_mermaid_lines = Vec::new();
@@ -213,20 +214,45 @@ fn render_body_html(
                         _ => break,
                     }
                 }
+                let is_builtin_mermaid = lang.is_empty() || lang.eq_ignore_ascii_case("mermaid");
                 let rendered_mermaid = if is_dark_theme {
-                    crate::mermaid::prepare_mermaid_lines_for_theme(&raw_mermaid_lines, true)
+                    if is_builtin_mermaid {
+                        crate::mermaid::prepare_mermaid_lines_for_theme(&raw_mermaid_lines, true)
+                    } else {
+                        crate::plugins::block_render::render_block_sync(
+                            lang,
+                            &raw_mermaid_lines,
+                            true,
+                        )
+                    }
                 } else {
                     scanned_svg.map(|m| m.rendered.clone())
                 };
                 if let Some(mermaid) = rendered_mermaid {
-                    let svg = strip_svg_xml_prolog(mermaid.svg_str());
-                    if !svg.is_empty() {
-                        let _ = writeln!(state.out, "<div class=\"mermaid-block\">{svg}</div>");
+                    if mermaid.is_png() {
+                        let b64 = super::assets::encode_base64(mermaid.raw_bytes());
+                        let alt = if is_builtin_mermaid { "mermaid" } else { lang };
+                        let _ = writeln!(
+                            state.out,
+                            "<div class=\"mermaid-block\"><img src=\"data:image/png;base64,{b64}\" alt=\"{}\"></div>",
+                            escape_html(alt)
+                        );
                     } else {
-                        write_plain_code_block_html(&mut state.out, "mermaid", &raw_mermaid_lines);
+                        let svg = strip_svg_xml_prolog(mermaid.svg_str());
+                        if !svg.is_empty() {
+                            let _ = writeln!(state.out, "<div class=\"mermaid-block\">{svg}</div>");
+                        } else {
+                            let fallback_lang = if is_builtin_mermaid { "mermaid" } else { lang };
+                            write_plain_code_block_html(
+                                &mut state.out,
+                                fallback_lang,
+                                &raw_mermaid_lines,
+                            );
+                        }
                     }
                 } else {
-                    write_plain_code_block_html(&mut state.out, "mermaid", &raw_mermaid_lines);
+                    let fallback_lang = if is_builtin_mermaid { "mermaid" } else { lang };
+                    write_plain_code_block_html(&mut state.out, fallback_lang, &raw_mermaid_lines);
                 }
                 continue;
             }

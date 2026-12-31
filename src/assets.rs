@@ -21,6 +21,9 @@ impl AssetSource for Assets {
         if let Some(svg) = crate::mermaid::load_mermaid_svg(clean_path) {
             return Ok(Some(Cow::Owned(svg)));
         }
+        if let Some(bytes) = crate::plugins::block_render::load_plugin_block_asset(clean_path) {
+            return Ok(Some(Cow::Owned(bytes)));
+        }
         Ok(Self::get(clean_path).map(|file| file.data))
     }
 

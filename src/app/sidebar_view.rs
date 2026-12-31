@@ -10,4 +10,5 @@ pub enum SidebarView {
     #[default]
     Files,
     Search,
+    Plugins,
 }
